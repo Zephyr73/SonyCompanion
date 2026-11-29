@@ -204,7 +204,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            if (lookDao.count() == 0) {
+            val existing = lookDao.getAll()
+            val hasLegacyStarters = existing.any { it.id in StarterPresets.legacyStarterIds }
+            if (existing.isEmpty() || hasLegacyStarters) {
+                StarterPresets.legacyStarterIds.forEach { lookDao.deleteById(it) }
                 lookDao.upsertAll(StarterPresets.defaults().map { CreativeLookPresetEntity.fromModel(it) })
             }
         }
