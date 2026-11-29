@@ -125,6 +125,15 @@ data class DiagnosticsUiState(
     val statusBanner: String? = null,
 )
 
+data class AppUpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadPercent: Int? = null,
+    val availableRelease: ReleaseInfo? = null,
+    val statusText: String = "",
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as SonyCompanionApp
@@ -165,6 +174,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _diagnostics = MutableStateFlow(DiagnosticsUiState())
     val diagnostics: StateFlow<DiagnosticsUiState> = _diagnostics.asStateFlow()
+
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -916,6 +928,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearBanner() {
         _diagnostics.update { it.copy(statusBanner = null) }
+    }
+
+    fun checkForUpdates() {
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateState.update { it.copy(isChecking = true, statusText = "Checking GitHub Releases…") }
+            AppUpdater.checkLatestRelease()
+                .onSuccess { release ->
+                    val current = BuildConfig.VERSION_NAME
+                    if (AppUpdater.isNewerVersion(release.versionName, current)) {
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableRelease = release,
+                                statusText = "Update available: ${release.tagName}",
+                            )
+                        }
+                    } else {
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableRelease = null,
+                                statusText = "Up to date (v$current)",
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            statusText = "Update check failed: ${err.message}",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = _updateState.value.availableRelease ?: return
+        if (_updateState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(isDownloading = true, downloadPercent = 0, statusText = "Downloading ${release.apkName}…")
+            }
+            AppUpdater.downloadAndInstall(
+                context = app,
+                release = release,
+                onProgress = { pct ->
+                    _updateState.update {
+                        it.copy(
+                            downloadPercent = pct,
+                            statusText = if (pct != null) "Downloading ${release.tagName} ($pct%)…" else "Downloading ${release.tagName}…",
+                        )
+                    }
+                },
+            ).onSuccess {
+                _updateState.update {
+                    it.copy(isDownloading = false, downloadPercent = 100, statusText = "Ready to install ${release.tagName}")
+                }
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(isDownloading = false, downloadPercent = null, statusText = "Download failed: ${err.message}")
+                }
+            }
+        }
     }
 
     fun startBleScan() {

@@ -77,6 +77,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val transfer by vm.transfer.collectAsStateWithLifecycle()
     val looks by vm.looks.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(diagnostics.statusBanner) {
@@ -205,6 +206,9 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     connection = connection,
                     diagnostics = diagnostics,
                     bleConnection = bleConnection,
+                    updateState = updateState,
+                    onCheckForUpdates = vm::checkForUpdates,
+                    onDownloadUpdate = vm::downloadAndInstallUpdate,
                     onToggleAutoConnect = vm::setAutoConnectEnabled,
                     onForgetCamera = vm::forgetSavedCamera,
                     onOpenGuide = { showSetupGuide = true },

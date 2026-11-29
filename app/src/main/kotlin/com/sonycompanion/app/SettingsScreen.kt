@@ -40,6 +40,9 @@ fun SettingsAndDiagnosticsScreen(
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
     bleConnection: BleConnectionState,
+    updateState: AppUpdateUiState,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
     onToggleAutoConnect: (Boolean) -> Unit,
     onForgetCamera: () -> Unit,
     onOpenGuide: () -> Unit,
@@ -183,7 +186,50 @@ fun SettingsAndDiagnosticsScreen(
         }
         AlphaDivider()
 
-        // Section 3: Privacy
+        // Section 3: App & Updates
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AlphaSectionLabel("App & Updates")
+            Text(
+                text = "Version v${updateState.currentVersion}",
+                fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace,
+                color = SonyAlphaPalette.TextPrimary,
+            )
+            if (updateState.statusText.isNotBlank()) {
+                Text(
+                    text = updateState.statusText,
+                    fontSize = 12.sp,
+                    color = if (updateState.availableRelease != null) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                )
+            }
+            if (updateState.isChecking || updateState.isDownloading) {
+                AlphaProgressBar()
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AlphaButton(
+                    text = if (updateState.isChecking) "Checking…" else "Check for Updates",
+                    enabled = !updateState.isChecking && !updateState.isDownloading,
+                    onClick = onCheckForUpdates,
+                )
+                val release = updateState.availableRelease
+                if (release != null) {
+                    AlphaButton(
+                        text = if (updateState.isDownloading) "Downloading…" else "Install ${release.tagName}",
+                        primary = true,
+                        enabled = !updateState.isDownloading,
+                        onClick = onDownloadUpdate,
+                    )
+                }
+            }
+        }
+        AlphaDivider()
+
+        // Section 4: Privacy
         Column(
             modifier = Modifier
                 .fillMaxWidth()
