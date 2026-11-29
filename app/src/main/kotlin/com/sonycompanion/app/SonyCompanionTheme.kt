@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -497,16 +498,19 @@ fun AlphaModal(
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = modifier.fillMaxWidth(0.94f),
+            modifier = modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = maxDialogHeight),
             color = SonyAlphaPalette.PanelDark,
             border = BorderStroke(1.dp, SonyAlphaPalette.HairlineBorder),
         ) {
-            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 // ── Header (fixed) ──────────────────────────────────────────
                 Column(
                     modifier = Modifier
@@ -534,7 +538,7 @@ fun AlphaModal(
                 AlphaDivider()
                 // ── Scrollable content (takes remaining space) ──────────────
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                     content = content,
                 )
                 // ── Footer (always pinned at bottom) ────────────────────────
