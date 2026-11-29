@@ -1,0 +1,263 @@
+package com.sonycompanion.app
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Persistent foreground service that keeps Sony BLE connected and feeds phone GPS
+ * coordinates to the A6700 even when the app UI is closed.
+ */
+class LocationSyncService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var stateJob: Job? = null
+    private var periodicJob: Job? = null
+    private var lastLocation: Location? = null
+    private var wasLocationReady = false
+    private var gpsEnabled = true
+    private var locationManager: LocationManager? = null
+
+    private val locationListener = LocationListener { loc ->
+        lastLocation = loc
+        pushLocationIfReady(loc)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopLocationUpdates()
+            (application as SonyCompanionApp).bleConnector.disconnect()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val connector = (application as SonyCompanionApp).bleConnector
+        if (intent?.action == ACTION_SET_GPS_ENABLED) {
+            gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
+            if (gpsEnabled) {
+                startLocationUpdates()
+            } else {
+                stopLocationUpdates()
+                lastLocation = null
+            }
+            refreshNotification(connector.state.value)
+            return START_STICKY
+        }
+
+        val cameraAddress = intent?.getStringExtra(EXTRA_ADDRESS)
+        val cameraName = intent?.getStringExtra(EXTRA_NAME) ?: "ILCE-6700"
+        if (intent?.hasExtra(EXTRA_GPS_ENABLED) == true) {
+            gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
+        }
+
+        startForeground(NOTIFICATION_ID, buildNotification("Connecting to $cameraName…"))
+
+        if (cameraAddress != null && connector.state.value.connectedAddress != cameraAddress) {
+            connector.connectByAddress(cameraAddress, cameraName, autoConnect = true)
+        }
+
+        if (gpsEnabled) {
+            startLocationUpdates()
+        } else {
+            stopLocationUpdates()
+        }
+
+        stateJob?.cancel()
+        stateJob = scope.launch {
+            connector.state.collectLatest { bleState ->
+                if (gpsEnabled && bleState.isLocationReady && !wasLocationReady) {
+                    wasLocationReady = true
+                    lastLocation?.let { pushLocationIfReady(it) }
+                } else if (!bleState.isLocationReady) {
+                    wasLocationReady = false
+                }
+                refreshNotification(bleState)
+            }
+        }
+
+        periodicJob?.cancel()
+        periodicJob = scope.launch {
+            while (isActive) {
+                delay(5_000L)
+                if (gpsEnabled) {
+                    lastLocation?.let { pushLocationIfReady(it) }
+                }
+            }
+        }
+
+        return START_STICKY
+    }
+
+    private fun refreshNotification(bleState: com.sonycompanion.core.ble.BleConnectionState) {
+        val text = when {
+            !gpsEnabled && bleState.isConnected ->
+                "Connected to ${bleState.connectedName ?: "A6700"} • Location paused"
+            !gpsEnabled ->
+                "Waiting for ${bleState.connectedName ?: "A6700"} • Location paused"
+            bleState.gpsWriteCount > 0 && lastLocation != null ->
+                "Synced #${bleState.gpsWriteCount} • ${bleState.connectedName ?: "A6700"} (±${lastLocation!!.accuracy.toInt()}m)"
+            bleState.isLocationReady && lastLocation == null ->
+                "BLE ready • Waiting for phone location fix…"
+            bleState.isLocationReady ->
+                "Sending GPS to ${bleState.connectedName ?: "A6700"}…"
+            else -> bleState.statusMessage
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        val lm = locationManager ?: return
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
+        }.filter { lm.allProviders.contains(it) }
+
+        // Pick the freshest existing fix across all available providers immediately
+        val freshest = candidates
+            .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
+            .maxByOrNull { it.time }
+
+        if (freshest != null) {
+            lastLocation = freshest
+            pushLocationIfReady(freshest)
+        }
+
+        // Subscribe to GPS + Network (or Fused) so indoor fixes and outdoor GPS both work immediately
+        candidates
+            .filter { it != LocationManager.PASSIVE_PROVIDER }
+            .forEach { provider ->
+                runCatching {
+                    lm.requestLocationUpdates(provider, 3_000L, 0f, locationListener, Looper.getMainLooper())
+                }
+            }
+    }
+
+    private fun stopLocationUpdates() {
+        runCatching { locationManager?.removeUpdates(locationListener) }
+    }
+
+    private fun pushLocationIfReady(loc: Location) {
+        if (!gpsEnabled) return
+        val connector = (application as SonyCompanionApp).bleConnector
+        if (connector.state.value.isLocationReady) {
+            connector.sendLocationUpdate(
+                latitude = loc.latitude,
+                longitude = loc.longitude,
+                epochMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Camera GPS Link",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps GPS location synced to your paired Sony camera"
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(contentText: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LocationSyncService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("SonyCompanion GPS")
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopLocationUpdates()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "sony_gps_sync"
+        private const val NOTIFICATION_ID = 1001
+        const val ACTION_START = "com.sonycompanion.app.action.START_GPS"
+        const val ACTION_STOP = "com.sonycompanion.app.action.STOP_GPS"
+        const val ACTION_SET_GPS_ENABLED = "com.sonycompanion.app.action.SET_GPS_ENABLED"
+        const val EXTRA_ADDRESS = "extra_address"
+        const val EXTRA_NAME = "extra_name"
+        const val EXTRA_GPS_ENABLED = "extra_gps_enabled"
+
+        fun start(context: Context, address: String?, name: String?, gpsEnabled: Boolean = true) {
+            val intent = Intent(context, LocationSyncService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_ADDRESS, address)
+                putExtra(EXTRA_NAME, name)
+                putExtra(EXTRA_GPS_ENABLED, gpsEnabled)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun setGpsEnabled(context: Context, enabled: Boolean) {
+            val intent = Intent(context, LocationSyncService::class.java).apply {
+                action = ACTION_SET_GPS_ENABLED
+                putExtra(EXTRA_GPS_ENABLED, enabled)
+            }
+            runCatching { context.startService(intent) }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, LocationSyncService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+    }
+}
