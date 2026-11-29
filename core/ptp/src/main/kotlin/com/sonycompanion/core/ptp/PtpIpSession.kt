@@ -1,8 +1,11 @@
 package com.sonycompanion.core.ptp
 
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UserInfo
 import com.sonycompanion.core.model.CreativeLookPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -14,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.File
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -35,6 +39,7 @@ data class WifiPtpConfig(
     val sshUsername: String = "",
     val sshPassword: String = "",
     val socketFactory: SocketFactory? = null,
+    val knownHostsFile: File? = null,
 )
 
 /**
@@ -344,11 +349,32 @@ class PtpIpSession {
 
         if (shouldUseSsh) {
             val jsch = JSch()
+            val knownHosts = config.knownHostsFile
+            if (knownHosts != null) {
+                knownHosts.parentFile?.mkdirs()
+                if (!knownHosts.exists()) knownHosts.createNewFile()
+                jsch.setKnownHosts(knownHosts.absolutePath)
+            }
             val session = jsch.getSession(config.sshUsername, config.host, PtpConstants.SSH_ACCESS_AUTHEN_PORT)
             session.setPassword(config.sshPassword)
-            session.setConfig(Properties().apply {
-                put("StrictHostKeyChecking", "no")
-            })
+            if (knownHosts != null) {
+                // Trust-on-first-use (TOFU): accept and pin unknown keys, reject changed keys.
+                session.userInfo = object : UserInfo {
+                    override fun getPassphrase(): String? = null
+                    override fun getPassword(): String? = config.sshPassword
+                    override fun promptPassword(message: String?): Boolean = true
+                    override fun promptPassphrase(message: String?): Boolean = false
+                    override fun promptYesNo(message: String?): Boolean = true
+                    override fun showMessage(message: String?) = Unit
+                }
+                session.setConfig(Properties().apply {
+                    put("StrictHostKeyChecking", "ask")
+                })
+            } else {
+                session.setConfig(Properties().apply {
+                    put("StrictHostKeyChecking", "no")
+                })
+            }
             config.socketFactory?.let { sf ->
                 session.setSocketFactory(object : com.jcraft.jsch.SocketFactory {
                     override fun createSocket(host: String, port: Int): Socket = sf.createSocket(host, port)
@@ -359,6 +385,15 @@ class PtpIpSession {
             try {
                 session.connect(8_000)
             } catch (e: JSchException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("HostKey has been changed", ignoreCase = true) ||
+                    msg.contains("Remote host identification has changed", ignoreCase = true)
+                ) {
+                    error(
+                        "Camera SSH host key changed for ${config.host} (possible network spoofing or camera reset). " +
+                            "Use 'Forget Saved Camera' in Settings if you switched cameras.",
+                    )
+                }
                 error("SSH Access Authen. failed for '${config.sshUsername}' at ${config.host}: ${e.message}")
             }
             targetPort = session.setPortForwardingL(0, "127.0.0.1", PtpConstants.PTPIP_DEFAULT_PORT)

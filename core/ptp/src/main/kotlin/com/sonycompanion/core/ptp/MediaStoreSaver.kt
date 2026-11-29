@@ -53,15 +53,17 @@ object MediaStoreSaver {
             relativeDir
         }
 
+        val safeName = sanitizeFilename(item.filename, item.objectHandle)
+
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, item.filename)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
 
         val uri = resolver.insert(targetCollection, values)
-            ?: error("MediaStore insert returned null for ${item.filename}")
+            ?: error("MediaStore insert returned null for $safeName")
 
         try {
             resolver.openOutputStream(uri)?.use { out ->
@@ -77,5 +79,10 @@ object MediaStoreSaver {
             throw t
         }
         }
+    }
+
+    private fun sanitizeFilename(raw: String, fallbackHandle: Int): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim().trimStart('.')
+        return base.replace(Regex("[\\x00-\\x1F]"), "").ifBlank { "DSC_$fallbackHandle.bin" }
     }
 }

@@ -115,7 +115,9 @@ class SonyBleConnector(private val context: Context) {
             } ?: return
 
             if (device.address != _state.value.connectedAddress) return
-            val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            val extraBondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            // Verify bond state directly from BluetoothDevice rather than trusting intent extras alone.
+            val bondState = runCatching { device.bondState }.getOrDefault(extraBondState)
             val label = when (bondState) {
                 BluetoothDevice.BOND_BONDING -> "Confirm pairing on phone & camera (Network → Bluetooth → Pairing)…"
                 BluetoothDevice.BOND_BONDED -> "Paired! Initializing services…"

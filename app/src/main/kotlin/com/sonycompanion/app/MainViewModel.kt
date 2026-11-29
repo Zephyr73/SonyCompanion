@@ -129,6 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as SonyCompanionApp
     private val prefs = application.getSharedPreferences("sony_companion_prefs", Context.MODE_PRIVATE)
+    private val sshKnownHostsFile = java.io.File(application.filesDir, "ssh_known_hosts")
     private val db = app.database
     private val lookDao = db.creativeLookDao()
     private val bleScanner = com.sonycompanion.core.ble.SonyBleScanner(application)
@@ -275,6 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sshUsername = settings.sshUsername.trim(),
                         sshPassword = settings.sshPassword,
                         socketFactory = network.socketFactory,
+                        knownHostsFile = sshKnownHostsFile,
                     )
                     runCatching { ptpIpSession.turnOffCameraWifi(cfg) }
                 }
@@ -311,6 +313,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun forgetSavedCamera() {
         disconnectBle()
+        runCatching { sshKnownHostsFile.delete() }
         prefs.edit()
             .remove("saved_camera_address")
             .remove("saved_camera_name")
@@ -886,6 +889,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sshUsername = currentSettings.sshUsername.trim(),
             sshPassword = currentSettings.sshPassword,
             socketFactory = network?.socketFactory,
+            knownHostsFile = sshKnownHostsFile,
         )
     }
 
@@ -1182,6 +1186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sshUsername = s.sshUsername.trim(),
                     sshPassword = s.sshPassword,
                     socketFactory = activeWifiNetwork?.socketFactory,
+                    knownHostsFile = sshKnownHostsFile,
                 )
             } else null
 
@@ -1272,16 +1277,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val formatName = prefs.getString("import_format", ImportFormatPreference.JPEG_AND_RAW.name)
         val format = ImportFormatPreference.entries.firstOrNull { it.name == formatName }
             ?: ImportFormatPreference.JPEG_AND_RAW
+        val rawWifiPw = prefs.getString("wifi_password", "") ?: ""
+        val rawSshPw = prefs.getString("ssh_password", "") ?: ""
+        val wifiPw = SecretPrefsCipher.decrypt(rawWifiPw)
+        val sshPw = SecretPrefsCipher.decrypt(rawSshPw)
+        // Upgrade any legacy plaintext passwords to encrypted storage immediately.
+        if ((rawWifiPw.isNotEmpty() && !rawWifiPw.startsWith("v1:")) ||
+            (rawSshPw.isNotEmpty() && !rawSshPw.startsWith("v1:"))
+        ) {
+            prefs.edit()
+                .putString("wifi_password", SecretPrefsCipher.encrypt(wifiPw))
+                .putString("ssh_password", SecretPrefsCipher.encrypt(sshPw))
+                .apply()
+        }
         return TransferSettings(
             importFormat = format,
             includeVideos = prefs.getBoolean("include_videos", true),
             wifiSsid = prefs.getString("wifi_ssid", "") ?: "",
-            wifiPassword = prefs.getString("wifi_password", "") ?: "",
+            wifiPassword = wifiPw,
             wifiHostIp = prefs.getString("wifi_host_ip", PtpConstants.DEFAULT_CAMERA_DIRECT_IP)
                 ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
             useAccessAuthenSsh = prefs.getBoolean("use_access_authen", true),
             sshUsername = prefs.getString("ssh_username", "") ?: "",
-            sshPassword = prefs.getString("ssh_password", "") ?: "",
+            sshPassword = sshPw,
         )
     }
 
@@ -1290,11 +1308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putString("import_format", s.importFormat.name)
             .putBoolean("include_videos", s.includeVideos)
             .putString("wifi_ssid", s.wifiSsid)
-            .putString("wifi_password", s.wifiPassword)
+            .putString("wifi_password", SecretPrefsCipher.encrypt(s.wifiPassword))
             .putString("wifi_host_ip", s.wifiHostIp)
             .putBoolean("use_access_authen", s.useAccessAuthenSsh)
             .putString("ssh_username", s.sshUsername)
-            .putString("ssh_password", s.sshPassword)
+            .putString("ssh_password", SecretPrefsCipher.encrypt(s.sshPassword))
             .apply()
     }
 
