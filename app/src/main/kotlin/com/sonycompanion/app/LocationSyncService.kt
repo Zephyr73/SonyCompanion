@@ -90,9 +90,18 @@ class LocationSyncService : Service() {
             stopLocationUpdates()
         }
 
+        var sawActiveAddress = connector.state.value.connectedAddress != null || cameraAddress != null
         stateJob?.cancel()
         stateJob = scope.launch {
             connector.state.collectLatest { bleState ->
+                if (bleState.connectedAddress != null) {
+                    sawActiveAddress = true
+                } else if (sawActiveAddress) {
+                    stopLocationUpdates()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@collectLatest
+                }
                 if (gpsEnabled && bleState.isLocationReady && !wasLocationReady) {
                     wasLocationReady = true
                     lastLocation?.let { pushLocationIfReady(it) }

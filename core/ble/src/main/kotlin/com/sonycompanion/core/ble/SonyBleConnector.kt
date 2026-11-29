@@ -74,6 +74,7 @@ class SonyBleConnector(private val context: Context) {
 
     private var activeGatt: BluetoothGatt? = null
     private var bondWatchJob: Job? = null
+    private var reconnectJob: Job? = null
     private var bondConfirmedForSession = false
     private var requireTimezoneAndDst: Boolean = true
     private val wakeLogLines = ArrayDeque<String>()
@@ -144,6 +145,7 @@ class SonyBleConnector(private val context: Context) {
 
     fun release() {
         bondWatchJob?.cancel()
+        reconnectJob?.cancel()
         runCatching { context.unregisterReceiver(bondReceiver) }
         disconnect()
         scope.cancel()
@@ -152,9 +154,9 @@ class SonyBleConnector(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun pairAndConnect(device: BluetoothDevice, displayName: String? = null, autoConnect: Boolean = false) {
         bondWatchJob?.cancel()
+        reconnectJob?.cancel()
         val initialBondState = device.bondState
         bondConfirmedForSession = initialBondState == BluetoothDevice.BOND_BONDED
-        val effectiveAutoConnect = if (initialBondState == BluetoothDevice.BOND_BONDED) autoConnect else false
         _state.update {
             it.copy(
                 connectedAddress = device.address,
@@ -162,19 +164,62 @@ class SonyBleConnector(private val context: Context) {
                 bondState = initialBondState,
                 isLocationReady = false,
                 statusMessage = if (initialBondState == BluetoothDevice.BOND_BONDED) {
-                    "Already paired, connecting…"
+                    "Connecting to camera…"
                 } else {
                     "Open Network → Bluetooth → Pairing on camera…"
                 },
             )
         }
 
-        connectGattInternal(device, autoConnect = effectiveAutoConnect)
+        if (initialBondState == BluetoothDevice.BOND_BONDED && autoConnect) {
+            startBoundedReconnect(device)
+        } else {
+            connectGattInternal(device, autoConnect = false)
+        }
         if (initialBondState == BluetoothDevice.BOND_NONE) {
             device.createBond()
         }
         if (initialBondState != BluetoothDevice.BOND_BONDED) {
             startBondWatch(device)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBoundedReconnect(
+        device: BluetoothDevice,
+        maxAttempts: Int = 3,
+        attemptTimeoutMs: Long = 5_000L,
+    ) {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            for (attempt in 1..maxAttempts) {
+                if (!isActive || _state.value.connectedAddress != device.address) return@launch
+                _state.update {
+                    it.copy(statusMessage = "Connecting (attempt $attempt/$maxAttempts)…")
+                }
+                connectGattInternal(device, autoConnect = false)
+
+                val deadline = System.currentTimeMillis() + attemptTimeoutMs
+                while (isActive && System.currentTimeMillis() < deadline) {
+                    if (_state.value.isConnected) return@launch
+                    if (_state.value.connectedAddress != device.address) return@launch
+                    delay(200L)
+                }
+
+                // Close timed-out attempt before retrying.
+                runCatching {
+                    activeGatt?.disconnect()
+                    activeGatt?.close()
+                }
+                activeGatt = null
+                if (attempt < maxAttempts) {
+                    delay(1_200L)
+                }
+            }
+
+            if (isActive && _state.value.connectedAddress == device.address && !_state.value.isConnected) {
+                _state.value = BleConnectionState(statusMessage = "Camera offline")
+            }
         }
     }
 
@@ -473,15 +518,21 @@ class SonyBleConnector(private val context: Context) {
                             }
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        if (gatt !== activeGatt) return
                         failInFlightOp(status)
+                        val addr = _state.value.connectedAddress
+                        val wasBonded = _state.value.isBonded
                         _state.update {
                             it.copy(
                                 isConnected = false,
                                 isLocationReady = false,
                                 wifiModuleState = null,
                                 isWakingWifi = false,
-                                statusMessage = "GATT disconnected (status=$status)",
+                                statusMessage = "Disconnected (status=$status)",
                             )
+                        }
+                        if (addr == gatt.device.address && wasBonded && reconnectJob?.isActive != true) {
+                            startBoundedReconnect(gatt.device)
                         }
                     }
                 }
@@ -860,6 +911,7 @@ class SonyBleConnector(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun disconnect() {
         bondWatchJob?.cancel()
+        reconnectJob?.cancel()
         bondConfirmedForSession = false
         failInFlightOp(BluetoothGatt.GATT_FAILURE)
         activeGatt?.disconnect()
