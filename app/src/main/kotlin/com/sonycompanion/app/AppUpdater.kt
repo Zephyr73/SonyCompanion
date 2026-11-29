@@ -37,6 +37,9 @@ object AppUpdater {
             }
             try {
                 val code = conn.responseCode
+                if (code == 404) {
+                    error("No public GitHub release found (404). Make sure the repository is public and a release is published.")
+                }
                 if (code !in 200..299) {
                     error("GitHub API returned HTTP $code")
                 }
