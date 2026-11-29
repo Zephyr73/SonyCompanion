@@ -21,19 +21,33 @@ captures/
 .cxx/
 *.apk
 *.aab
+*.ap_
+*.dex
+*.class
+lint/
 output-metadata.json
+*.hprof
+hs_err_pid*
+replay_pid*
 
 # Signing / secrets (never commit)
 *.jks
 *.keystore
+*.p12
+*.pem
 keystore.properties
+signing.properties
 google-services.json
 google-services-*.json
 
 # OS / logs
 .DS_Store
+desktop.ini
 Thumbs.db
 *.log
+*.swp
+*.swo
+*~
 
 # Proprietary Sony SDKs (never commit)
 sony-sdk/

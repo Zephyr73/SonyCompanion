@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer Alpha Orange mount ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,54m-26,0a26,26 0,1 1,52 0a26,26 0,1 1,-52 0"
+        android:strokeWidth="3.5"
+        android:strokeColor="#EB5A1E" />
+
+    <!-- Lens barrel ring -->
+    <path
+        android:fillColor="#191919"
+        android:pathData="M54,54m-21.5,0a21.5,21.5 0,1 1,43 0a21.5,21.5 0,1 1,-43 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#F2F2F2" />
+
+    <!-- Inner glass element -->
+    <path
+        android:fillColor="#0D0D0D"
+        android:pathData="M54,54m-13,0a13,13 0,1 1,26 0a13,13 0,1 1,-26 0"
+        android:strokeWidth="1.2"
+        android:strokeColor="#4A4A4A" />
+
+    <!-- Subtle optical glint -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45.5,48.5A10,10 0,0 1,57.5 44.5"
+        android:strokeWidth="2.2"
+        android:strokeColor="#F2F2F2"
+        android:strokeLineCap="round" />
+
+    <!-- Orange shutter/index dot -->
+    <path
+        android:fillColor="#EB5A1E"
+        android:pathData="M71.5,36.5m-2.4,0a2.4,2.4 0,1 1,4.8 0a2.4,2.4 0,1 1,-4.8 0" />
+</vector>

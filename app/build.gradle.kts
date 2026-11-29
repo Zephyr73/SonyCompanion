@@ -4,6 +4,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val versionMajor = providers.gradleProperty("VERSION_MAJOR").orElse("0").get().toInt()
+val versionMinor = providers.gradleProperty("VERSION_MINOR").orElse("1").get().toInt()
+val versionPatch = providers.gradleProperty("VERSION_PATCH").orElse("0").get().toInt()
+
 android {
     namespace = "com.sonycompanion.app"
     compileSdk = 36
@@ -12,8 +16,8 @@ android {
         applicationId = "com.sonycompanion.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-phase0"
+        versionCode = versionMajor * 1_000_000 + versionMinor * 10_000 + versionPatch
+        versionName = "$versionMajor.$versionMinor.$versionPatch"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
