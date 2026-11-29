@@ -6,7 +6,7 @@ An open-source Android companion app for Sony Alpha cameras (built and tested ar
 
 | Camera | Transfer | Looks | Settings |
 | :---: | :---: | :---: | :---: |
-| ![Camera](docs/screenshots/camera.png) | ![Transfer](docs/screenshots/transfer.png) | ![Looks](docs/screenshots/looks.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Camera](docs/screenshots/camera.jpg) | ![Transfer](docs/screenshots/transfer.png) | ![Looks](docs/screenshots/looks.png) | ![Settings](docs/screenshots/settings.png) |
 
 ## Features
 
