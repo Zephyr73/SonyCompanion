@@ -17,6 +17,7 @@ import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,6 +73,8 @@ class SonyBleConnector(private val context: Context) {
     private val gattMutex = Mutex()
 
     private var activeGatt: BluetoothGatt? = null
+    private var bondWatchJob: Job? = null
+    private var bondConfirmedForSession = false
     private var requireTimezoneAndDst: Boolean = true
     private val wakeLogLines = ArrayDeque<String>()
 
@@ -113,14 +117,14 @@ class SonyBleConnector(private val context: Context) {
             if (device.address != _state.value.connectedAddress) return
             val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
             val label = when (bondState) {
-                BluetoothDevice.BOND_BONDING -> "Pairing in progress (confirm on camera & phone)…"
-                BluetoothDevice.BOND_BONDED -> "Bonded! Initializing services…"
-                else -> "Bond removed / failed"
+                BluetoothDevice.BOND_BONDING -> "Confirm pairing on phone & camera (Network → Bluetooth → Pairing)…"
+                BluetoothDevice.BOND_BONDED -> "Paired! Initializing services…"
+                else -> "Pairing cancelled or removed"
             }
             _state.update { it.copy(bondState = bondState, statusMessage = label) }
 
             if (bondState == BluetoothDevice.BOND_BONDED) {
-                connectGattInternal(device, autoConnect = false)
+                onBondConfirmed(device)
             }
         }
     }
@@ -128,7 +132,8 @@ class SonyBleConnector(private val context: Context) {
     init {
         val filter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(bondReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // ACTION_BOND_STATE_CHANGED is a system Bluetooth broadcast; RECEIVER_EXPORTED is required on API 33+.
+            context.registerReceiver(bondReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             context.registerReceiver(bondReceiver, filter)
@@ -136,6 +141,7 @@ class SonyBleConnector(private val context: Context) {
     }
 
     fun release() {
+        bondWatchJob?.cancel()
         runCatching { context.unregisterReceiver(bondReceiver) }
         disconnect()
         scope.cancel()
@@ -143,23 +149,69 @@ class SonyBleConnector(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun pairAndConnect(device: BluetoothDevice, displayName: String? = null, autoConnect: Boolean = false) {
+        bondWatchJob?.cancel()
+        val initialBondState = device.bondState
+        bondConfirmedForSession = initialBondState == BluetoothDevice.BOND_BONDED
+        val effectiveAutoConnect = if (initialBondState == BluetoothDevice.BOND_BONDED) autoConnect else false
         _state.update {
             it.copy(
                 connectedAddress = device.address,
                 connectedName = displayName ?: device.name ?: "Sony Camera",
-                bondState = device.bondState,
+                bondState = initialBondState,
                 isLocationReady = false,
-                statusMessage = if (device.bondState == BluetoothDevice.BOND_BONDED) {
-                    "Already bonded, connecting GATT…"
+                statusMessage = if (initialBondState == BluetoothDevice.BOND_BONDED) {
+                    "Already paired, connecting…"
                 } else {
-                    "Requesting BLE bond + GATT connection…"
+                    "Open Network → Bluetooth → Pairing on camera…"
                 },
             )
         }
 
-        connectGattInternal(device, autoConnect = autoConnect)
-        if (device.bondState == BluetoothDevice.BOND_NONE) {
+        connectGattInternal(device, autoConnect = effectiveAutoConnect)
+        if (initialBondState == BluetoothDevice.BOND_NONE) {
             device.createBond()
+        }
+        if (initialBondState != BluetoothDevice.BOND_BONDED) {
+            startBondWatch(device)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBondWatch(device: BluetoothDevice) {
+        bondWatchJob?.cancel()
+        bondWatchJob = scope.launch {
+            repeat(120) {
+                delay(400L)
+                if (!isActive || _state.value.connectedAddress != device.address) return@launch
+                val currentBond = runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+                if (currentBond != _state.value.bondState) {
+                    _state.update { it.copy(bondState = currentBond) }
+                }
+                if (currentBond == BluetoothDevice.BOND_BONDED) {
+                    onBondConfirmed(device)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    private fun onBondConfirmed(device: BluetoothDevice) {
+        if (bondConfirmedForSession) return
+        bondConfirmedForSession = true
+        bondWatchJob?.cancel()
+        _state.update {
+            it.copy(
+                bondState = BluetoothDevice.BOND_BONDED,
+                statusMessage = "Paired! Initializing camera services…",
+            )
+        }
+        val gatt = activeGatt
+        if (gatt != null && _state.value.isConnected) {
+            gatt.discoverServices()
+        } else {
+            connectGattInternal(device, autoConnect = false)
         }
     }
 
@@ -397,9 +449,11 @@ class SonyBleConnector(private val context: Context) {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         servicesDiscoveryStarted = false
+                        val currentBond = runCatching { gatt.device.bondState }.getOrDefault(_state.value.bondState)
                         _state.update {
                             it.copy(
                                 isConnected = true,
+                                bondState = currentBond,
                                 isLocationReady = false,
                                 statusMessage = "GATT connected. Negotiating MTU…",
                             )
@@ -459,11 +513,13 @@ class SonyBleConnector(private val context: Context) {
                         return
                     }
 
-                    if (gatt.device.bondState != BluetoothDevice.BOND_BONDED) {
+                    val currentBond = runCatching { gatt.device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+                    if (currentBond != BluetoothDevice.BOND_BONDED) {
                         _state.update {
                             it.copy(
+                                bondState = currentBond,
                                 discoveredServicesSummary = sb.toString().trim(),
-                                statusMessage = "Waiting for Bluetooth bond confirmation on camera…",
+                                statusMessage = "Open Menu → Network → Bluetooth → Pairing on camera to confirm…",
                             )
                         }
                         return
@@ -801,6 +857,8 @@ class SonyBleConnector(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
+        bondWatchJob?.cancel()
+        bondConfirmedForSession = false
         failInFlightOp(BluetoothGatt.GATT_FAILURE)
         activeGatt?.disconnect()
         activeGatt?.close()

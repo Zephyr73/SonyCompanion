@@ -237,11 +237,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { getApplication<Application>().unregisterReceiver(usbPermissionReceiver) }
     }
 
+    @SuppressLint("MissingPermission")
     fun pairDiscoveredDevice(device: DiscoveredSonyBleDevice) {
         stopBleScan()
         saveKnownCamera(device.address, device.name)
         _diagnostics.update { it.copy(bleDevices = emptyList()) }
-        bleConnector.pairAndConnect(device.device, device.name, autoConnect = true)
+        val isAlreadyBonded = runCatching { device.device.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+        bleConnector.pairAndConnect(device.device, device.name, autoConnect = isAlreadyBonded)
         LocationSyncService.start(app, device.address, device.name, _connection.value.gpsSyncEnabled)
     }
 

@@ -129,6 +129,7 @@ fun CameraHomeScreen(
                                 text = when {
                                     bleConnection.isConnected && bleConnection.isBonded -> "Connected"
                                     bleConnection.isConnected -> "Confirm pairing on camera…"
+                                    isBleActive && !bleConnection.isBonded -> "Pairing… confirm on camera"
                                     isBleActive -> "Connecting…"
                                     isScanningBle -> "Scanning nearby…"
                                     connection.savedCameraAddress != null -> "Saved device"
@@ -155,6 +156,19 @@ fun CameraHomeScreen(
 
                 if (isScanningBle) {
                     AlphaProgressBar()
+                }
+
+                if (isScanningBle || (isBleActive && !bleConnection.isBonded)) {
+                    Text(
+                        text = "On your camera, open Menu → Network → Bluetooth → Pairing so the pairing prompt can appear.",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = SonyAlphaPalette.TextPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SonyAlphaPalette.PanelDark)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
 
                 if (!isBleActive && connection.savedCameraAddress != null) {
