@@ -23,8 +23,8 @@ Requires **Android 10 (API 29)** or newer.
 
 ## Camera Setup Notes (α6700)
 
-1. **Bluetooth / GPS**: Enable Bluetooth on the camera under *Network → Bluetooth → Bluetooth Function* and pair from the **Camera** tab.
-2. **Wi-Fi Transfer**: Enable *PC Remote Function* on the camera, or use **Wake & Join Wi-Fi** once bonded over BLE. If *Access Authen.* is enabled on the camera, enter the username/password in transfer settings (or disable *Access Authen.* for passwordless local use).
+1. **Bluetooth / GPS**: Enable Bluetooth on the camera under *Network → Bluetooth → Bluetooth Function* and pair from the **Camera** tab (*Network → Bluetooth → Pairing*).
+2. **Wi-Fi Transfer**: Enable *PC Remote Function* on the camera, or use **Wake & Join Wi-Fi** once bonded over BLE. Keep **Access Authen. = On** under *Network → Network Options → Access Authen. Settings* and enter the username/password in transfer settings (especially on shared Wi-Fi networks, since raw PTP/IP is unauthenticated when Access Authen. is off).
 3. **USB OTG**: Set the camera's *USB Connection Mode* to **PC Remote** or **MTP** and connect via USB-C.
 
 ## Building from Source
