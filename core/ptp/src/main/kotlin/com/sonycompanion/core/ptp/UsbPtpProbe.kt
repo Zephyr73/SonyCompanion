@@ -62,7 +62,7 @@ class UsbPtpProbe(private val context: Context) {
         }
 
         if (sonySummaries.isEmpty()) {
-            log.appendLine("No Sony USB device (VID 0x054C) found. Connect A6700 via USB-C data cable.")
+            log.appendLine("No Sony USB device (VID 0x054C) found. Connect your Sony camera via USB-C data cable.")
         }
 
         return UsbProbeReport(

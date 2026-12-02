@@ -1,5 +1,10 @@
 package com.sonycompanion.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,9 +28,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,10 +51,16 @@ import androidx.compose.ui.unit.sp
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.WhiteBalanceMode
 
 private enum class LookFilterMode {
     ALL,
     FAVORITES,
+}
+
+private enum class LookConnectionWarning {
+    WIFI_NOT_CONNECTED,
+    USB_NOT_CONNECTED,
 }
 
 @Composable
@@ -54,9 +70,8 @@ fun CreativeLooksScreen(
     looksState: CreativeLooksUiState,
     connection: ConnectionUiState,
     onSelectApplyTarget: (LookApplyTarget) -> Unit,
-    onConfigureWifi: () -> Unit,
-    onWakeWifiViaBle: () -> Unit,
-    onDisconnectWifi: () -> Unit,
+    onNavigateToCamera: () -> Unit,
+    onRefreshUsb: () -> Unit,
     onImportFromCamera: () -> Unit,
     onApply: (CreativeLookPreset) -> Unit,
     onRevert: () -> Unit,
@@ -69,7 +84,8 @@ fun CreativeLooksScreen(
 ) {
     var filterMode by remember { mutableStateOf(LookFilterMode.ALL) }
     var selectedBaseFilter by remember { mutableStateOf<CreativeLookBase?>(null) }
-    var pendingConnectPromptAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var connectionWarning by remember { mutableStateOf<LookConnectionWarning?>(null) }
+    var pendingDeletePreset by remember { mutableStateOf<CreativeLookPreset?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     val availableBases = remember(presets) { presets.map { it.baseLook }.distinct() }
@@ -82,18 +98,29 @@ fun CreativeLooksScreen(
     }
 
     val wifiConnected = connection.activeWifiSsid != null
-    val needsWifiPrompt = looksState.applyTarget == LookApplyTarget.WIFI && !wifiConnected
 
-    fun runOrPromptConnection(action: () -> Unit) {
-        if (needsWifiPrompt) {
-            pendingConnectPromptAction = action
-        } else {
-            action()
+    fun runWithConnectionCheck(action: () -> Unit) {
+        when (looksState.applyTarget) {
+            LookApplyTarget.WIFI -> {
+                if (!wifiConnected) {
+                    connectionWarning = LookConnectionWarning.WIFI_NOT_CONNECTED
+                } else {
+                    action()
+                }
+            }
+            LookApplyTarget.USB -> {
+                onRefreshUsb()
+                if (!connection.isUsbCameraConnected) {
+                    connectionWarning = LookConnectionWarning.USB_NOT_CONNECTED
+                } else {
+                    action()
+                }
+            }
         }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Minimal 1-row toolbar: target toggle + quiet camera actions
+        // Minimal 1-row toolbar: target toggle + compact icon camera actions
         Column(modifier = Modifier.fillMaxWidth().background(SonyAlphaPalette.PanelDark)) {
             Row(
                 modifier = Modifier
@@ -105,38 +132,47 @@ fun CreativeLooksScreen(
                     options = listOf("WI-FI", "USB"),
                     selectedIndex = if (looksState.applyTarget == LookApplyTarget.WIFI) 0 else 1,
                     onSelect = { idx ->
-                        onSelectApplyTarget(if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB)
+                        val target = if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB
+                        if (target == LookApplyTarget.USB) onRefreshUsb()
+                        onSelectApplyTarget(target)
                     },
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 AlphaTextLink(
                     text = "Import",
+                    icon = Icons.Default.Download,
                     enabled = !looksState.isBusy,
-                    onClick = { runOrPromptConnection(onImportFromCamera) },
+                    onClick = { runWithConnectionCheck(onImportFromCamera) },
                 )
                 looksState.baselineCameraLook?.let { baseline ->
                     AlphaTextLink(
                         text = "Undo (${baseline.baseLook.code})",
+                        icon = Icons.AutoMirrored.Filled.Undo,
                         enabled = !looksState.isBusy,
                         accent = true,
-                        onClick = { runOrPromptConnection(onRevert) },
+                        onClick = { runWithConnectionCheck(onRevert) },
                     )
                 }
                 AlphaTextLink(
-                    text = "Reset ST",
+                    text = "Reset",
+                    icon = Icons.Default.RestartAlt,
                     enabled = !looksState.isBusy,
                     onClick = { showResetConfirm = true },
                 )
             }
-            if (looksState.isBusy || connection.isWakingWifi) {
+            AnimatedVisibility(visible = looksState.isBusy || connection.isWakingWifi) {
                 AlphaProgressBar()
             }
-            if (looksState.statusText.isNotBlank()) {
+            AnimatedVisibility(
+                visible = looksState.statusText.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(SonyAlphaPalette.PanelElevated)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -147,7 +183,12 @@ fun CreativeLooksScreen(
                         modifier = Modifier.weight(1f),
                     )
                     if (!looksState.isBusy) {
-                        AlphaTextLink(text = "✕", onClick = onDismissStatus)
+                        AlphaIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Dismiss status",
+                            onClick = onDismissStatus,
+                            tint = SonyAlphaPalette.TextMuted,
+                        )
                     }
                 }
             }
@@ -159,53 +200,6 @@ fun CreativeLooksScreen(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 88.dp),
         ) {
-            if (looksState.applyTarget == LookApplyTarget.WIFI) {
-                item(key = "wifi_line") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(SonyAlphaPalette.PanelDark)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(if (wifiConnected) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.AlphaOrange),
-                            )
-                            Text(
-                                text = when {
-                                    connection.isWakingWifi -> connection.wifiStatusText.ifBlank { "Waking Wi-Fi…" }
-                                    wifiConnected -> connection.activeWifiSsid ?: "Connected"
-                                    else -> "Wi-Fi not connected"
-                                },
-                                fontSize = 12.sp,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                        }
-                        if (wifiConnected) {
-                            AlphaTextLink(text = "Disconnect", onClick = onDisconnectWifi)
-                        } else if (connection.savedCameraAddress != null) {
-                            AlphaTextLink(
-                                text = "Wake Wi-Fi",
-                                accent = true,
-                                enabled = !connection.isWakingWifi && !looksState.isBusy,
-                                onClick = onWakeWifiViaBle,
-                            )
-                        } else {
-                            AlphaTextLink(text = "Connect", accent = true, onClick = onConfigureWifi)
-                        }
-                    }
-                    AlphaDivider()
-                }
-            }
-
             item(key = "filters") {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -247,63 +241,64 @@ fun CreativeLooksScreen(
                     isApplied = looksState.lastAppliedPresetId == preset.id,
                     isBusy = looksState.isBusy,
                     onClick = { onEdit(preset) },
-                    onApply = { runOrPromptConnection { onApply(preset) } },
+                    onApply = { runWithConnectionCheck { onApply(preset) } },
                     onToggleFavorite = { onToggleFavorite(preset) },
                     onDuplicate = { onDuplicate(preset) },
-                    onDelete = { onDelete(preset) },
+                    onDelete = { pendingDeletePreset = preset },
                 )
                 AlphaDivider()
             }
         }
     }
 
-    pendingConnectPromptAction?.let { deferredAction ->
+    connectionWarning?.let { warning ->
         AlphaModal(
-            title = "Connect Camera First",
-            onDismiss = { pendingConnectPromptAction = null },
+            title = when (warning) {
+                LookConnectionWarning.WIFI_NOT_CONNECTED -> "Wi-Fi Not Connected"
+                LookConnectionWarning.USB_NOT_CONNECTED -> "USB Camera Not Connected"
+            },
+            onDismiss = { connectionWarning = null },
             footer = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    AlphaTextLink(text = "Cancel", onClick = { pendingConnectPromptAction = null })
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (warning) {
+                        LookConnectionWarning.WIFI_NOT_CONNECTED -> {
+                            AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
+                            Spacer(modifier = Modifier.width(8.dp))
+                            AlphaButton(
+                                text = "Go to Camera",
+                                primary = true,
+                                onClick = {
+                                    connectionWarning = null
+                                    onNavigateToCamera()
+                                },
+                            )
+                        }
+                        LookConnectionWarning.USB_NOT_CONNECTED -> {
+                            AlphaButton(
+                                text = "Got It",
+                                primary = true,
+                                onClick = { connectionWarning = null },
+                            )
+                        }
+                    }
                 }
             },
         ) {
-            Column(
+            Text(
+                text = when (warning) {
+                    LookConnectionWarning.WIFI_NOT_CONNECTED ->
+                        "Connect to your camera over Wi-Fi on the Camera tab first before applying or importing Creative Looks."
+                    LookConnectionWarning.USB_NOT_CONNECTED ->
+                        "No Sony camera detected over USB-C. Connect your camera with a USB-C data cable and set USB Connection Mode to PC Remote."
+                },
+                fontSize = 13.sp,
+                color = SonyAlphaPalette.TextPrimary,
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Camera Wi-Fi is not connected yet. Wake the camera hotspot over Bluetooth, configure Wi-Fi Direct / Router, or try shared LAN.",
-                    fontSize = 13.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-                if (connection.savedCameraAddress != null) {
-                    AlphaButton(
-                        text = "Wake Wi-Fi via Bluetooth",
-                        primary = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            pendingConnectPromptAction = null
-                            onWakeWifiViaBle()
-                        },
-                    )
-                }
-                AlphaButton(
-                    text = "Try Auto-Connect / Shared LAN",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        pendingConnectPromptAction = null
-                        deferredAction()
-                    },
-                )
-                AlphaButton(
-                    text = "Open Wi-Fi Settings",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        pendingConnectPromptAction = null
-                        onConfigureWifi()
-                    },
-                )
-            }
+            )
         }
     }
 
@@ -324,7 +319,7 @@ fun CreativeLooksScreen(
                         primary = true,
                         onClick = {
                             showResetConfirm = false
-                            runOrPromptConnection(onResetDefaults)
+                            runWithConnectionCheck(onResetDefaults)
                         },
                     )
                 }
@@ -335,12 +330,53 @@ fun CreativeLooksScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Resets the A6700's active Creative Look to Standard (ST) with all tonal sliders at 0.",
+                    text = "Resets your camera's active Creative Look to Standard (ST) with tonal sliders at 0 and White Balance at AWB (A0 / G0).",
                     fontSize = 13.sp,
                     color = SonyAlphaPalette.TextPrimary,
                 )
                 Text(
                     text = "Use Undo instead if you only want to return to the settings active before your last Apply.",
+                    fontSize = 12.sp,
+                    color = SonyAlphaPalette.TextMuted,
+                )
+            }
+        }
+    }
+
+    pendingDeletePreset?.let { target ->
+        AlphaModal(
+            title = "Delete Preset?",
+            onDismiss = { pendingDeletePreset = null },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AlphaTextLink(text = "Cancel", onClick = { pendingDeletePreset = null })
+                    Spacer(modifier = Modifier.width(8.dp))
+                    AlphaButton(
+                        text = "Delete",
+                        primary = true,
+                        onClick = {
+                            pendingDeletePreset = null
+                            onDelete(target)
+                        },
+                    )
+                }
+            },
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Delete \"${target.name}\" (${target.baseLook.code} • ${target.baseLook.label})?",
+                    fontSize = 13.sp,
+                    color = SonyAlphaPalette.TextPrimary,
+                )
+                Text(
+                    text = "This removes the preset from your saved library on this device.",
                     fontSize = 12.sp,
                     color = SonyAlphaPalette.TextMuted,
                 )
@@ -375,14 +411,15 @@ private fun LookPresetRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .background(if (isApplied) SonyAlphaPalette.PanelDark else SonyAlphaPalette.ObsidianBg)
             .clickable(onClick = onClick),
     ) {
-        // Left active line
+        // Left active line matching row height cleanly
         Box(
             modifier = Modifier
                 .width(3.dp)
-                .height(if (preset.notes.isNotBlank()) 136.dp else 118.dp)
+                .fillMaxHeight()
                 .background(if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.ObsidianBg),
         )
         Column(
@@ -406,7 +443,11 @@ private fun LookPresetRow(
                     val meta = buildList {
                         add("${preset.baseLook.code} • ${preset.baseLook.label}")
                         if (preset.targetSlot != CreativeLookSlot.ACTIVE) add(preset.targetSlot.label)
-                        if (preset.includeWhiteBalance) add("${preset.whiteBalanceKelvin}K")
+                        when (val wb = preset.effectiveWbMode) {
+                            WhiteBalanceMode.KEEP_CAMERA -> Unit
+                            WhiteBalanceMode.KELVIN -> add("${preset.whiteBalanceKelvin}K")
+                            else -> add(wb.shortLabel)
+                        }
                     }.joinToString("  ·  ")
                     Text(
                         text = meta,
@@ -415,13 +456,11 @@ private fun LookPresetRow(
                         color = if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
                     )
                 }
-                Icon(
-                    imageVector = if (preset.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Favorite",
+                AlphaIconButton(
+                    icon = if (preset.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (preset.isFavorite) "Unfavorite" else "Favorite",
                     tint = if (preset.isFavorite) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable(onClick = onToggleFavorite),
+                    onClick = onToggleFavorite,
                 )
             }
 
@@ -434,7 +473,7 @@ private fun LookPresetRow(
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (activeAdjustments.isNotEmpty()) {
@@ -443,11 +482,21 @@ private fun LookPresetRow(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = SonyAlphaPalette.TextMuted,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
                         )
                     }
-                    AlphaTextLink(text = "Copy", onClick = onDuplicate)
-                    AlphaTextLink(text = "Delete", onClick = onDelete)
+                    AlphaIconButton(
+                        icon = Icons.Default.ContentCopy,
+                        contentDescription = "Duplicate preset",
+                        tint = SonyAlphaPalette.TextMuted,
+                        onClick = onDuplicate,
+                    )
+                    AlphaIconButton(
+                        icon = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete preset",
+                        tint = SonyAlphaPalette.TextMuted,
+                        onClick = onDelete,
+                    )
                 }
                 AlphaButton(
                     text = if (isApplied) "Applied" else "Apply",
@@ -486,7 +535,7 @@ fun CreativeLookEditorDialog(
     var sharpness by remember { mutableStateOf(initial.sharpness) }
     var sharpnessRange by remember { mutableStateOf(initial.sharpnessRange) }
     var clarity by remember { mutableStateOf(initial.clarity) }
-    var includeWb by remember { mutableStateOf(initial.includeWhiteBalance) }
+    var wbMode by remember { mutableStateOf(initial.effectiveWbMode) }
     var wbKelvin by remember { mutableStateOf(initial.whiteBalanceKelvin) }
     var wbAb by remember { mutableStateOf(initial.wbShiftAmberBlue) }
     var wbGm by remember { mutableStateOf(initial.wbShiftGreenMagenta) }
@@ -504,7 +553,8 @@ fun CreativeLookEditorDialog(
         sharpness = sharpness,
         sharpnessRange = sharpnessRange,
         clarity = clarity,
-        includeWhiteBalance = includeWb,
+        wbMode = wbMode,
+        includeWhiteBalance = wbMode != WhiteBalanceMode.KEEP_CAMERA,
         whiteBalanceKelvin = wbKelvin,
         wbShiftAmberBlue = wbAb,
         wbShiftGreenMagenta = wbGm,
@@ -514,6 +564,7 @@ fun CreativeLookEditorDialog(
     AlphaModal(
         title = "Creative Look Studio",
         onDismiss = onDismiss,
+        dismissOnClickOutside = false,
         modifier = Modifier.fillMaxHeight(0.88f),
         headerExtra = {
             LookPaletteComparisonStrip(preset = livePreset, compact = false)
@@ -580,15 +631,20 @@ fun CreativeLookEditorDialog(
 
             AlphaDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            AlphaSectionLabel("White Balance")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("White Balance Shift (Kelvin)", fontSize = 13.sp, color = SonyAlphaPalette.TextPrimary)
-                SonyToggleSwitch(checked = includeWb, onCheckedChange = { includeWb = it })
+                WhiteBalanceMode.entries.forEach { mode ->
+                    AlphaTabUnderline(
+                        label = mode.shortLabel,
+                        selected = wbMode == mode,
+                        onClick = { wbMode = mode },
+                    )
+                }
             }
-            if (includeWb) {
+            if (wbMode == WhiteBalanceMode.KELVIN) {
                 AlphaSlider(
                     label = "Color Temp",
                     value = wbKelvin,
@@ -597,6 +653,8 @@ fun CreativeLookEditorDialog(
                     valueFormatter = { "${it}K" },
                     onValueChange = { wbKelvin = it },
                 )
+            }
+            if (wbMode != WhiteBalanceMode.KEEP_CAMERA) {
                 AlphaSlider("WB Amber–Blue", wbAb, -7..7) { wbAb = it }
                 AlphaSlider("WB Green–Magenta", wbGm, -7..7) { wbGm = it }
             }

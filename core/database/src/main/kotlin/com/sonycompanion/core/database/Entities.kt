@@ -5,6 +5,7 @@ import androidx.room.PrimaryKey
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.WhiteBalanceMode
 
 @Entity(tableName = "creative_look_presets")
 data class CreativeLookPresetEntity(
@@ -20,6 +21,7 @@ data class CreativeLookPresetEntity(
     val sharpness: Int,
     val sharpnessRange: Int,
     val clarity: Int,
+    val wbMode: String = WhiteBalanceMode.KEEP_CAMERA.name,
     val includeWhiteBalance: Boolean,
     val whiteBalanceKelvin: Int,
     val wbShiftAmberBlue: Int,
@@ -30,29 +32,34 @@ data class CreativeLookPresetEntity(
     val isStarter: Boolean,
     val updatedAtEpochMs: Long,
 ) {
-    fun toModel(): CreativeLookPreset = CreativeLookPreset(
-        id = id,
-        name = name,
-        baseLook = CreativeLookBase.entries.firstOrNull { it.name == baseLook } ?: CreativeLookBase.ST,
-        targetSlot = CreativeLookSlot.entries.firstOrNull { it.name == targetSlot } ?: CreativeLookSlot.ACTIVE,
-        contrast = contrast,
-        highlights = highlights,
-        shadows = shadows,
-        fade = fade,
-        saturation = saturation,
-        sharpness = sharpness,
-        sharpnessRange = sharpnessRange,
-        clarity = clarity,
-        includeWhiteBalance = includeWhiteBalance,
-        whiteBalanceKelvin = whiteBalanceKelvin,
-        wbShiftAmberBlue = wbShiftAmberBlue,
-        wbShiftGreenMagenta = wbShiftGreenMagenta,
-        notes = notes,
-        tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
-        isFavorite = isFavorite,
-        isStarter = isStarter,
-        updatedAtEpochMs = updatedAtEpochMs,
-    ).clamped()
+    fun toModel(): CreativeLookPreset {
+        val resolvedWb = WhiteBalanceMode.entries.firstOrNull { it.name == wbMode }
+            ?: if (includeWhiteBalance) WhiteBalanceMode.KELVIN else WhiteBalanceMode.KEEP_CAMERA
+        return CreativeLookPreset(
+            id = id,
+            name = name,
+            baseLook = CreativeLookBase.entries.firstOrNull { it.name == baseLook } ?: CreativeLookBase.ST,
+            targetSlot = CreativeLookSlot.entries.firstOrNull { it.name == targetSlot } ?: CreativeLookSlot.ACTIVE,
+            contrast = contrast,
+            highlights = highlights,
+            shadows = shadows,
+            fade = fade,
+            saturation = saturation,
+            sharpness = sharpness,
+            sharpnessRange = sharpnessRange,
+            clarity = clarity,
+            wbMode = resolvedWb,
+            includeWhiteBalance = resolvedWb != WhiteBalanceMode.KEEP_CAMERA,
+            whiteBalanceKelvin = whiteBalanceKelvin,
+            wbShiftAmberBlue = wbShiftAmberBlue,
+            wbShiftGreenMagenta = wbShiftGreenMagenta,
+            notes = notes,
+            tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            isFavorite = isFavorite,
+            isStarter = isStarter,
+            updatedAtEpochMs = updatedAtEpochMs,
+        ).clamped()
+    }
 
     companion object {
         fun fromModel(preset: CreativeLookPreset): CreativeLookPresetEntity {
@@ -70,7 +77,8 @@ data class CreativeLookPresetEntity(
                 sharpness = clean.sharpness,
                 sharpnessRange = clean.sharpnessRange,
                 clarity = clean.clarity,
-                includeWhiteBalance = clean.includeWhiteBalance,
+                wbMode = clean.effectiveWbMode.name,
+                includeWhiteBalance = clean.effectiveWbMode != WhiteBalanceMode.KEEP_CAMERA,
                 whiteBalanceKelvin = clean.whiteBalanceKelvin,
                 wbShiftAmberBlue = clean.wbShiftAmberBlue,
                 wbShiftGreenMagenta = clean.wbShiftGreenMagenta,

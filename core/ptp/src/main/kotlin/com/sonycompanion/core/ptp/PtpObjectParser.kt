@@ -3,8 +3,26 @@ package com.sonycompanion.core.ptp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+data class PtpDeviceInfo(
+    val standardVersion: Int,
+    val vendorExtensionId: Int,
+    val operationsSupported: Set<Int>,
+    val manufacturer: String,
+    val model: String,
+    val deviceVersion: String,
+) {
+    val supportsSonySdio: Boolean
+        get() = (PtpConstants.OP_SONY_SDIO_CONNECT.toInt() and 0xFFFF) in operationsSupported
+
+    val supportsPartialObject: Boolean
+        get() = (PtpConstants.OP_GET_PARTIAL_OBJECT.toInt() and 0xFFFF) in operationsSupported
+
+    val supportsContentsTransferMode: Boolean
+        get() = (PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE.toInt() and 0xFFFF) in operationsSupported
+}
+
 /**
- * Shared parser for ISO 15740 PTP ObjectInfo and uint32 array payloads across USB and PTP/IP.
+ * Shared parser for ISO 15740 PTP DeviceInfo, ObjectInfo, and uint32 array payloads across USB and PTP/IP.
  */
 object PtpObjectParser {
 
@@ -13,6 +31,38 @@ object PtpObjectParser {
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         val count = buf.int.coerceAtMost((data.size - 4) / 4)
         return List(count) { buf.int }
+    }
+
+    fun parseDeviceInfo(data: ByteArray): PtpDeviceInfo? {
+        if (data.size < 18) return null
+        return runCatching {
+            val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            val stdVersion = buf.short.toInt() and 0xFFFF
+            val vendorExtId = buf.int
+            buf.short // vendorExtVersion
+            var pos = 8
+            val (_, afterVendorDesc) = readPtpString(data, pos)
+            pos = afterVendorDesc + 2 // functionalMode (uint16)
+
+            val (ops, afterOps) = readUint16Array(data, pos)
+            val (_, afterEvents) = readUint16Array(data, afterOps)
+            val (_, afterProps) = readUint16Array(data, afterEvents)
+            val (_, afterCaptureFormats) = readUint16Array(data, afterProps)
+            val (_, afterImageFormats) = readUint16Array(data, afterCaptureFormats)
+
+            val (manufacturer, afterMfg) = readPtpString(data, afterImageFormats)
+            val (model, afterModel) = readPtpString(data, afterMfg)
+            val (devVer, _) = readPtpString(data, afterModel)
+
+            PtpDeviceInfo(
+                standardVersion = stdVersion,
+                vendorExtensionId = vendorExtId,
+                operationsSupported = ops.toHashSet(),
+                manufacturer = manufacturer,
+                model = model,
+                deviceVersion = devVer,
+            )
+        }.getOrNull()
     }
 
     fun parseObjectInfo(handle: Int, data: ByteArray): CameraMediaItem? {
@@ -39,10 +89,16 @@ object PtpObjectParser {
 
         val ext = filename.substringAfterLast('.', "").lowercase()
         val kind = when {
-            format == PtpConstants.FORMAT_EXIF_JPEG || format == PtpConstants.FORMAT_HEIF || ext in setOf("jpg", "jpeg", "hif", "heif") ->
+            format == PtpConstants.FORMAT_EXIF_JPEG ||
+                format == PtpConstants.FORMAT_HEIF ||
+                format == PtpConstants.FORMAT_SONY_HEIF ||
+                ext in setOf("jpg", "jpeg", "hif", "heif") ->
                 CameraMediaKind.JPEG
-            ext == "arw" -> CameraMediaKind.RAW
-            format == PtpConstants.FORMAT_MP4 || format == PtpConstants.FORMAT_MPEG || ext in setOf("mp4", "mov") ->
+            format == PtpConstants.FORMAT_SONY_RAW || ext in setOf("arw", "dng") ->
+                CameraMediaKind.RAW
+            format == PtpConstants.FORMAT_MP4 ||
+                format == PtpConstants.FORMAT_MPEG ||
+                ext in setOf("mp4", "mov", "mts", "m2ts") ->
                 CameraMediaKind.VIDEO
             else -> CameraMediaKind.OTHER
         }
@@ -57,6 +113,19 @@ object PtpObjectParser {
             captureDateRaw = captureDate,
             kind = kind,
         )
+    }
+
+    private fun readUint16Array(data: ByteArray, offset: Int): Pair<List<Int>, Int> {
+        if (offset + 4 > data.size) return emptyList<Int>() to data.size
+        val count = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val safeCount = count.coerceIn(0, (data.size - offset - 4) / 2)
+        val list = ArrayList<Int>(safeCount)
+        var pos = offset + 4
+        repeat(safeCount) {
+            list.add(ByteBuffer.wrap(data, pos, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF)
+            pos += 2
+        }
+        return list to pos
     }
 
     private fun readPtpString(data: ByteArray, offset: Int): Pair<String, Int> {

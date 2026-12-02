@@ -1,5 +1,7 @@
 package com.sonycompanion.app
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,10 +21,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -37,9 +43,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -147,6 +156,7 @@ fun AlphaButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     val bg = when {
         !enabled -> SonyAlphaPalette.PanelElevated
@@ -172,12 +182,60 @@ fun AlphaButton(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = fg,
+                )
+            }
+            Text(
+                text = text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+fun AlphaIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = SonyAlphaPalette.TextPrimary,
+    bordered: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val effectiveTint = if (enabled) tint else SonyAlphaPalette.TextMuted.copy(alpha = 0.45f)
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .then(
+                if (bordered) {
+                    Modifier
+                        .background(SonyAlphaPalette.PanelElevated)
+                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(19.dp),
+            tint = effectiveTint,
         )
     }
 }
@@ -189,6 +247,7 @@ fun AlphaTextLink(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     val color = when {
         !enabled -> SonyAlphaPalette.TextMuted.copy(alpha = 0.5f)
@@ -197,17 +256,31 @@ fun AlphaTextLink(
     }
     Box(
         modifier = modifier
+            .heightIn(min = 34.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = color,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = color,
+                )
+            }
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = color,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -283,19 +356,31 @@ fun SonyToggleSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
+        animationSpec = tween(150),
+        label = "toggleBorder",
+    )
+    val offBg by animateColorAsState(
+        targetValue = if (!checked) SonyAlphaPalette.PanelHighest else Color.Transparent,
+        animationSpec = tween(150),
+        label = "toggleOffBg",
+    )
+    val onBg by animateColorAsState(
+        targetValue = if (checked) SonyAlphaPalette.AlphaOrange else Color.Transparent,
+        animationSpec = tween(150),
+        label = "toggleOnBg",
+    )
     Surface(
         modifier = modifier.clickable { onCheckedChange(!checked) },
         color = SonyAlphaPalette.ObsidianBg,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (checked) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
-        ),
+        border = BorderStroke(width = 1.dp, color = borderColor),
     ) {
         Row(modifier = Modifier.padding(2.dp)) {
             Box(
                 modifier = Modifier
-                    .background(if (!checked) SonyAlphaPalette.PanelHighest else Color.Transparent)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .background(offBg)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -308,8 +393,8 @@ fun SonyToggleSwitch(
             }
             Box(
                 modifier = Modifier
-                    .background(if (checked) SonyAlphaPalette.AlphaOrange else Color.Transparent)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .background(onBg)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -338,6 +423,8 @@ fun AlphaSlider(
     onValueChange: (Int) -> Unit,
 ) {
     val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentValue by rememberUpdatedState(value)
+    val haptic = LocalHapticFeedback.current
     val span = (range.last - range.first).coerceAtLeast(1)
     val fraction = ((value - range.first).toFloat() / span.toFloat()).coerceIn(0f, 1f)
     val displayText = valueFormatter?.invoke(value)
@@ -373,7 +460,10 @@ fun AlphaSlider(
                         val raw = range.first + (frac * span)
                         val stepped = ((raw / stepSize).roundToInt() * stepSize)
                             .coerceIn(range.first, range.last)
-                        currentOnChange(stepped)
+                        if (stepped != currentValue) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnChange(stepped)
+                        }
                     }
                     // Tap: jump to position
                     detectTapGestures { offset -> updateFromX(offset.x) }
@@ -385,7 +475,10 @@ fun AlphaSlider(
                         val raw = range.first + (frac * span)
                         val stepped = ((raw / stepSize).roundToInt() * stepSize)
                             .coerceIn(range.first, range.last)
-                        currentOnChange(stepped)
+                        if (stepped != currentValue) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnChange(stepped)
+                        }
                     }
                     // Only consume HORIZONTAL drags — vertical drags pass to the scroll parent
                     detectHorizontalDragGestures(
@@ -494,6 +587,7 @@ fun AlphaModal(
     title: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    dismissOnClickOutside: Boolean = true,
     headerExtra: (@Composable () -> Unit)? = null,
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -501,7 +595,10 @@ fun AlphaModal(
     val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = dismissOnClickOutside,
+        ),
     ) {
         Surface(
             modifier = modifier
@@ -531,7 +628,12 @@ fun AlphaModal(
                             letterSpacing = 0.8.sp,
                             color = SonyAlphaPalette.AlphaOrange,
                         )
-                        AlphaTextLink(text = "✕", onClick = onDismiss)
+                        AlphaIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Close",
+                            onClick = onDismiss,
+                            tint = SonyAlphaPalette.TextMuted,
+                        )
                     }
                     headerExtra?.invoke()
                 }

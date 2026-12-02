@@ -30,6 +30,7 @@ import com.sonycompanion.core.database.StarterPresets
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
+import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.MediaStoreSaver
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.PtpIpSession
@@ -50,6 +51,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.resume
 
 enum class TransferMethod {
@@ -85,11 +89,19 @@ data class TransferUiState(
     val isScanning: Boolean = false,
     val isDownloading: Boolean = false,
     val items: List<CameraMediaItem> = emptyList(),
+    val thumbnails: Map<Int, ByteArray> = emptyMap(),
     val selectedHandles: Set<Int> = emptySet(),
+    val importedFilenames: Set<String> = emptySet(),
     val groupBy: MediaGroupBy = MediaGroupBy.DAY,
+    val sortDescending: Boolean = true,
     val settings: TransferSettings = TransferSettings(),
     val statusText: String = "Tap Scan SD Card to choose USB or Wi-Fi transfer.",
     val downloadProgressText: String = "",
+    val viewerHandle: Int? = null,
+    val viewerPreviews: Map<Int, ByteArray> = emptyMap(),
+    val viewerMetadata: Map<Int, MediaExifMetadata> = emptyMap(),
+    val isViewerLoading: Boolean = false,
+    val viewerError: String? = null,
 )
 
 enum class LookApplyTarget(val label: String) {
@@ -114,13 +126,22 @@ data class ConnectionUiState(
     val isWakingWifi: Boolean = false,
     val activeWifiSsid: String? = null,
     val wifiStatusText: String = "",
+    val isUsbCameraConnected: Boolean = false,
+    val usbCameraName: String? = null,
 )
+
+enum class DiagnosticsCategory(val label: String) {
+    BLE("BLE"),
+    USB("USB"),
+    WIFI_PTP("Wi-Fi / PTP"),
+    ALL("All"),
+}
 
 data class DiagnosticsUiState(
     val isScanningBle: Boolean = false,
     val bleDevices: List<DiscoveredSonyBleDevice> = emptyList(),
-    val bleLog: String = "Tap 'Scan Sony BLE' with A6700 Bluetooth Pairing open.",
-    val usbLog: String = "Plug A6700 via USB-C OTG cable and tap 'Inspect USB'.",
+    val bleLog: String = "",
+    val usbLog: String = "",
     val ptpLog: String = "",
     val statusBanner: String? = null,
 )
@@ -147,11 +168,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val usbMtpClient = UsbMtpClient(application)
     private val usbSession = UsbPtpSession(application)
     private val ptpIpSession = PtpIpSession()
+    private val thumbnailCache = com.sonycompanion.core.ptp.MediaThumbnailCache(application)
+    private val mediaActor = com.sonycompanion.core.ptp.MediaSessionActor(thumbnailCache)
 
     private var pendingUsbAction: (() -> Unit)? = null
 
     private var bleScanJob: Job? = null
     private var scanMediaJob: Job? = null
+    private var viewerLoadJob: Job? = null
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     private var activeWifiNetwork: Network? = null
     private var lastResolvedWifiHost: String? = null
@@ -180,23 +204,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_USB_PERMISSION) {
-                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                if (granted) {
-                    val action = pendingUsbAction
-                    pendingUsbAction = null
-                    action?.invoke()
-                } else {
-                    pendingUsbAction = null
-                }
-                _diagnostics.update {
-                    it.copy(
-                        usbLog = if (granted) {
-                            "${it.usbLog}\nUSB permission granted!"
-                        } else {
-                            "${it.usbLog}\nUSB permission denied by user."
-                        }
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted) {
+                        val action = pendingUsbAction
+                        pendingUsbAction = null
+                        action?.invoke()
+                    } else {
+                        pendingUsbAction = null
+                    }
+                    appendUsbLog(
+                        if (granted) "USB permission granted." else "USB permission denied by user."
                     )
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    refreshUsbDeviceState()
                 }
             }
         }
@@ -206,13 +230,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val existing = lookDao.getAll()
             val hasLegacyStarters = existing.any { it.id in StarterPresets.legacyStarterIds }
-            if (existing.isEmpty() || hasLegacyStarters) {
+            val starterVersion = prefs.getInt("starter_presets_version", 1)
+            if (existing.isEmpty() || hasLegacyStarters || starterVersion < 2) {
                 StarterPresets.legacyStarterIds.forEach { lookDao.deleteById(it) }
                 lookDao.upsertAll(StarterPresets.defaults().map { CreativeLookPresetEntity.fromModel(it) })
+                prefs.edit().putInt("starter_presets_version", 2).apply()
             }
         }
 
-        // Automatically pre-fill A6700's built-in Wi-Fi Hotspot SSID/password when read via bonded BLE (0xCC06/0xCC07)
+        // Automatically pre-fill the camera's built-in Wi-Fi Hotspot SSID/password when read via bonded BLE (0xCC06/0xCC07)
         viewModelScope.launch {
             bleConnector.state.collect { ble ->
                 val ssid = ble.wifiHotspotSsid
@@ -236,7 +262,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        val filter = IntentFilter(ACTION_USB_PERMISSION).apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             application.registerReceiver(usbPermissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -244,10 +273,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             application.registerReceiver(usbPermissionReceiver, filter)
         }
 
+        refreshUsbDeviceState()
         tryAutoConnectKnownCamera()
+        refreshImportedFilenames()
+    }
+
+    fun refreshUsbDeviceState() {
+        val sonyDev = usbProbe.findFirstSonyDevice()
+        _connection.update {
+            it.copy(
+                isUsbCameraConnected = sonyDev != null,
+                usbCameraName = sonyDev?.productName ?: sonyDev?.deviceName,
+            )
+        }
+    }
+
+    fun refreshImportedFilenames() {
+        viewModelScope.launch {
+            val names = runCatching { MediaStoreSaver.queryImportedFilenames(app) }.getOrDefault(emptySet())
+            _transfer.update { it.copy(importedFilenames = names) }
+        }
     }
 
     override fun onCleared() {
+        mediaActor.closeSession()
         super.onCleared()
         releaseWifiNetwork()
         runCatching { getApplication<Application>().unregisterReceiver(usbPermissionReceiver) }
@@ -359,14 +408,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedAddr = prefs.getString("saved_camera_address", null)
         val savedName = prefs.getString("saved_camera_name", null)
         if (!savedAddr.isNullOrBlank()) {
-            return savedAddr to (savedName ?: "ILCE-6700")
+            return savedAddr to (savedName ?: "Sony Camera")
         }
         if (!hasBleConnectPermission()) return null
         val btAdapter = (app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return null
         val bonded = runCatching { btAdapter.bondedDevices }.getOrNull().orEmpty()
         val sonyCam = bonded.firstOrNull { dev ->
             val n = dev.name.orEmpty().uppercase()
-            n.startsWith("ILCE-") || n.startsWith("ZV-") || n.startsWith("DSC-") || n.contains("SONY")
+            n.startsWith("ILCE-") || n.startsWith("ILME-") || n.startsWith("ZV-") ||
+                n.startsWith("DSC-") || n.startsWith("NEX-") || n.startsWith("SLT-") ||
+                n.contains("SONY")
         } ?: return null
         saveKnownCamera(sonyCam.address, sonyCam.name ?: "Sony Camera")
         return sonyCam.address to (sonyCam.name ?: "Sony Camera")
@@ -395,35 +446,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         gpsSyncEnabled = prefs.getBoolean("gps_sync_enabled", true),
     )
 
-    fun buildDiagnosticsReport(): String {
+    private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    private fun appendToLog(existing: String, title: String?, body: String): String {
+        val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
+        val entry = if (title != null) {
+            "[$ts] ── $title ──\n$body"
+        } else {
+            "[$ts] $body"
+        }
+        return if (existing.isBlank()) entry else "$existing\n\n$entry"
+    }
+
+    private fun appendBleLog(body: String, title: String? = null) {
+        _diagnostics.update { it.copy(bleLog = appendToLog(it.bleLog, title, body)) }
+    }
+
+    private fun appendUsbLog(body: String, title: String? = null) {
+        _diagnostics.update { it.copy(usbLog = appendToLog(it.usbLog, title, body)) }
+    }
+
+    private fun appendPtpLog(body: String, title: String? = null) {
+        _diagnostics.update { it.copy(ptpLog = appendToLog(it.ptpLog, title, body)) }
+    }
+
+    fun showStatusBanner(message: String) {
+        _diagnostics.update { it.copy(statusBanner = message) }
+    }
+
+    fun buildDiagnosticsReport(category: DiagnosticsCategory = DiagnosticsCategory.ALL): String {
         val ble = bleConnector.state.value
         val conn = _connection.value
         val diag = _diagnostics.value
         val s = _transfer.value.settings
         return buildString {
-            appendLine("=== SonyCompanion Diagnostics ===")
+            appendLine("=== SonyCompanion Diagnostics (${category.label}) ===")
             appendLine("Saved Camera: ${conn.savedCameraName ?: "<none>"} (${conn.savedCameraAddress ?: "-"})")
             appendLine("Auto-Connect: ${conn.autoConnectEnabled} | GPS Sync: ${conn.gpsSyncEnabled}")
             appendLine("BLE Connected: ${ble.isConnected} | Bonded: ${ble.isBonded} | Location Ready: ${ble.isLocationReady}")
             appendLine("Model: ${ble.cameraModel ?: "-"} | Firmware: ${ble.cameraFirmware ?: "-"}")
+            appendLine("USB Attached: ${conn.isUsbCameraConnected} (${conn.usbCameraName ?: "-"})")
             appendLine("Wi-Fi Module State (CC09): ${ble.wifiModuleState ?: "-"} | Hotspot SSID: ${ble.wifiHotspotSsid ?: "-"} | BSSID: ${ble.wifiHotspotBssid ?: "-"}")
             appendLine("BLE Status: ${ble.statusMessage}")
             appendLine("GPS Writes: ${ble.gpsWriteCount} | Last Coords: ${ble.lastCoordinatesText ?: "-"}")
             appendLine("Wi-Fi Config: host=${s.wifiHostIp}, ssid=${s.wifiSsid.ifBlank { "<blank>" }}, ssh=${s.useAccessAuthenSsh}")
-            if (ble.wakeDiagLog.isNotBlank()) {
-                appendLine("\n--- BLE Wi-Fi Wake Trace ---")
-                appendLine(ble.wakeDiagLog)
+
+            val includeBle = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.BLE
+            val includeUsb = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.USB
+            val includePtp = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.WIFI_PTP
+
+            if (includeBle) {
+                if (diag.bleLog.isNotBlank()) {
+                    appendLine("\n--- BLE Scan & Events ---")
+                    appendLine(diag.bleLog)
+                }
+                if (ble.wakeDiagLog.isNotBlank()) {
+                    appendLine("\n--- BLE Session & Wi-Fi Wake Trace ---")
+                    appendLine(ble.wakeDiagLog)
+                }
+                if (ble.discoveredServicesSummary.isNotBlank()) {
+                    appendLine("\n--- BLE GATT Services ---")
+                    appendLine(ble.discoveredServicesSummary)
+                }
             }
-            if (ble.discoveredServicesSummary.isNotBlank()) {
-                appendLine("\n--- BLE GATT Services ---")
-                appendLine(ble.discoveredServicesSummary)
-            }
-            if (diag.usbLog.isNotBlank()) {
-                appendLine("\n--- USB Log ---")
+            if (includeUsb && diag.usbLog.isNotBlank()) {
+                appendLine("\n--- USB Session Log ---")
                 appendLine(diag.usbLog)
             }
-            if (diag.ptpLog.isNotBlank()) {
-                appendLine("\n--- PTP / Creative Look Probe ---")
+            if (includePtp && diag.ptpLog.isNotBlank()) {
+                appendLine("\n--- Wi-Fi / PTP Session Log ---")
                 appendLine(diag.ptpLog)
             }
         }.trim()
@@ -496,7 +587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Turns on the saved A6700's Wi-Fi Direct hotspot over BLE (8000CC00/CC08 -> 0x01),
+     * Turns on the saved camera's Wi-Fi Direct hotspot over BLE (8000CC00/CC08 -> 0x01),
      * reads SSID & password (CC06/CC07), and joins via WifiNetworkSpecifier with zero manual input.
      */
     fun wakeAndJoinWifiViaBluetooth() {
@@ -591,28 +682,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return Result.success(creds to host)
     }
 
+    /**
+     * Connects or verifies the camera over configured Wi-Fi (Shared Wi-Fi / Phone Hotspot / Manual IP / Saved Hotspot)
+     * directly from the Camera tab.
+     */
+    fun connectConfiguredWifi() {
+        if (_connection.value.isWakingWifi) return
+        val settings = _transfer.value.settings
+        viewModelScope.launch {
+            _connection.update {
+                it.copy(
+                    isWakingWifi = true,
+                    wifiStatusText = if (settings.wifiSsid.isNotBlank()) {
+                        "Joining ${settings.wifiSsid}…"
+                    } else {
+                        "Searching for Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
+                    },
+                )
+            }
+            val cfgRes = runCatching {
+                resolveWifiPtpConfig(settings) { step ->
+                    _connection.update { it.copy(wifiStatusText = step) }
+                }
+            }
+            cfgRes.onSuccess { cfg ->
+                appendPtpLog("Wi-Fi connected & verified at ${cfg.host}", title = "Wi-Fi Connect")
+                _connection.update {
+                    it.copy(
+                        isWakingWifi = false,
+                        activeWifiSsid = settings.wifiSsid.ifBlank { "Shared Wi-Fi (${cfg.host})" },
+                        wifiStatusText = "Connected (${cfg.host})",
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Wi-Fi connection failed."
+                appendPtpLog("Wi-Fi connect failed: $msg", title = "Wi-Fi Connect")
+                _connection.update {
+                    it.copy(
+                        isWakingWifi = false,
+                        wifiStatusText = msg,
+                    )
+                }
+            }
+        }
+    }
+
     fun probeCreativeLookOverWifiForDiagnostics() {
         viewModelScope.launch {
-            _diagnostics.update { it.copy(ptpLog = "Connecting over Wi-Fi to probe A6700 properties (0x9209)…") }
+            appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
             val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
-                _diagnostics.update { it.copy(ptpLog = "Wi-Fi probe error: ${err.message}") }
+                appendPtpLog("Wi-Fi probe error: ${err.message}")
                 return@launch
             }
             val res = ptpIpSession.probeCreativeLookProperties(config)
-            _diagnostics.update {
-                it.copy(
-                    ptpLog = res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" },
-                )
+            appendPtpLog(res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" })
+        }
+    }
+
+    fun probeWifiContentsProtocolForDiagnostics() {
+        viewModelScope.launch {
+            appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
+            val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
+                val msg = "Wi-Fi SD probe error: ${err.message}"
+                android.util.Log.w("SonyProbe", msg)
+                appendPtpLog(msg)
+                return@launch
             }
+            val res = ptpIpSession.probeContentsProtocol(config)
+            val text = res.getOrElse { err -> "Wi-Fi SD probe (${config.host}) failed: ${err.message}" }
+            android.util.Log.i("SonyProbe", "WIFI_PROBE:\n$text")
+            runCatching { java.io.File(app.filesDir, "last_wifi_probe.txt").writeText(text) }
+            appendPtpLog(text)
+        }
+    }
+
+    fun probeUsbContentsProtocolForDiagnostics() {
+        refreshUsbDeviceState()
+        val sonyDev = usbProbe.findFirstSonyDevice()
+        if (sonyDev == null) {
+            appendUsbLog("No Sony USB device attached.", title = "Probe USB SD")
+            return
+        }
+        val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+        if (!usbManager.hasPermission(sonyDev)) {
+            requestUsbPermission(usbManager, sonyDev) { probeUsbContentsProtocolForDiagnostics() }
+            return
+        }
+        viewModelScope.launch {
+            appendUsbLog("Probing USB SD card / PTP opcodes…", title = "Probe USB SD")
+            val res = usbSession.probeContentsProtocol(sonyDev)
+            val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
+            android.util.Log.i("SonyProbe", "USB_PROBE:\n$text")
+            runCatching { java.io.File(app.filesDir, "last_usb_probe.txt").writeText(text) }
+            appendUsbLog(text)
         }
     }
 
     fun probeCreativeLookOnCamera() {
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
+            refreshUsbDeviceState()
             val sonyDev = usbProbe.findFirstSonyDevice()
             if (sonyDev == null) {
-                _looks.update { it.copy(statusText = "No Sony USB device found. Connect A6700 via USB-C in PC Remote mode.") }
+                _looks.update { it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.") }
                 return
             }
             val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -622,7 +794,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             viewModelScope.launch {
-                _looks.update { it.copy(isBusy = true, statusText = "Probing A6700 Creative Look properties over USB…") }
+                _looks.update { it.copy(isBusy = true, statusText = "Probing camera Creative Look properties over USB…") }
                 val res = usbSession.probeCreativeLookProperties(sonyDev)
                 _looks.update {
                     it.copy(
@@ -634,7 +806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             viewModelScope.launch {
-                _looks.update { it.copy(isBusy = true, statusText = "Connecting over Wi-Fi to probe A6700 Creative Look properties…") }
+                _looks.update { it.copy(isBusy = true, statusText = "Connecting over Wi-Fi to probe camera Creative Look properties…") }
                 val cfgRes = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }
                 val config = cfgRes.getOrElse { err ->
                     _looks.update { it.copy(isBusy = false, statusText = err.message ?: "Wi-Fi connection failed") }
@@ -717,9 +889,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importCreativeLookFromCamera(onLoaded: (CreativeLookPreset) -> Unit) {
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
+            refreshUsbDeviceState()
             val sonyDev = usbProbe.findFirstSonyDevice()
             if (sonyDev == null) {
-                _looks.update { it.copy(statusText = "No Sony USB device found. Connect A6700 via USB-C in PC Remote mode.") }
+                _looks.update { it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.") }
                 return
             }
             val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -729,7 +902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             viewModelScope.launch {
-                _looks.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from A6700 over USB…") }
+                _looks.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over USB…") }
                 usbSession.readCurrentCreativeLook(sonyDev)
                     .onSuccess { imported ->
                         _looks.update {
@@ -746,7 +919,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             viewModelScope.launch {
-                _looks.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from A6700 over Wi-Fi…") }
+                _looks.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over Wi-Fi…") }
                 val config = runCatching {
                     resolveWifiPtpConfig(_transfer.value.settings) { step ->
                         _looks.update { it.copy(statusText = step) }
@@ -781,9 +954,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
+            refreshUsbDeviceState()
             val sonyDev = usbProbe.findFirstSonyDevice()
             if (sonyDev == null) {
-                _looks.update { it.copy(statusText = "No Sony USB device found. Connect A6700 via USB-C in PC Remote mode.") }
+                _looks.update { it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.") }
                 return
             }
             val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -887,8 +1061,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (resolvedHost == null) {
             error(
-                "No A6700 found on Wi-Fi (checked 192.168.122.1, SSDP, and local subnet). " +
-                    "Tap 'Wake Wi-Fi via Bluetooth' on the Camera tab, scan QR, or connect camera to shared Wi-Fi.",
+                "No Sony camera found on Wi-Fi (checked 192.168.122.1, SSDP, and local subnet). " +
+                    "Connect on the Camera tab via Bluetooth wake, QR code, or Shared Wi-Fi.",
             )
         }
         lastResolvedWifiHost = resolvedHost
@@ -910,7 +1084,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun exportBackupJson(): String {
         val current = lookDao.getAll().map { it.toModel() }
-        return PresetBackupCodec.encode(current)
+        val model = bleConnector.state.value.cameraModel
+            ?: _connection.value.savedCameraName
+            ?: "Sony Camera"
+        return PresetBackupCodec.encode(current, cameraModel = model)
     }
 
     fun importBackupJson(rawJson: String) {
@@ -1002,25 +1179,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startBleScan() {
         bleScanJob?.cancel()
         _diagnostics.update {
-            it.copy(isScanningBle = true, bleDevices = emptyList(), bleLog = "Scanning for Sony BLE (0x012D)…")
+            it.copy(isScanningBle = true, bleDevices = emptyList())
         }
+        appendBleLog("Scanning for Sony BLE (0x012D)…", title = "BLE Scan")
+        var loggedDeviceAddresses = emptySet<String>()
         bleScanJob = viewModelScope.launch {
             runCatching {
                 bleScanner.scanSonyCameras().collect { list ->
-                    _diagnostics.update {
-                        it.copy(
-                            bleDevices = list,
-                            bleLog = if (list.isEmpty()) "Scanning for Sony BLE (0x012D)…" else "Found ${list.size} Sony BLE device(s).",
-                        )
+                    _diagnostics.update { it.copy(bleDevices = list) }
+                    val newOnes = list.filter { it.address !in loggedDeviceAddresses }
+                    if (newOnes.isNotEmpty()) {
+                        loggedDeviceAddresses = loggedDeviceAddresses + newOnes.map { it.address }
+                        newOnes.forEach { dev ->
+                            appendBleLog("Discovered ${dev.name} (${dev.address}, ${dev.rssi} dBm) [${dev.advFlags.summary.ifBlank { "no flags" }}]")
+                        }
                     }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) {
                     _diagnostics.update { it.copy(isScanningBle = false) }
                 } else {
-                    _diagnostics.update {
-                        it.copy(isScanningBle = false, bleLog = "BLE scan error: ${err.message}")
-                    }
+                    _diagnostics.update { it.copy(isScanningBle = false) }
+                    appendBleLog("BLE scan error: ${err.message}")
                 }
             }
         }
@@ -1029,12 +1209,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun stopBleScan() {
         bleScanJob?.cancel()
         bleScanJob = null
-        _diagnostics.update { it.copy(isScanningBle = false) }
+        if (_diagnostics.value.isScanningBle) {
+            _diagnostics.update { it.copy(isScanningBle = false) }
+            appendBleLog("BLE scan stopped.")
+        }
     }
 
     fun inspectUsb() {
+        refreshUsbDeviceState()
         val report = usbProbe.inspectConnectedDevices()
-        _diagnostics.update { it.copy(usbLog = report.diagnosticLog) }
+        appendUsbLog(report.diagnosticLog, title = "Inspect USB")
 
         val sonyDev = usbProbe.findFirstSonyDevice() ?: return
         val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1044,9 +1228,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun queryUsbPtpDeviceInfo() {
+        refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
-            _diagnostics.update { it.copy(ptpLog = "No Sony USB device attached.") }
+            appendUsbLog("No Sony USB device attached.", title = "Query USB PTP")
             return
         }
         val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1055,18 +1240,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            _diagnostics.update { it.copy(ptpLog = "Sending PTP GetDeviceInfo (0x1001)…") }
+            appendUsbLog("Sending PTP GetDeviceInfo (0x1001)…", title = "Query USB PTP")
             val result = usbProbe.queryPtpDeviceInfo(sonyDev)
-            _diagnostics.update {
-                it.copy(ptpLog = result.getOrElse { err -> "PTP probe error: ${err.message}" })
-            }
+            appendUsbLog(result.getOrElse { err -> "PTP probe error: ${err.message}" })
         }
     }
 
     fun probePcRemoteProperties() {
+        refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
-            _diagnostics.update { it.copy(ptpLog = "No Sony USB device attached.") }
+            appendUsbLog("No Sony USB device attached.", title = "Probe USB 0x9209")
             return
         }
         val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1075,11 +1259,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            _diagnostics.update { it.copy(ptpLog = "Probing PC Remote properties (0x9201 -> 0x9209)…") }
+            appendUsbLog("Probing PC Remote properties (0x9201 -> 0x9209)…", title = "Probe USB 0x9209")
             val result = usbSession.probePcRemoteProperties(sonyDev)
-            _diagnostics.update {
-                it.copy(ptpLog = result.getOrElse { err -> "PC Remote probe error: ${err.message}" })
-            }
+            appendUsbLog(result.getOrElse { err -> "PC Remote probe error: ${err.message}" })
         }
     }
 
@@ -1093,10 +1275,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scanSdCardViaUsb() {
+        refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
             _transfer.update {
-                it.copy(statusText = "No Sony USB device found. Plug in A6700 via USB-C in 'Image Transfer (MTP)' mode.")
+                it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C (MTP or PC Remote mode).")
             }
             return
         }
@@ -1114,30 +1297,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeMethod = TransferMethod.USB,
                     isScanning = true,
                     items = emptyList(),
+                    thumbnails = emptyMap(),
                     selectedHandles = emptySet(),
-                    statusText = "Scanning all SD card files over USB-C (MTP)…",
+                    viewerHandle = null,
+                    viewerPreviews = emptyMap(),
+                    viewerMetadata = emptyMap(),
+                    statusText = "Scanning SD card over USB-C…",
                 )
             }
-            val result = usbMtpClient.listCameraMedia(sonyDev) { partial ->
-                _transfer.update {
-                    it.copy(
-                        items = partial,
-                        statusText = "USB: Loaded ${partial.size} file(s)…",
-                    )
-                }
-            }
-            result.onSuccess { list ->
-                _transfer.update {
-                    it.copy(
-                        isScanning = false,
-                        items = list,
-                        statusText = if (list.isEmpty()) {
-                            "0 media files found (make sure camera USB mode is 'Image Transfer (MTP)')."
-                        } else {
-                            formatFoundSummary("USB", list)
-                        },
-                    )
-                }
+            val imported = runCatching { MediaStoreSaver.queryImportedFilenames(app) }.getOrDefault(emptySet())
+            _transfer.update { it.copy(importedFilenames = imported) }
+
+            runCatching {
+                mediaActor.startSession(
+                    openEndpoint = { usbSession.openMediaEndpoint(sonyDev) },
+                    onCatalogUpdate = { partial, scanned, total ->
+                        _transfer.update {
+                            it.copy(
+                                items = partial,
+                                statusText = "USB: Scanning $scanned/$total (${partial.size} media)…",
+                            )
+                        }
+                    },
+                    onCatalogComplete = { list ->
+                        _transfer.update {
+                            it.copy(
+                                isScanning = false,
+                                items = list,
+                                statusText = if (list.isEmpty()) {
+                                    "0 media files found on SD card."
+                                } else {
+                                    formatFoundSummary("USB", list)
+                                },
+                            )
+                        }
+                    },
+                    onCatalogError = { err ->
+                        _transfer.update {
+                            it.copy(isScanning = false, statusText = "USB scan failed: ${err.message}")
+                        }
+                    },
+                    onThumbnailLoaded = { handle, bytes ->
+                        _transfer.update {
+                            it.copy(thumbnails = it.thumbnails + (handle to bytes))
+                        }
+                    },
+                )
             }.onFailure { err ->
                 _transfer.update {
                     it.copy(isScanning = false, statusText = "USB scan failed: ${err.message}")
@@ -1155,14 +1360,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeMethod = TransferMethod.WIFI,
                     isScanning = true,
                     items = emptyList(),
+                    thumbnails = emptyMap(),
                     selectedHandles = emptySet(),
+                    viewerHandle = null,
+                    viewerPreviews = emptyMap(),
+                    viewerMetadata = emptyMap(),
                     statusText = if (settings.wifiSsid.isNotBlank()) {
                         "Joining Wi-Fi '${settings.wifiSsid}'…"
                     } else {
-                        "Searching for A6700 on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
+                        "Searching for Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
                     },
                 )
             }
+            val imported = runCatching { MediaStoreSaver.queryImportedFilenames(app) }.getOrDefault(emptySet())
+            _transfer.update { it.copy(importedFilenames = imported) }
 
             val config = runCatching {
                 resolveWifiPtpConfig(settings) { step ->
@@ -1180,22 +1391,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedHost = config.host
 
             _transfer.update { it.copy(statusText = "Opening PTP/IP session on $resolvedHost…") }
-            val result = ptpIpSession.listCameraMedia(config) { partial ->
-                _transfer.update {
-                    it.copy(
-                        items = partial,
-                        statusText = "Wi-Fi ($resolvedHost): Loaded ${partial.size} file(s)…",
-                    )
-                }
-            }
-            result.onSuccess { list ->
-                _transfer.update {
-                    it.copy(
-                        isScanning = false,
-                        items = list,
-                        statusText = formatFoundSummary("Wi-Fi ($resolvedHost)", list),
-                    )
-                }
+            runCatching {
+                mediaActor.startSession(
+                    openEndpoint = { ptpIpSession.openMediaEndpoint(config) },
+                    onCatalogUpdate = { partial, scanned, total ->
+                        _transfer.update {
+                            it.copy(
+                                items = partial,
+                                statusText = "Wi-Fi ($resolvedHost): Scanning $scanned/$total (${partial.size} media)…",
+                            )
+                        }
+                    },
+                    onCatalogComplete = { list ->
+                        _transfer.update {
+                            it.copy(
+                                isScanning = false,
+                                items = list,
+                                statusText = if (list.isEmpty()) {
+                                    "0 media files found on SD card."
+                                } else {
+                                    formatFoundSummary("Wi-Fi ($resolvedHost)", list)
+                                },
+                            )
+                        }
+                    },
+                    onCatalogError = { err ->
+                        _transfer.update {
+                            it.copy(
+                                isScanning = false,
+                                statusText = "Wi-Fi scan failed ($resolvedHost): ${err.message}",
+                            )
+                        }
+                    },
+                    onThumbnailLoaded = { handle, bytes ->
+                        _transfer.update {
+                            it.copy(thumbnails = it.thumbnails + (handle to bytes))
+                        }
+                    },
+                )
             }.onFailure { err ->
                 _transfer.update {
                     it.copy(
@@ -1237,66 +1470,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearSelection() {
+        _transfer.update { it.copy(selectedHandles = emptySet()) }
+    }
+
+    fun toggleSortOrder() {
+        _transfer.update { it.copy(sortDescending = !it.sortDescending) }
+    }
+
+    fun onVisibleMediaHandlesChanged(visibleHandles: List<Int>) {
+        if (visibleHandles.isEmpty()) return
+        val items = _transfer.value.items
+        if (items.isEmpty()) return
+        val byHandle = items.associateBy { it.objectHandle }
+        val visibleItems = visibleHandles.mapNotNull { byHandle[it] }
+        if (visibleItems.isNotEmpty()) {
+            mediaActor.updateVisibleItems(visibleItems)
+        }
+    }
+
+    fun openMediaViewer(handle: Int) {
+        _transfer.update { it.copy(viewerHandle = handle, viewerError = null) }
+        loadViewerDetails(handle)
+    }
+
+    fun closeMediaViewer() {
+        viewerLoadJob?.cancel()
+        _transfer.update { it.copy(viewerHandle = null, isViewerLoading = false, viewerError = null) }
+    }
+
+    fun loadViewerDetails(handle: Int) {
+        val state = _transfer.value
+        val item = state.items.firstOrNull { it.objectHandle == handle } ?: return
+        if (handle in state.viewerMetadata && (item.kind != CameraMediaKind.JPEG || handle in state.viewerPreviews)) {
+            _transfer.update { it.copy(viewerError = null) }
+            return
+        }
+
+        viewerLoadJob?.cancel()
+        viewerLoadJob = viewModelScope.launch {
+            _transfer.update { it.copy(isViewerLoading = true, viewerError = null) }
+            val res = mediaActor.fetchViewerData(
+                item = item,
+                fetchFullJpeg = true,
+                onQuickPreview = { quickBytes ->
+                    _transfer.update { cur ->
+                        cur.copy(viewerPreviews = cur.viewerPreviews + (handle to quickBytes))
+                    }
+                },
+            )
+            res.onSuccess { (previewBytes, meta) ->
+                _transfer.update { cur ->
+                    val updatedPreviews = if (previewBytes != null) {
+                        cur.viewerPreviews + (handle to previewBytes)
+                    } else {
+                        cur.viewerPreviews
+                    }
+                    cur.copy(
+                        isViewerLoading = false,
+                        viewerError = if (previewBytes == null) "No preview returned by camera" else null,
+                        viewerPreviews = updatedPreviews,
+                        viewerMetadata = cur.viewerMetadata + (handle to meta),
+                    )
+                }
+            }.onFailure { err ->
+                _transfer.update {
+                    it.copy(
+                        isViewerLoading = false,
+                        viewerError = err.message ?: "Failed to load preview",
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadSingleItem(item: CameraMediaItem) {
+        downloadItems(listOf(item), clearSelectionAfter = false)
+    }
+
     fun downloadSelectedMedia() {
         val state = _transfer.value
-        val method = state.activeMethod ?: return
         val toDownload = state.items.filter { it.objectHandle in state.selectedHandles }
-        if (toDownload.isEmpty()) return
+        downloadItems(toDownload, clearSelectionAfter = true)
+    }
+
+    private fun downloadItems(toDownload: List<CameraMediaItem>, clearSelectionAfter: Boolean) {
+        val stateSnapshot = _transfer.value
+        val method = stateSnapshot.activeMethod ?: return
+        if (toDownload.isEmpty() || stateSnapshot.isDownloading) return
 
         viewModelScope.launch {
             _transfer.update { it.copy(isDownloading = true, downloadProgressText = "Starting transfer…") }
-            var savedCount = 0
 
-            val sonyDev = if (method == TransferMethod.USB) usbProbe.findFirstSonyDevice() else null
-            if (method == TransferMethod.USB && sonyDev == null) {
-                _transfer.update {
-                    it.copy(isDownloading = false, downloadProgressText = "USB device disconnected.")
-                }
-                return@launch
-            }
-
-            val wifiConfig = if (method == TransferMethod.WIFI) {
-                val s = state.settings
-                val host = lastResolvedWifiHost
-                    ?: s.wifiHostIp.trim().takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) }
-                    ?: ptpIpSession.discoverCameraHost(socketFactory = activeWifiNetwork?.socketFactory)
-                    ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP
-                WifiPtpConfig(
-                    host = host,
-                    useAccessAuthenSsh = s.useAccessAuthenSsh,
-                    sshUsername = s.sshUsername.trim(),
-                    sshPassword = s.sshPassword,
-                    socketFactory = activeWifiNetwork?.socketFactory,
-                    knownHostsFile = sshKnownHostsFile,
-                )
-            } else null
-
-            var lastError: String? = null
-            toDownload.forEachIndexed { idx, item ->
-                _transfer.update {
-                    it.copy(downloadProgressText = "Downloading ${idx + 1}/${toDownload.size}: ${item.filename}")
-                }
-                val res = MediaStoreSaver.saveWithStream(app, item) { out ->
-                    when (method) {
-                        TransferMethod.USB -> usbMtpClient.downloadObject(sonyDev!!, item.objectHandle, out).getOrThrow()
-                        TransferMethod.WIFI -> ptpIpSession.downloadObject(wifiConfig!!, item.objectHandle, out).getOrThrow()
+            val (savedCount, lastError) = mediaActor.downloadObjects(
+                items = toDownload,
+                onItemStart = { idx, item ->
+                    _transfer.update {
+                        it.copy(downloadProgressText = "Importing ${idx + 1}/${toDownload.size}: ${item.filename}")
                     }
-                }
-                if (res.isSuccess) {
-                    savedCount++
-                } else {
-                    lastError = res.exceptionOrNull()?.message ?: "Save failed"
-                }
-            }
+                },
+                saveItem = { item, writer ->
+                    kotlinx.coroutines.runBlocking {
+                        MediaStoreSaver.saveWithStream(app, item, writer).map { Unit }
+                    }
+                },
+            )
+
+            val refreshedImported = runCatching { MediaStoreSaver.queryImportedFilenames(app) }
+                .getOrDefault(_transfer.value.importedFilenames)
 
             _transfer.update {
                 it.copy(
                     isDownloading = false,
-                    selectedHandles = emptySet(),
+                    selectedHandles = if (clearSelectionAfter) emptySet() else it.selectedHandles,
+                    importedFilenames = refreshedImported,
                     downloadProgressText = if (savedCount == toDownload.size) {
-                        "Saved $savedCount/${toDownload.size} file(s) to Pictures/Downloads."
+                        "Saved $savedCount/${toDownload.size} to Pictures/Imports."
                     } else {
-                        "Saved $savedCount/${toDownload.size} file(s). Error: ${lastError ?: "Unknown failure"}"
+                        "Saved $savedCount/${toDownload.size}. Error: ${lastError ?: "Unknown failure"}"
                     },
                 )
             }

@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Persistent foreground service that keeps Sony BLE connected and feeds phone GPS
- * coordinates to the A6700 even when the app UI is closed.
+ * coordinates to the paired Sony camera even when the app UI is closed.
  */
 class LocationSyncService : Service() {
 
@@ -73,7 +73,7 @@ class LocationSyncService : Service() {
         }
 
         val cameraAddress = intent?.getStringExtra(EXTRA_ADDRESS)
-        val cameraName = intent?.getStringExtra(EXTRA_NAME) ?: "ILCE-6700"
+        val cameraName = intent?.getStringExtra(EXTRA_NAME) ?: "Sony Camera"
         if (intent?.hasExtra(EXTRA_GPS_ENABLED) == true) {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
         }
@@ -126,17 +126,18 @@ class LocationSyncService : Service() {
     }
 
     private fun refreshNotification(bleState: com.sonycompanion.core.ble.BleConnectionState) {
+        val camLabel = bleState.connectedName ?: "Sony Camera"
         val text = when {
             !gpsEnabled && bleState.isConnected ->
-                "Connected to ${bleState.connectedName ?: "A6700"} • Location paused"
+                "Connected to $camLabel • Location paused"
             !gpsEnabled ->
-                "Waiting for ${bleState.connectedName ?: "A6700"} • Location paused"
+                "Waiting for $camLabel • Location paused"
             bleState.gpsWriteCount > 0 && lastLocation != null ->
-                "Synced #${bleState.gpsWriteCount} • ${bleState.connectedName ?: "A6700"} (±${lastLocation!!.accuracy.toInt()}m)"
+                "Synced #${bleState.gpsWriteCount} • $camLabel (±${lastLocation!!.accuracy.toInt()}m)"
             bleState.isLocationReady && lastLocation == null ->
                 "BLE ready • Waiting for phone location fix…"
             bleState.isLocationReady ->
-                "Sending GPS to ${bleState.connectedName ?: "A6700"}…"
+                "Sending GPS to $camLabel…"
             else -> bleState.statusMessage
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

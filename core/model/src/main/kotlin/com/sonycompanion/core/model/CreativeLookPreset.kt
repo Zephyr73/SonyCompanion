@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 import java.util.UUID
 
 /**
- * Base Creative Look profiles supported by the Sony A6700 (ILCE-6700).
+ * Base Creative Look profiles supported by compatible Sony Alpha cameras.
  */
 @Serializable
 enum class CreativeLookBase(val code: String, val label: String, val sdkCode: Int) {
@@ -21,7 +21,7 @@ enum class CreativeLookBase(val code: String, val label: String, val sdkCode: In
 }
 
 /**
- * Target slot on the Sony A6700: active look or Custom Look 1..6.
+ * Target slot on compatible Sony cameras: active look or Custom Look 1..6.
  */
 @Serializable
 enum class CreativeLookSlot(val label: String, val customSlotCode: Int?) {
@@ -35,7 +35,32 @@ enum class CreativeLookSlot(val label: String, val customSlotCode: Int?) {
 }
 
 /**
- * A locally saved Creative Look preset matching the Sony A6700 parameter ranges.
+ * White balance mode stored with a Creative Look preset.
+ */
+@Serializable
+enum class WhiteBalanceMode(
+    val label: String,
+    val shortLabel: String,
+    val ptpCodes: List<Long>,
+) {
+    KEEP_CAMERA("Keep Camera", "Keep WB", emptyList()),
+    AWB("Auto (AWB)", "AWB", listOf(0x0002L)),
+    DAYLIGHT("Daylight", "Daylight", listOf(0x0004L)),
+    SHADE("Shade", "Shade", listOf(0x8010L)),
+    CLOUDY("Cloudy", "Cloudy", listOf(0x8011L)),
+    INCANDESCENT("Incandescent", "Tungsten", listOf(0x0006L)),
+    FLUORESCENT("Fluorescent", "Fluor", listOf(0x8001L, 0x0005L, 0x8002L, 0x8003L, 0x8004L)),
+    KELVIN("Color Temp (K)", "Kelvin", listOf(0x8012L, 0x8007L)),
+    ;
+
+    companion object {
+        fun fromPtpCode(code: Long?): WhiteBalanceMode? =
+            if (code == null) null else entries.firstOrNull { code in it.ptpCodes }
+    }
+}
+
+/**
+ * A locally saved Creative Look preset matching Sony Creative Look parameter ranges.
  */
 @Serializable
 data class CreativeLookPreset(
@@ -51,6 +76,7 @@ data class CreativeLookPreset(
     val sharpness: Int = 0,
     val sharpnessRange: Int = 3,
     val clarity: Int = 0,
+    val wbMode: WhiteBalanceMode = WhiteBalanceMode.KEEP_CAMERA,
     val includeWhiteBalance: Boolean = false,
     val whiteBalanceKelvin: Int = 5500,
     val wbShiftAmberBlue: Int = 0,
@@ -62,21 +88,36 @@ data class CreativeLookPreset(
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
 ) {
     /**
-     * Clamps all numeric parameters to the exact hardware bounds of the Sony A6700.
+     * Resolves the effective WB mode, preserving compatibility with v1 presets that only set [includeWhiteBalance].
      */
-    fun clamped(): CreativeLookPreset = copy(
-        contrast = contrast.coerceIn(-9, 9),
-        highlights = highlights.coerceIn(-9, 9),
-        shadows = shadows.coerceIn(-9, 9),
-        fade = fade.coerceIn(0, 9),
-        saturation = saturation.coerceIn(-9, 9),
-        sharpness = sharpness.coerceIn(0, 9),
-        sharpnessRange = sharpnessRange.coerceIn(1, 5),
-        clarity = clarity.coerceIn(0, 9),
-        whiteBalanceKelvin = whiteBalanceKelvin.coerceIn(2500, 9900),
-        wbShiftAmberBlue = wbShiftAmberBlue.coerceIn(-7, 7),
-        wbShiftGreenMagenta = wbShiftGreenMagenta.coerceIn(-7, 7),
-    )
+    val effectiveWbMode: WhiteBalanceMode
+        get() = when {
+            wbMode != WhiteBalanceMode.KEEP_CAMERA -> wbMode
+            includeWhiteBalance -> WhiteBalanceMode.KELVIN
+            else -> WhiteBalanceMode.KEEP_CAMERA
+        }
+
+    /**
+     * Clamps all numeric parameters to the valid Sony Creative Look hardware bounds.
+     */
+    fun clamped(): CreativeLookPreset {
+        val resolvedWbMode = effectiveWbMode
+        return copy(
+            contrast = contrast.coerceIn(-9, 9),
+            highlights = highlights.coerceIn(-9, 9),
+            shadows = shadows.coerceIn(-9, 9),
+            fade = fade.coerceIn(0, 9),
+            saturation = saturation.coerceIn(-9, 9),
+            sharpness = sharpness.coerceIn(0, 9),
+            sharpnessRange = sharpnessRange.coerceIn(1, 5),
+            clarity = clarity.coerceIn(0, 9),
+            wbMode = resolvedWbMode,
+            includeWhiteBalance = resolvedWbMode != WhiteBalanceMode.KEEP_CAMERA,
+            whiteBalanceKelvin = whiteBalanceKelvin.coerceIn(2500, 9900),
+            wbShiftAmberBlue = wbShiftAmberBlue.coerceIn(-7, 7),
+            wbShiftGreenMagenta = wbShiftGreenMagenta.coerceIn(-7, 7),
+        )
+    }
 }
 
 /**
@@ -85,11 +126,11 @@ data class CreativeLookPreset(
 @Serializable
 data class CreativeLookBackupBundle(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val cameraModel: String = "ILCE-6700",
+    val cameraModel: String = "Sony Camera",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val presets: List<CreativeLookPreset>,
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }

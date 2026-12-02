@@ -11,6 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -49,16 +53,44 @@ data class WifiPtpConfig(
 class PtpIpSession {
 
     private val txCounter = AtomicInteger(1)
+    private val sessionMutex = Mutex()
+    @Volatile
+    private var activeConnection: OpenIpConnection? = null
 
-    private class OpenIpConnection(
+    fun abortActiveSession() {
+        runCatching { activeConnection?.close() }
+        activeConnection = null
+    }
+
+    private inner class OpenIpConnection(
         val cmdSocket: Socket,
         val evtSocket: Socket,
         val sshSession: Session? = null,
     ) : AutoCloseable {
         val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
         val cmdOut = cmdSocket.getOutputStream()
+        private val evtThread: Thread = Thread {
+            runCatching {
+                val evtIn = DataInputStream(BufferedInputStream(evtSocket.getInputStream()))
+                val header = ByteArray(8)
+                while (!evtSocket.isClosed) {
+                    evtIn.readFully(header)
+                    val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+                    val len = buf.int
+                    if (len < 8 || len > 1024 * 1024) break
+                    val skipBytes = len - 8
+                    if (skipBytes > 0) evtIn.skipBytes(skipBytes)
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "ptpip-evt-drain"
+            start()
+        }
 
         override fun close() {
+            if (activeConnection === this) activeConnection = null
+            runCatching { evtThread.interrupt() }
             runCatching { cmdSocket.close() }
             runCatching { evtSocket.close() }
             runCatching { sshSession?.disconnect() }
@@ -101,60 +133,307 @@ class PtpIpSession {
         isLikelySonyHost(host, socketFactory, timeoutMs)
     }
 
+    /**
+     * Opens a persistent Wi-Fi PTP/IP endpoint for [MediaSessionActor].
+     * Prefers non-blocking Sony RemoteTransfer (0x923B-0x923E) so the camera body stays unlocked for shooting.
+     */
+    fun openMediaEndpoint(config: WifiPtpConfig): Pair<PtpEndpoint, MediaSessionSource> {
+        val ip = openPtpIpWithRetry(config)
+        activeConnection = ip
+        try {
+            ensureSessionOpen(ip)
+            val devInfo = runCatching {
+                executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+            }.getOrNull()
+            val supportsRemoteTransfer = devInfo != null &&
+                (PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
+                (PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
+                (PtpConstants.OP_SONY_GET_CONTENTS_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported &&
+                (PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported
+
+            val source: MediaSessionSource = if (supportsRemoteTransfer) {
+                trySonySdioHandshake(ip)
+                MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1))
+            } else {
+                val storageIds = fetchStorageIds(ip)
+                val handles = collectAllHandles(ip, storageIds)
+                MediaSessionSource.LegacyPtp(devInfo, handles)
+            }
+
+            val endpoint = object : PtpEndpoint {
+                override val label: String = "Wi-Fi(${config.host})"
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                    val res = executeCommand(ip, opCode, params)
+                    return PtpResult(res.responseCode, res.data)
+                }
+
+                override fun streamData(
+                    opCode: Short,
+                    params: IntArray,
+                    destination: OutputStream,
+                    onProgress: (Long) -> Unit,
+                ): Int = streamCommandData(ip, opCode, params, destination, onProgress)
+
+                override fun closeQuietly() {
+                    if (!supportsRemoteTransfer) {
+                        runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 0, 1)) }
+                    }
+                    runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+                }
+
+                override fun close() {
+                    if (activeConnection === ip) {
+                        activeConnection = null
+                    }
+                    ip.close()
+                }
+            }
+            return endpoint to source
+        } catch (t: Throwable) {
+            if (activeConnection === ip) {
+                activeConnection = null
+            }
+            runCatching { closeMediaSessionQuietly(ip) }
+            ip.close()
+            throw t
+        }
+    }
+
     suspend fun listCameraMedia(
         config: WifiPtpConfig,
         onBatchLoaded: suspend (List<CameraMediaItem>) -> Unit = {},
     ): Result<List<CameraMediaItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            openPtpIp(config).use { ip ->
-                ensureSessionOpen(ip)
-                val storageIds = fetchStorageIds(ip)
-                val handles = collectAllHandles(ip, storageIds)
+        sessionMutex.withLock {
+            runCatching {
+                openPtpIpWithRetry(config).use { ip ->
+                    activeConnection = ip
+                    try {
+                        ensureSessionOpen(ip)
+                        val storageIds = fetchStorageIds(ip)
+                        val handles = collectAllHandles(ip, storageIds)
 
-                // Pass 1: Fast ObjectInfo catalog in reverse order (newest first) so all items appear right away.
-                val items = mutableListOf<CameraMediaItem>()
-                var pendingEmit = 0
-                for (handle in handles.reversed()) {
-                    val infoResp = runCatching {
-                        executeCommand(ip, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(handle))
-                    }.getOrNull() ?: continue
-                    val infoData = infoResp.data ?: continue
-                    val parsed = PtpObjectParser.parseObjectInfo(handle, infoData) ?: continue
-                    if (parsed.objectFormat == PtpConstants.FORMAT_ASSOCIATION) continue
+                        // Pass 1: Fast ObjectInfo catalog in reverse order (newest first) so items appear right away.
+                        val items = mutableListOf<CameraMediaItem>()
+                        val seen = HashSet<Int>()
+                        var pendingEmit = 0
+                        for (handle in handles.reversed()) {
+                            currentCoroutineContext().ensureActive()
+                            if (!seen.add(handle)) continue
+                            val infoResp = runCatching {
+                                executeCommand(ip, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(handle))
+                            }.getOrNull() ?: continue
+                            val infoData = infoResp.data ?: continue
+                            val parsed = PtpObjectParser.parseObjectInfo(handle, infoData) ?: continue
+                            if (parsed.objectFormat == PtpConstants.FORMAT_ASSOCIATION) continue
 
-                    items.add(parsed)
-                    pendingEmit++
-                    if (pendingEmit >= 40) {
-                        onBatchLoaded(items.toList())
-                        pendingEmit = 0
-                    }
-                }
-                if (pendingEmit > 0 || items.isNotEmpty()) {
-                    onBatchLoaded(items.toList())
-                }
-
-                // Pass 2: Stream thumbnails progressively over the same open PTP/IP socket.
-                var thumbBatch = 0
-                for (i in items.indices) {
-                    val item = items[i]
-                    if (item.kind == CameraMediaKind.OTHER) continue
-                    val thumbBytes = runCatching {
-                        executeCommand(ip, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle)).data
-                    }.getOrNull()
-                    if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                        items[i] = item.copy(thumbnailBytes = thumbBytes)
-                        thumbBatch++
-                        if (thumbBatch >= 12) {
-                            onBatchLoaded(items.toList())
-                            thumbBatch = 0
+                            items.add(parsed)
+                            pendingEmit++
+                            if (pendingEmit >= 40) {
+                                onBatchLoaded(items.toList())
+                                pendingEmit = 0
+                            }
                         }
+                        items.sortByDescending { it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) } }
+                        if (pendingEmit > 0 || items.isNotEmpty()) {
+                            onBatchLoaded(items.toList())
+                        }
+
+                        // Pass 2: Stream thumbnails progressively over the same open PTP/IP socket.
+                        var thumbBatch = 0
+                        var thumbSuccessCount = 0
+                        var firstThumbErr: Int? = null
+                        var firstThumbHeadHex: String? = null
+                        for (i in items.indices) {
+                            currentCoroutineContext().ensureActive()
+                            val item = items[i]
+                            if (item.kind == CameraMediaKind.OTHER) continue
+                            val thumbResp = runCatching {
+                                executeCommand(ip, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle))
+                            }.getOrNull()
+                            val thumbBytes = thumbResp?.data
+                            if (thumbResp != null && thumbResp.responseCode != PtpConstants.RESP_OK && firstThumbErr == null) {
+                                firstThumbErr = thumbResp.responseCode
+                            }
+                            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                                if (firstThumbHeadHex == null) {
+                                    firstThumbHeadHex = thumbBytes.take(4).joinToString("") { "%02X".format(it) }
+                                }
+                                items[i] = item.copy(thumbnailBytes = thumbBytes)
+                                thumbSuccessCount++
+                                thumbBatch++
+                                if (thumbBatch >= 4) {
+                                    onBatchLoaded(items.toList())
+                                    thumbBatch = 0
+                                }
+                            }
+                        }
+                        if (thumbBatch > 0) {
+                            onBatchLoaded(items.toList())
+                        }
+                        if (thumbSuccessCount == 0 && (firstThumbErr != null || items.isNotEmpty())) {
+                            error(
+                                "Loaded ${items.size} files, 0 thumbnails (0x100A code=${
+                                    firstThumbErr?.let { "0x%04X".format(it) } ?: "empty"
+                                }, hdr=$firstThumbHeadHex)",
+                            )
+                        }
+                        items.toList()
+                    } finally {
+                        closeMediaSessionQuietly(ip)
                     }
                 }
-                if (thumbBatch > 0) {
-                    onBatchLoaded(items.toList())
-                }
-                items.toList()
             }
+        }
+    }
+
+    /**
+     * Streams multiple objects in a single open SSH + PTP/IP session so we don't re-handshake
+     * SSH port 22 and PTP/IP InitCommand for every photo/video.
+     */
+    suspend fun downloadObjects(
+        config: WifiPtpConfig,
+        items: List<CameraMediaItem>,
+        onItemStart: (index: Int, item: CameraMediaItem) -> Unit,
+        saveItem: suspend (item: CameraMediaItem, writer: suspend (OutputStream) -> Unit) -> Result<Unit>,
+    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            var savedCount = 0
+            var lastError: String? = null
+            try {
+                openPtpIpWithRetry(config).use { ip ->
+                    activeConnection = ip
+                    try {
+                        ensureSessionOpen(ip)
+                        prepareSonyMediaMode(ip)
+                        items.forEachIndexed { idx, item ->
+                            onItemStart(idx, item)
+                            val res = saveItem(item) { out ->
+                                val code = streamCommandData(ip, PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
+                                if (code != PtpConstants.RESP_OK) {
+                                    error("GetObject(${item.filename}) returned 0x%04X".format(code))
+                                }
+                            }
+                            if (res.isSuccess) {
+                                savedCount++
+                            } else {
+                                lastError = res.exceptionOrNull()?.message ?: "Save failed"
+                            }
+                        }
+                    } finally {
+                        closeMediaSessionQuietly(ip)
+                    }
+                }
+            } catch (t: Throwable) {
+                lastError = t.message ?: "Wi-Fi transfer failed"
+            }
+            savedCount to lastError
+        }
+    }
+
+    suspend fun fetchViewerData(
+        config: WifiPtpConfig,
+        item: CameraMediaItem,
+        fetchFullJpeg: Boolean = true,
+    ): Result<Pair<ByteArray?, MediaExifMetadata>> = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            runCatching {
+                openPtpIpWithRetry(config).use { ip ->
+                    activeConnection = ip
+                    try {
+                        ensureSessionOpen(ip)
+                        val devInfo = runCatching {
+                            executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+                        }.getOrNull()
+                        prepareSonyMediaMode(ip)
+
+                        var previewBytes: ByteArray? = null
+                        var exifBytes: ByteArray? = null
+                        var getObjCode: Int? = null
+
+                        if (item.kind == CameraMediaKind.JPEG && fetchFullJpeg && item.sizeBytes <= 40L * 1024 * 1024) {
+                            val out = ByteArrayOutputStream()
+                            val code = streamCommandData(ip, PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
+                            getObjCode = code
+                            if (code == PtpConstants.RESP_OK && out.size() > 0) {
+                                previewBytes = out.toByteArray()
+                                exifBytes = previewBytes
+                            }
+                        }
+
+                        if (exifBytes == null && devInfo?.supportsPartialObject == true && item.kind != CameraMediaKind.VIDEO) {
+                            val headerLen = minOf(item.sizeBytes, 131_072L).toInt().coerceAtLeast(1)
+                            val partialResp = runCatching {
+                                executeCommand(
+                                    ip,
+                                    PtpConstants.OP_GET_PARTIAL_OBJECT,
+                                    intArrayOf(item.objectHandle, 0, headerLen),
+                                )
+                            }.getOrNull()
+                            if (partialResp?.responseCode == PtpConstants.RESP_OK && partialResp.data != null) {
+                                exifBytes = partialResp.data
+                            }
+                        }
+
+                        if (previewBytes == null) {
+                            val thumbResp = runCatching {
+                                executeCommand(ip, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle))
+                            }.getOrNull()
+                            previewBytes = item.thumbnailBytes ?: thumbResp?.data
+                            if (exifBytes == null) exifBytes = previewBytes
+                            if (previewBytes == null) {
+                                error(
+                                    "Preview unavailable (GetObject=${getObjCode?.let { "0x%04X".format(it) } ?: "-"}, " +
+                                        "GetThumb=${thumbResp?.let { "0x%04X".format(it.responseCode) } ?: "-"})",
+                                )
+                            }
+                        }
+
+                        val meta = if (exifBytes != null) {
+                            MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
+                        } else {
+                            MediaExifMetadata(
+                                dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
+                            )
+                        }
+                        previewBytes to meta
+                    } finally {
+                        closeMediaSessionQuietly(ip)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun probeContentsProtocol(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            runCatching {
+                openPtpIpWithRetry(config).use { ip ->
+                    activeConnection = ip
+                try {
+                    ensureSessionOpen(ip)
+                    val sb = StringBuilder()
+                    val devInfo = runCatching {
+                        executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+                    }.getOrNull()
+                    sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
+                    sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
+
+                    val s1 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                    val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                    sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
+
+                    trySonySdioHandshake(ip)
+                    val ct1 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0)) }.getOrNull()
+                    sb.appendLine("0x9212(2,1,0): code=0x%04X".format(ct1?.responseCode ?: 0))
+                    val s2 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                    val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                    sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
+                    sb.toString().trim()
+                } finally {
+                    closeMediaSessionQuietly(ip)
+                }
+            }
+        }
         }
     }
 
@@ -261,18 +540,58 @@ class PtpIpSession {
         }
     }
 
+    private fun prepareSonyMediaMode(ip: OpenIpConnection): String {
+        val c1 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0)) }.getOrNull()?.responseCode ?: -1
+        val c2 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0)) }.getOrNull()?.responseCode ?: -1
+        val ext = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C)) }.getOrNull()?.responseCode ?: -1
+        val c3 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0)) }.getOrNull()?.responseCode ?: -1
+        val ct2 = runCatching {
+            executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0))
+        }.getOrNull()?.responseCode ?: -1
+        val ct1 = if (ct2 != PtpConstants.RESP_OK) {
+            runCatching {
+                executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(1, 1, 0))
+            }.getOrNull()?.responseCode ?: -1
+        } else {
+            -1
+        }
+        return "SDIO(0x%04X,0x%04X,ext=0x%04X,0x%04X) 0x9212=(0x%04X/0x%04X)".format(c1, c2, ext, c3, ct2, ct1)
+    }
+
+    private fun closeMediaSessionQuietly(ip: OpenIpConnection) {
+        runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 0, 1)) }
+        runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+    }
+
     private fun fetchStorageIds(ip: OpenIpConnection): List<Int> {
         val initial = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
         val ids = initial?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
         if (ids.isNotEmpty()) return ids
 
-        // Fallback for Sony Remote Shooting / ContentsTransfer mode over PC Remote.
-        trySonySdioHandshake(ip)
-        val retry = executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS).data
-            ?: error("No storage IDs returned over Wi-Fi PTP/IP")
-        val retryIds = PtpObjectParser.parseUint32Array(retry)
-        if (retryIds.isEmpty()) error("No SD card storage found")
-        return retryIds
+        val devInfo = runCatching {
+            executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+        }.getOrNull()
+
+        // Activate Sony SDIO + ContentsTransferMode (0x9212) and poll briefly for storage readiness.
+        val diag = prepareSonyMediaMode(ip)
+        var lastCode = 0
+        for (attempt in 0 until 8) {
+            if (attempt > 0) Thread.sleep(250)
+            val retry = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+            lastCode = retry?.responseCode ?: -1
+            val retryIds = retry?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            if (retryIds.isNotEmpty()) return retryIds
+        }
+
+        val vendorOps = devInfo?.operationsSupported
+            ?.filter { it >= 0x9000 }
+            ?.sorted()
+            ?.joinToString(",") { "0x%04X".format(it) }
+            ?: "none"
+        error(
+            "No storage IDs over Wi-Fi PTP/IP (init=0x%04X, retry=0x%04X, $diag, ops=[$vendorOps])"
+                .format(initial?.responseCode ?: 0, lastCode),
+        )
     }
 
     private fun trySonySdioHandshake(ip: OpenIpConnection) {
@@ -321,6 +640,20 @@ class PtpIpSession {
         return allHandles
     }
 
+    private fun openPtpIpWithRetry(config: WifiPtpConfig, maxAttempts: Int = 3): OpenIpConnection {
+        var lastErr: Throwable? = null
+        for (attempt in 0 until maxAttempts) {
+            if (attempt > 0) Thread.sleep(400L * attempt)
+            try {
+                return openPtpIp(config)
+            } catch (t: Throwable) {
+                lastErr = t
+                if (t.message?.contains("type=5") != true) throw t
+            }
+        }
+        throw lastErr ?: error("PTP/IP InitCommand failed")
+    }
+
     private fun openPtpIp(config: WifiPtpConfig): OpenIpConnection {
         val port22Open = isTcpPortOpen(config.host, PtpConstants.SSH_ACCESS_AUTHEN_PORT, config.socketFactory, 1_200)
         val port15740Open = isTcpPortOpen(config.host, PtpConstants.PTPIP_DEFAULT_PORT, config.socketFactory, 1_200)
@@ -330,8 +663,8 @@ class PtpIpSession {
                 .filter { isTcpPortOpen(config.host, it, config.socketFactory, 600) }
             val extraHint = if (extraPorts.isNotEmpty()) " (open ports: ${extraPorts.joinToString()})" else ""
             error(
-                "Cannot reach A6700 at ${config.host} on port 22 or 15740$extraHint. " +
-                    "Enable Remote Shooting (or Wi-Fi Direct Info) on A6700 and confirm phone & camera share the same Wi-Fi/hotspot.",
+                "Cannot reach Sony camera at ${config.host} on port 22 or 15740$extraHint. " +
+                    "Enable PC Remote (or Wi-Fi Direct Info) on your camera and confirm phone & camera share the same Wi-Fi/hotspot.",
             )
         }
 
@@ -339,7 +672,7 @@ class PtpIpSession {
         if (!shouldUseSsh && !port15740Open && port22Open) {
             error(
                 "Camera at ${config.host} requires Access Authen. (SSH port 22 is open; direct port 15740 is closed). " +
-                    "Enable 'Access Authen. (SSH Port 22)' and enter your A6700 username & password, or set Access Authen. = Off on the camera.",
+                    "Enable 'Access Authen. (SSH Port 22)' and enter your camera's Access Authen. username & password, or set Access Authen. = Off on the camera.",
             )
         }
 
@@ -594,8 +927,6 @@ class PtpIpSession {
             error("PTP/IP OpenSession failed with 0x%04X".format(resp.responseCode))
         }
     }
-
-    private data class PtpResult(val responseCode: Int, val data: ByteArray?)
 
     private fun executeCommand(
         ip: OpenIpConnection,

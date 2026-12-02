@@ -12,7 +12,7 @@ import java.io.OutputStream
 
 /**
  * Native Android MtpDevice client for fast, reliable USB-C photo/video transfer
- * when the Sony A6700 is in 'Image Transfer (MTP)' mode.
+ * when the Sony camera is in 'Image Transfer (MTP)' mode.
  */
 class UsbMtpClient(private val context: Context) {
 

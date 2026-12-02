@@ -24,6 +24,7 @@ object PtpConstants {
     const val OP_GET_OBJECT_INFO: Short = 0x1008
     const val OP_GET_OBJECT: Short = 0x1009
     const val OP_GET_THUMB: Short = 0x100A
+    const val OP_GET_PARTIAL_OBJECT: Short = 0x101B
 
     // Standard PTP Response Codes
     const val RESP_OK = 0x2001
@@ -36,6 +37,8 @@ object PtpConstants {
     const val FORMAT_ASSOCIATION = 0x3001
     const val FORMAT_EXIF_JPEG = 0x3801
     const val FORMAT_HEIF = 0x3812
+    const val FORMAT_SONY_RAW = 0xB101
+    const val FORMAT_SONY_HEIF = 0xB110
     const val FORMAT_MP4 = 0xB982
     const val FORMAT_MPEG = 0x300B
     const val FORMAT_ASF = 0x300C
@@ -46,6 +49,15 @@ object PtpConstants {
     const val OP_SONY_SET_CONTROL_DEVICE_A: Short = 0x9205.toShort()
     const val OP_SONY_SET_CONTROL_DEVICE_B: Short = 0x9207.toShort()
     const val OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO: Short = 0x9209.toShort()
+    const val OP_SONY_SET_CONTENTS_TRANSFER_MODE: Short = 0x9212.toShort()
+    const val OP_SONY_GET_PARTIAL_LARGE_OBJECT: Short = 0x9219.toShort()
+    const val OP_SONY_GET_CAPTURED_DATE_LIST: Short = 0x923B.toShort()
+    const val OP_SONY_GET_CONTENTS_INFO_LIST: Short = 0x923C.toShort()
+    const val OP_SONY_GET_CONTENTS_DATA: Short = 0x923D.toShort()
+    const val OP_SONY_GET_CONTENTS_COMPRESSED_DATA: Short = 0x923E.toShort()
+
+    const val SONY_COMPRESSED_THUMBNAIL = 1
+    const val SONY_COMPRESSED_SCREENNAIL = 2
 
     // Sony PTP v3 Creative Look & White Balance Device Property Codes
     const val DPC_WHITE_BALANCE = 0x5005

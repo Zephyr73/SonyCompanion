@@ -8,11 +8,17 @@ import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 /**
- * Saves downloaded camera media directly into Android MediaStore (Pictures/SonyCompanion or Movies/SonyCompanion).
+ * Saves downloaded camera media into Android MediaStore:
+ * - Photos (JPEG / HEIF / RAW): Pictures/Imports
+ * - Videos (MP4 / MOV): Movies/Imports
  */
 object MediaStoreSaver {
+
+    const val PHOTOS_SUBDIR = "Imports"
 
     suspend fun saveWithStream(
         context: Context,
@@ -20,68 +26,131 @@ object MediaStoreSaver {
         writeToStream: suspend (OutputStream) -> Unit,
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
-        val resolver = context.contentResolver
-        val isVideo = item.kind == CameraMediaKind.VIDEO
-        val collection = if (isVideo) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        }
+            val resolver = context.contentResolver
+            val isVideo = item.kind == CameraMediaKind.VIDEO
+            val mime = when (item.kind) {
+                CameraMediaKind.JPEG -> if (item.filename.lowercase().endsWith(".hif") ||
+                    item.filename.lowercase().endsWith(".heif")
+                ) {
+                    "image/heif"
+                } else {
+                    "image/jpeg"
+                }
+                CameraMediaKind.RAW -> "image/x-sony-arw"
+                CameraMediaKind.VIDEO -> "video/mp4"
+                CameraMediaKind.OTHER -> "application/octet-stream"
+            }
 
-        val mime = when (item.kind) {
-            CameraMediaKind.JPEG -> if (item.filename.lowercase().endsWith(".hif")) "image/heif" else "image/jpeg"
-            CameraMediaKind.RAW -> "image/x-sony-arw"
-            CameraMediaKind.VIDEO -> "video/mp4"
-            CameraMediaKind.OTHER -> "application/octet-stream"
-        }
+            val photosDir = "${Environment.DIRECTORY_PICTURES}/$PHOTOS_SUBDIR"
+            val videosDir = "${Environment.DIRECTORY_MOVIES}/$PHOTOS_SUBDIR"
+            val downloadsDir = "${Environment.DIRECTORY_DOWNLOADS}/$PHOTOS_SUBDIR"
+            val safeName = sanitizeFilename(item.filename, item.objectHandle)
+            val dateTakenMs = parseCaptureEpochMs(item.captureDateRaw)
 
-        val relativeDir = if (isVideo) {
-            "${Environment.DIRECTORY_MOVIES}/SonyCompanion"
-        } else {
-            "${Environment.DIRECTORY_PICTURES}/SonyCompanion"
-        }
+            val candidates: List<Pair<Uri, String>> = when {
+                isVideo -> listOf(
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to videosDir,
+                )
+                item.kind == CameraMediaKind.RAW -> listOf(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+                    MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to downloadsDir,
+                )
+                else -> listOf(
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+                )
+            }
 
-        // For RAW (.ARW), MediaStore Images may reject unknown MIME on some devices; fallback to Downloads if needed
-        val targetCollection = if (item.kind == CameraMediaKind.RAW) {
-            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            collection
-        }
-        val targetDir = if (item.kind == CameraMediaKind.RAW) {
-            "${Environment.DIRECTORY_DOWNLOADS}/SonyCompanion"
-        } else {
-            relativeDir
-        }
+            var uri: Uri? = null
+            var lastError: Throwable? = null
+            for ((collection, targetDir) in candidates) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
+                    if (dateTakenMs != null) {
+                        put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
+                    }
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                try {
+                    uri = resolver.insert(collection, values)
+                    if (uri != null) break
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
 
-        val safeName = sanitizeFilename(item.filename, item.objectHandle)
+            val insertedUri = uri
+                ?: throw IllegalStateException("MediaStore insert failed for $safeName", lastError)
 
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
+            try {
+                resolver.openOutputStream(insertedUri)?.use { out ->
+                    writeToStream(out)
+                } ?: error("Failed to open OutputStream for $insertedUri")
 
-        val uri = resolver.insert(targetCollection, values)
-            ?: error("MediaStore insert returned null for $safeName")
-
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                writeToStream(out)
-            } ?: error("Failed to open OutputStream for $uri")
-
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            uri
-        } catch (t: Throwable) {
-            resolver.delete(uri, null, null)
-            throw t
-        }
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(insertedUri, doneValues, null, null)
+                insertedUri
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(insertedUri, null, null) }
+                throw t
+            }
         }
     }
 
-    private fun sanitizeFilename(raw: String, fallbackHandle: Int): String {
+    /**
+     * Queries MediaStore for filenames already saved in Pictures/Imports and Movies/Imports
+     * so the gallery can display an imported badge.
+     */
+    suspend fun queryImportedFilenames(context: Context): Set<String> = withContext(Dispatchers.IO) {
+        val result = HashSet<String>()
+        val resolver = context.contentResolver
+        val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
+        val queries = listOf(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        )
+        for (uri in queries) {
+            runCatching {
+                resolver.query(
+                    uri,
+                    projection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("%$PHOTOS_SUBDIR%"),
+                    null,
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        while (cursor.moveToNext()) {
+                            cursor.getString(nameIdx)?.let { result.add(it.lowercase()) }
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    private fun parseCaptureEpochMs(raw: String): Long? {
+        if (raw.length < 8) return null
+        val cleaned = raw.trim()
+        val formats = listOf("yyyyMMdd'T'HHmmss", "yyyyMMddHHmmss", "yyyy-MM-dd'T'HH:mm:ss")
+        for (pattern in formats) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).parse(cleaned.take(pattern.replace("'", "").length))
+            }.getOrNull()
+            if (parsed != null) return parsed.time
+        }
+        return runCatching {
+            SimpleDateFormat("yyyyMMdd", Locale.US).parse(cleaned.substring(0, 8))?.time
+        }.getOrNull()
+    }
+
+    fun sanitizeFilename(raw: String, fallbackHandle: Int): String {
         val base = raw.substringAfterLast('/').substringAfterLast('\\').trim().trimStart('.')
         return base.replace(Regex("[\\x00-\\x1F]"), "").ifBlank { "DSC_$fallbackHandle.bin" }
     }

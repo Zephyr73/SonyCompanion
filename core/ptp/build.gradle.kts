@@ -26,4 +26,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.jsch)
+    implementation(libs.androidx.exifinterface)
+    testImplementation(libs.junit)
 }

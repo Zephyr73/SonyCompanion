@@ -6,7 +6,7 @@ package com.sonycompanion.core.model
 data class PairedCamera(
     val id: String,
     val displayName: String,
-    val modelName: String = "ILCE-6700",
+    val modelName: String = "Sony Camera",
     val bleAddress: String? = null,
     val wifiSsid: String? = null,
     val lastIpAddress: String = "192.168.122.1",

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.WhiteBalanceMode
 import kotlin.math.pow
 
 /**
@@ -170,15 +171,20 @@ object SonyLookColorSimulator {
             g = (g + baseProfile.slateShadowTint * 0.4f).coerceIn(0f, 1f)
         }
 
-        // 4. White balance Kelvin + A-B / G-M live preview
-        val warmShift = if (preset.includeWhiteBalance) {
-            ((preset.whiteBalanceKelvin - 5500) / 3500f).coerceIn(-0.8f, 0.9f) * 0.14f +
-                (preset.wbShiftAmberBlue / 7f) * 0.10f
-        } else {
-            0f
+        // 4. White balance mode / Kelvin + A-B / G-M live preview
+        val effectiveWb = preset.effectiveWbMode
+        val abTerm = (preset.wbShiftAmberBlue / 7f) * 0.10f
+        val warmShift = when (effectiveWb) {
+            WhiteBalanceMode.KEEP_CAMERA -> 0f
+            WhiteBalanceMode.KELVIN -> ((preset.whiteBalanceKelvin - 5500) / 3500f).coerceIn(-0.8f, 0.9f) * 0.14f + abTerm
+            WhiteBalanceMode.DAYLIGHT, WhiteBalanceMode.AWB -> abTerm
+            WhiteBalanceMode.SHADE -> 0.06f + abTerm
+            WhiteBalanceMode.CLOUDY -> 0.03f + abTerm
+            WhiteBalanceMode.INCANDESCENT -> -0.08f + abTerm
+            WhiteBalanceMode.FLUORESCENT -> -0.03f + abTerm
         } + baseProfile.warmBias
 
-        val gmShift = if (preset.includeWhiteBalance) {
+        val gmShift = if (effectiveWb != WhiteBalanceMode.KEEP_CAMERA) {
             (preset.wbShiftGreenMagenta / 7f) * 0.10f
         } else {
             0f
@@ -306,10 +312,12 @@ fun LookPaletteComparisonStrip(
         }
 
         if (!compact) {
-            val wbTag = if (preset.includeWhiteBalance) {
-                "WB ${preset.whiteBalanceKelvin}K A${signedPreview(preset.wbShiftAmberBlue)} G${signedPreview(preset.wbShiftGreenMagenta)}"
-            } else {
-                "WB Auto"
+            val abTag = signedPreview(preset.wbShiftAmberBlue)
+            val gmTag = signedPreview(preset.wbShiftGreenMagenta)
+            val wbTag = when (val wb = preset.effectiveWbMode) {
+                WhiteBalanceMode.KEEP_CAMERA -> "WB Keep"
+                WhiteBalanceMode.KELVIN -> "WB ${preset.whiteBalanceKelvin}K A$abTag G$gmTag"
+                else -> "WB ${wb.shortLabel} A$abTag G$gmTag"
             }
             Text(
                 text = "C${signedPreview(preset.contrast)}  H${signedPreview(preset.highlights)}  S${signedPreview(preset.shadows)}  F+${preset.fade}  Sat${signedPreview(preset.saturation)}  Clr+${preset.clarity}  •  $wbTag",

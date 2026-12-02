@@ -30,6 +30,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 data class WifiHotspotCredentials(
@@ -77,7 +80,8 @@ class SonyBleConnector(private val context: Context) {
     private var reconnectJob: Job? = null
     private var bondConfirmedForSession = false
     private var requireTimezoneAndDst: Boolean = true
-    private val wakeLogLines = ArrayDeque<String>()
+    private val sessionLogLines = mutableListOf<String>()
+    private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     @Volatile
     private var inFlightOp: InFlightGattOp? = null
@@ -218,7 +222,14 @@ class SonyBleConnector(private val context: Context) {
             }
 
             if (isActive && _state.value.connectedAddress == device.address && !_state.value.isConnected) {
-                _state.value = BleConnectionState(statusMessage = "Camera offline")
+                appendWakeLog("Reconnect timed out; camera offline")
+                _state.update {
+                    BleConnectionState(
+                        statusMessage = "Camera offline",
+                        wakeDiagLog = it.wakeDiagLog,
+                        discoveredServicesSummary = it.discoveredServicesSummary,
+                    )
+                }
             }
         }
     }
@@ -432,7 +443,7 @@ class SonyBleConnector(private val context: Context) {
             if (ssid.isBlank()) {
                 val errHint = when {
                     lastSsidStatus == 0x9D || lastPwStatus == 0x9D ->
-                        "Camera hasn't approved Wi-Fi handoff yet (ATT 0x9D). Open PC Remote / Smartphone Connection once on the A6700."
+                        "Camera hasn't approved Wi-Fi handoff yet (ATT 0x9D). Open PC Remote / Smartphone Connection once on your camera."
                     lastSsidStatus != BluetoothGatt.GATT_SUCCESS && lastSsidStatus != null ->
                         "Reading SSID failed (${formatGattStatus(lastSsidStatus)})."
                     else ->
@@ -496,6 +507,7 @@ class SonyBleConnector(private val context: Context) {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         servicesDiscoveryStarted = false
+                        appendWakeLog("GATT connected (${gatt.device.address}, status=$status)")
                         val currentBond = runCatching { gatt.device.bondState }.getOrDefault(_state.value.bondState)
                         _state.update {
                             it.copy(
@@ -522,6 +534,7 @@ class SonyBleConnector(private val context: Context) {
                         failInFlightOp(status)
                         val addr = _state.value.connectedAddress
                         val wasBonded = _state.value.isBonded
+                        appendWakeLog("GATT disconnected (status=$status)")
                         _state.update {
                             it.copy(
                                 isConnected = false,
@@ -900,10 +913,11 @@ class SonyBleConnector(private val context: Context) {
 
     private fun appendWakeLog(line: String) {
         Log.d("SonyBleConnector", line)
-        synchronized(wakeLogLines) {
-            wakeLogLines.addLast(line)
-            while (wakeLogLines.size > 24) wakeLogLines.removeFirst()
-            val joined = wakeLogLines.joinToString("\n")
+        val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
+        val entry = "[$ts] $line"
+        synchronized(sessionLogLines) {
+            sessionLogLines.add(entry)
+            val joined = sessionLogLines.joinToString("\n")
             _state.update { it.copy(wakeDiagLog = joined) }
         }
     }
@@ -917,8 +931,13 @@ class SonyBleConnector(private val context: Context) {
         activeGatt?.disconnect()
         activeGatt?.close()
         activeGatt = null
+        appendWakeLog("BLE disconnected by user/app")
         _state.update {
-            BleConnectionState(statusMessage = "Disconnected")
+            BleConnectionState(
+                statusMessage = "Disconnected",
+                wakeDiagLog = it.wakeDiagLog,
+                discoveredServicesSummary = it.discoveredServicesSummary,
+            )
         }
     }
 

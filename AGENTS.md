@@ -41,3 +41,9 @@ Core capabilities:
 
 - Never commit proprietary Sony SDK archives or binaries (`CrSDK*`, `sony-sdk/`, `*.so`, `*.dll`), keystores (`*.jks`, `*.keystore`, `keystore.properties`, `signing.properties`), or `local.properties`.
 - Never hardcode personal SSIDs, passwords, MAC addresses, camera serials, or user file paths in source or docs.
+
+## GitHub Releases & Changelogs
+
+- Always update `CHANGELOG.md` with clear, human-readable text (grouped under **Added** / **Changed** / **Fixed**) describing what was modified in plain language—never rely solely on raw git commit messages.
+- Every GitHub release must include clear, human-readable release notes describing what was added, changed, or fixed (matching `CHANGELOG.md`).
+- Never publish or leave a GitHub release with empty notes, raw git-only changelogs, or an unexplained version bump. When creating or updating a release (or after CI creates one on push to `main`), ensure its body lists the human-readable changes using `gh release create --notes` or `gh release edit --notes`.

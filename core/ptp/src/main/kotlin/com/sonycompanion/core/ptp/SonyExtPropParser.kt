@@ -73,7 +73,7 @@ object SonyExtPropParser {
                 2 -> { // Enumeration
                     enumValues = readEnumList(buf, dataType)
                     enumCount = enumValues.size
-                    // Newer Sony cameras (mode 3, e.g., A6700) append a secondary enabled enum list
+                    // Newer Sony cameras (mode 3) append a secondary enabled enum list
                     // whose leading uint16 count (< 0x200) precedes the next property code (0x5xxx/0xDxxx).
                     if (buf.remaining() >= 2) {
                         val peekPos = buf.position()

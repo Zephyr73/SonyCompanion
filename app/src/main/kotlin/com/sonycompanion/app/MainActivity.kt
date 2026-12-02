@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +22,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Palette
@@ -64,10 +70,16 @@ private enum class AppTab(val label: String) {
     SETTINGS("Settings"),
 }
 
+private enum class EditorApplyWarning {
+    WIFI_NOT_CONNECTED,
+    USB_NOT_CONNECTED,
+}
+
 @Composable
 fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     var selectedTab by remember { mutableStateOf(AppTab.CAMERA) }
     var editingPreset by remember { mutableStateOf<CreativeLookPreset?>(null) }
+    var editorApplyWarning by remember { mutableStateOf<EditorApplyWarning?>(null) }
     var showWifiSettings by remember { mutableStateOf(false) }
     var showSetupGuide by remember { mutableStateOf(false) }
 
@@ -101,7 +113,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -129,98 +141,122 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         color = SonyAlphaPalette.TextPrimary,
                     )
                 }
-                AlphaTextLink(
-                    text = "GUIDE",
-                    onClick = { showSetupGuide = true },
-                )
+                if (selectedTab == AppTab.CAMERA) {
+                    AlphaIconButton(
+                        icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                        contentDescription = "App Guide",
+                        onClick = { showSetupGuide = true },
+                        tint = SonyAlphaPalette.TextMuted,
+                    )
+                } else {
+                    Spacer(modifier = Modifier.size(38.dp))
+                }
             }
             AlphaDivider()
         }
 
-        // Main screen body
+        // Main screen body with crisp crossfade
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            when (selectedTab) {
-                AppTab.CAMERA -> CameraHomeScreen(
-                    modifier = Modifier.fillMaxSize(),
-                    connection = connection,
-                    bleConnection = bleConnection,
-                    transferSettings = transfer.settings,
-                    isScanningBle = diagnostics.isScanningBle,
-                    discoveredDevices = diagnostics.bleDevices,
-                    onStartBleScan = vm::startBleScan,
-                    onStopBleScan = vm::stopBleScan,
-                    onReconnectSaved = vm::reconnectSavedCamera,
-                    onPairOrConnectDevice = vm::pairDiscoveredDevice,
-                    onDisconnectBle = vm::disconnectBle,
-                    onToggleGpsSync = vm::setGpsSyncEnabled,
-                    onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
-                    onDisconnectWifi = vm::disconnectWifiDirect,
-                    onConnectWifiQr = vm::connectWifiFromQr,
-                    onOpenWifiSettings = { showWifiSettings = true },
-                    onOpenGuide = { showSetupGuide = true },
-                )
+            Crossfade(
+                targetState = selectedTab,
+                animationSpec = tween(160),
+                modifier = Modifier.fillMaxSize(),
+                label = "tabCrossfade",
+            ) { tab ->
+                when (tab) {
+                    AppTab.CAMERA -> CameraHomeScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        connection = connection,
+                        bleConnection = bleConnection,
+                        transferSettings = transfer.settings,
+                        isScanningBle = diagnostics.isScanningBle,
+                        discoveredDevices = diagnostics.bleDevices,
+                        onStartBleScan = vm::startBleScan,
+                        onStopBleScan = vm::stopBleScan,
+                        onReconnectSaved = vm::reconnectSavedCamera,
+                        onPairOrConnectDevice = vm::pairDiscoveredDevice,
+                        onDisconnectBle = vm::disconnectBle,
+                        onToggleGpsSync = vm::setGpsSyncEnabled,
+                        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
+                        onConnectConfiguredWifi = vm::connectConfiguredWifi,
+                        onDisconnectWifi = vm::disconnectWifiDirect,
+                        onConnectWifiQr = vm::connectWifiFromQr,
+                        onOpenWifiSettings = { showWifiSettings = true },
+                    )
 
-                AppTab.TRANSFER -> TransferScreen(
-                    modifier = Modifier.fillMaxSize(),
-                    state = transfer,
-                    onScanViaUsb = vm::scanSdCardViaUsb,
-                    onScanViaWifi = vm::scanSdCardViaWifi,
-                    onGroupByChange = vm::setGroupBy,
-                    onUpdateSettings = vm::updateTransferSettings,
-                    onToggleSelect = vm::toggleMediaSelection,
-                    onToggleGroupSelect = vm::toggleGroupSelection,
-                    onDownloadSelected = vm::downloadSelectedMedia,
-                )
+                    AppTab.TRANSFER -> TransferScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        state = transfer,
+                        connection = connection,
+                        onNavigateToCamera = { selectedTab = AppTab.CAMERA },
+                        onRefreshUsb = vm::refreshUsbDeviceState,
+                        onScanViaUsb = vm::scanSdCardViaUsb,
+                        onScanViaWifi = vm::scanSdCardViaWifi,
+                        onGroupByChange = vm::setGroupBy,
+                        onToggleSortOrder = vm::toggleSortOrder,
+                        onUpdateSettings = vm::updateTransferSettings,
+                        onToggleSelect = vm::toggleMediaSelection,
+                        onToggleGroupSelect = vm::toggleGroupSelection,
+                        onClearSelection = vm::clearSelection,
+                        onDownloadSelected = vm::downloadSelectedMedia,
+                        onOpenViewer = vm::openMediaViewer,
+                        onCloseViewer = vm::closeMediaViewer,
+                        onLoadViewerDetails = vm::loadViewerDetails,
+                        onDownloadSingle = vm::downloadSingleItem,
+                        onVisibleHandlesChanged = vm::onVisibleMediaHandlesChanged,
+                    )
 
-                AppTab.LOOKS -> CreativeLooksScreen(
-                    modifier = Modifier.fillMaxSize(),
-                    presets = presets,
-                    looksState = looks,
-                    connection = connection,
-                    onSelectApplyTarget = vm::setLookApplyTarget,
-                    onConfigureWifi = { showWifiSettings = true },
-                    onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
-                    onDisconnectWifi = vm::disconnectWifiDirect,
-                    onImportFromCamera = {
-                        vm.importCreativeLookFromCamera { imported ->
-                            editingPreset = imported
-                        }
-                    },
-                    onApply = vm::applyCreativeLookPreset,
-                    onRevert = vm::revertCameraLook,
-                    onResetDefaults = vm::resetCreativeLookToDefaults,
-                    onDismissStatus = vm::clearLookStatus,
-                    onEdit = { editingPreset = it },
-                    onDuplicate = vm::duplicatePreset,
-                    onToggleFavorite = vm::toggleFavorite,
-                    onDelete = { vm.deletePreset(it.id) },
-                )
+                    AppTab.LOOKS -> CreativeLooksScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        presets = presets,
+                        looksState = looks,
+                        connection = connection,
+                        onSelectApplyTarget = vm::setLookApplyTarget,
+                        onNavigateToCamera = { selectedTab = AppTab.CAMERA },
+                        onRefreshUsb = vm::refreshUsbDeviceState,
+                        onImportFromCamera = {
+                            vm.importCreativeLookFromCamera { imported ->
+                                editingPreset = imported
+                            }
+                        },
+                        onApply = vm::applyCreativeLookPreset,
+                        onRevert = vm::revertCameraLook,
+                        onResetDefaults = vm::resetCreativeLookToDefaults,
+                        onDismissStatus = vm::clearLookStatus,
+                        onEdit = { editingPreset = it },
+                        onDuplicate = vm::duplicatePreset,
+                        onToggleFavorite = vm::toggleFavorite,
+                        onDelete = { vm.deletePreset(it.id) },
+                    )
 
-                AppTab.SETTINGS -> SettingsAndDiagnosticsScreen(
-                    modifier = Modifier.fillMaxSize(),
-                    presetCount = presets.size,
-                    connection = connection,
-                    diagnostics = diagnostics,
-                    bleConnection = bleConnection,
-                    updateState = updateState,
-                    onCheckForUpdates = vm::checkForUpdates,
-                    onDownloadUpdate = vm::downloadAndInstallUpdate,
-                    onToggleAutoConnect = vm::setAutoConnectEnabled,
-                    onForgetCamera = vm::forgetSavedCamera,
-                    onOpenGuide = { showSetupGuide = true },
-                    onExportPresetsJson = vm::exportBackupJson,
-                    onImportPresetsJson = vm::importBackupJson,
-                    onInspectUsb = vm::inspectUsb,
-                    onQueryUsbPtp = vm::queryUsbPtpDeviceInfo,
-                    onProbePcRemote = vm::probePcRemoteProperties,
-                    onProbeWifiProps = vm::probeCreativeLookOverWifiForDiagnostics,
-                    onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
-                    onBuildDiagnosticsReport = vm::buildDiagnosticsReport,
-                )
+                    AppTab.SETTINGS -> SettingsAndDiagnosticsScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        presetCount = presets.size,
+                        connection = connection,
+                        diagnostics = diagnostics,
+                        bleConnection = bleConnection,
+                        updateState = updateState,
+                        onCheckForUpdates = vm::checkForUpdates,
+                        onDownloadUpdate = vm::downloadAndInstallUpdate,
+                        onToggleAutoConnect = vm::setAutoConnectEnabled,
+                        onForgetCamera = vm::forgetSavedCamera,
+                        onExportPresetsJson = vm::exportBackupJson,
+                        onImportPresetsJson = vm::importBackupJson,
+                        onInspectUsb = vm::inspectUsb,
+                        onQueryUsbPtp = vm::queryUsbPtpDeviceInfo,
+                        onProbePcRemote = vm::probePcRemoteProperties,
+                        onProbeWifiProps = vm::probeCreativeLookOverWifiForDiagnostics,
+                        onProbeWifiSd = vm::probeWifiContentsProtocolForDiagnostics,
+                        onProbeUsbSd = vm::probeUsbContentsProtocolForDiagnostics,
+                        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
+                        onBuildDiagnosticsReport = vm::buildDiagnosticsReport,
+                        onShowBanner = vm::showStatusBanner,
+                    )
+                }
             }
 
             if (selectedTab == AppTab.LOOKS) {
@@ -265,18 +301,28 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         AppTab.LOOKS -> Icons.Default.Palette
                         AppTab.SETTINGS -> Icons.Default.Settings
                     }
+                    val tabBg by animateColorAsState(
+                        targetValue = if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark,
+                        animationSpec = tween(150),
+                        label = "tabBg",
+                    )
+                    val indicatorColor by animateColorAsState(
+                        targetValue = if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent,
+                        animationSpec = tween(150),
+                        label = "tabIndicator",
+                    )
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clickable { selectedTab = tab }
-                            .background(if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark),
+                            .background(tabBg),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(2.dp)
-                                .background(if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent),
+                                .background(indicatorColor),
                         )
                         Column(
                             modifier = Modifier.padding(vertical = 8.dp),
@@ -313,9 +359,76 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             onSaveAndApply = { updated ->
                 vm.savePreset(updated)
                 editingPreset = null
-                vm.applyCreativeLookPreset(updated)
+                when (looks.applyTarget) {
+                    LookApplyTarget.WIFI -> {
+                        if (connection.activeWifiSsid == null) {
+                            editorApplyWarning = EditorApplyWarning.WIFI_NOT_CONNECTED
+                        } else {
+                            vm.applyCreativeLookPreset(updated)
+                        }
+                    }
+                    LookApplyTarget.USB -> {
+                        vm.refreshUsbDeviceState()
+                        if (!vm.connection.value.isUsbCameraConnected) {
+                            editorApplyWarning = EditorApplyWarning.USB_NOT_CONNECTED
+                        } else {
+                            vm.applyCreativeLookPreset(updated)
+                        }
+                    }
+                }
             },
         )
+    }
+
+    editorApplyWarning?.let { warning ->
+        AlphaModal(
+            title = when (warning) {
+                EditorApplyWarning.WIFI_NOT_CONNECTED -> "Saved — Wi-Fi Not Connected"
+                EditorApplyWarning.USB_NOT_CONNECTED -> "Saved — USB Not Connected"
+            },
+            onDismiss = { editorApplyWarning = null },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (warning) {
+                        EditorApplyWarning.WIFI_NOT_CONNECTED -> {
+                            AlphaTextLink(text = "OK", onClick = { editorApplyWarning = null })
+                            Spacer(modifier = Modifier.width(8.dp))
+                            AlphaButton(
+                                text = "Go to Camera",
+                                primary = true,
+                                onClick = {
+                                    editorApplyWarning = null
+                                    selectedTab = AppTab.CAMERA
+                                },
+                            )
+                        }
+                        EditorApplyWarning.USB_NOT_CONNECTED -> {
+                            AlphaButton(
+                                text = "Got It",
+                                primary = true,
+                                onClick = { editorApplyWarning = null },
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
+            Text(
+                text = when (warning) {
+                    EditorApplyWarning.WIFI_NOT_CONNECTED ->
+                        "Your preset was saved. Connect to your camera over Wi-Fi on the Camera tab first before applying it."
+                    EditorApplyWarning.USB_NOT_CONNECTED ->
+                        "Your preset was saved. Connect your camera via USB-C in PC Remote mode before applying it."
+                },
+                fontSize = 13.sp,
+                color = SonyAlphaPalette.TextPrimary,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
     }
 
     if (showWifiSettings) {
