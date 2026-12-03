@@ -12,7 +12,7 @@ Master instructions and engineering reference for **SonyCompanion** (`com.sonyco
 1. **Replace Sony Creators' App / Imaging Edge workflows cleanly with zero Sony account, telemetry, or cloud dependency.** Everything runs strictly between the Android device and camera over BLE, Wi-Fi (Direct AP or Shared LAN/Hotspot + optional SSH Access Authentication), or USB-C OTG.
 2. **Non-blocking camera ergonomics.** Camera media browsing uses Sony's `RemoteTransfer` (`0x923B`–`0x923E`) protocol over a single persistent session (`MediaSessionActor`) rather than `0x9212` (`SDIO_SetContentsTransferMode`), so the camera body stays unlocked and ready to shoot while browsing/importing.
 3. **Camera-agnostic & security-hardened.** Bonded device filters cover `ILCE-`, `ILME-`, `ZV-`, `DSC-`, `NEX-`, `SLT-`, and `SONY`; credentials are encrypted at rest via `AndroidKeyStore`; SSH host keys are TOFU-pinned; backups are disabled.
-4. **Pro OLED-black Sony Alpha UI.** Sharp `0.dp` geometry, `#000000` OLED background, `#EB5A1E` Alpha Orange accents, single-source connection hub on the Camera tab.
+4. **Pro OLED-black Sony Alpha UI.** Sharp `0.dp` geometry, `#000000` OLED background, `#EB5A1E` Alpha Orange accents, single-source connection hub on the **Connect** tab.
 
 ---
 
@@ -22,24 +22,24 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 
 | Document | When to Read |
 | :--- | :--- |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module dependencies, `MainViewModel` state architecture, `MediaSessionActor` concurrency, Room DB schema/migrations, and security model (`SecretPrefsCipher`, SSH TOFU, `allowBackup=false`). |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module dependencies, `MainViewModel` + `viewmodel/*` controller architecture, `MediaSessionActor` concurrency, Room DB schema/migrations, and security model (`SecretPrefsCipher`, SSH TOFU, `allowBackup=false`). |
 | [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) | **Crucial before touching `:core:ble` or `:core:ptp`.** Documents exact Sony GATT UUIDs/payloads, Wi-Fi/SSH tunneling, `RemoteTransfer` vs `0x9212` binary formats, Creative Look/WB ordering, and **what we tried, what failed, and what works**. |
 | [`docs/BUILD_RELEASE_AND_UPDATES.md`](docs/BUILD_RELEASE_AND_UPDATES.md) | JDK/SDK toolchain, versioning formula, release keystore setup (local & GitHub Secrets), CI pipeline, and `AppUpdater` (`PackageInstaller` + pre-flight SHA-256 verification). |
 | [`docs/UI_AND_CONVENTIONS.md`](docs/UI_AND_CONVENTIONS.md) | `SonyAlphaPalette`, `SonyCompanionTheme` primitives, edge-to-edge dark bar rules, Compose state/permission patterns, and testing checklist. |
-
-*(Historical feature plans in [`docs/MEDIA_IMPORT_PLAN.md`](docs/MEDIA_IMPORT_PLAN.md) and [`docs/LOOKS_AND_WB_PLAN.md`](docs/LOOKS_AND_WB_PLAN.md) are **implemented**; consult the docs above for the authoritative current code.)*
 
 ---
 
 ## 3. Module & File Layout
 
 - **`:app`** — Compose UI, lifecycle services, security, and self-updater:
-  - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), USB attach `onNewIntent`, 4-tab root (`Camera`, `Transfer`, `Looks`, `Settings`).
-  - `MainViewModel.kt` — Central `StateFlow` owner (`presets`, `bleConnection`, `transfer`, `looks`, `connection`, `diagnostics`, `updateState`) and single-session camera coordinator.
-  - `CameraScreen.kt` — Single centralized connection hub (BLE pairing/link, GPS toggle, BLE Wi-Fi wake, QR Wi-Fi join, Shared Wi-Fi / Hotspot connect, Wi-Fi & Access Authen. settings).
+  - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), USB attach `onNewIntent`, 5-tab root (`Connect`, `Live`, `Transfer`, `Looks`, `Settings`) with landscape navigation rail on `Live`.
+  - `UiStateModels.kt` — Shared immutable UI state models (`TransferUiState`, `LiveViewUiState`, `ConnectionUiState`, `CreativeLooksUiState`, `DiagnosticsUiState`, `AppUpdateUiState`).
+  - `MainViewModel.kt` + `viewmodel/` — Connection coordinator (`BLE`, Wi-Fi Direct/Shared Wi-Fi, USB-C OTG) delegating cleanly to `LiveViewController`, `TransferController`, `LooksController`, `DiagnosticsController`, and `UpdateController` via `CameraSessionHost`.
+  - `CameraScreen.kt` — Single centralized connection hub on the **Connect** tab (BLE pairing/link, GPS toggle, BLE Wi-Fi wake, QR Wi-Fi join, Shared Wi-Fi / Hotspot connect, Wi-Fi & Access Authen. settings).
+  - `LiveViewScreen.kt` + `liveview/` — Responsive Portrait (`LiveViewPortraitLayout`) and Landscape Monitor (`LiveViewLandscapeLayout`, side-drawer picker + thumb rail) Live View UI (`LiveViewComponents`).
   - `TransferScreen.kt` — Google Photos–style grid (`Day` / `Month` / `Year`, Month/Year fast scrubber, multi-select, `HorizontalPager` viewer + EXIF metadata panel).
   - `LooksScreen.kt` + `SonyLookColorPreview.kt` — Creative Look preset list, live 8-swatch dual comparison simulator, slider/WB editor, Undo snapshot, Reset to `ST (0)` + `AWB`.
-  - `SettingsScreen.kt` — Auto-connect, Forget Camera, JSON preset backup/restore, in-app GitHub Release updater, and channel-filtered `Advanced Diagnostics` (`BLE`, `USB`, `Wi-Fi / PTP`, `All`).
+  - `SettingsScreen.kt` — Auto-connect, Forget Camera, JSON preset backup/restore, in-app GitHub Release updater, Setup Guide, and channel-filtered `Advanced Diagnostics` (`BLE`, `USB`, `Wi-Fi / PTP`, `All`).
   - `LocationSyncService.kt` — Foreground service (`connectedDevice|location`) feeding phone GPS over BLE.
   - `AppUpdater.kt` + `UpdateInstallReceiver.kt` — GitHub Releases checker, integrity/ZIP verifier, SHA-256 certificate pre-flight check, `PackageInstaller.Session` installer, and `Downloads` fallback.
   - `SecretPrefsCipher.kt` — AES-256-GCM encryption via `AndroidKeyStore` for saved Wi-Fi & SSH passwords.
@@ -48,7 +48,7 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 - **`:core:model`** — Pure Kotlin `@Serializable` domain models (`CameraModels`, `CreativeLookPreset`, `CreativeLookBase`, `CreativeLookSlot`, `WhiteBalanceMode`, `CreativeLookBackupBundle`).
 - **`:core:database`** — Room database v2 (`SonyCompanionDatabase`, `MIGRATION_1_2`, `CreativeLookDao`, `PairedCameraDao`, `StarterPresets`, `PresetBackupCodec`).
 - **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
-- **`:core:ptp`** — `MediaSessionActor` (single-threaded 3-tier priority coordinator), `MediaThumbnailCache` (24 MB RAM + 64 MB disk LRU), `PtpIpSession` (TCP `15740` + JSch SSH port `22`), `UsbPtpSession` / `UsbPtpProbe` (Android USB Host bulk PTP), `SonyRemoteTransferParser` (`0x923B`/`0x923C`), `PtpObjectParser`, `SonyExtPropParser` (`0x9209`), `SonyCreativeLookApplier` (`0x9205`), `MediaMetadataExtractor` (ExifInterface + truncated-ARW TIFF IFD fallback), and `MediaStoreSaver` (`Pictures/Imports`, `Movies/Imports`).
+- **`:core:ptp`** — `MediaSessionActor` (single-threaded 3-tier priority coordinator), `SonyRemoteSession` (`0x9201` PC Remote Live View + `0xD2E4`/`0xD2DC` Touch AF + `S1`/`S2` shutter), `SonyLiveViewParser` (`0xFFFFC002`), `SonyRemotePropCodec` (dial/mode gating & property formatting), `MediaThumbnailCache` (24 MB RAM + 64 MB disk LRU), `PtpIpSession` (TCP `15740` + JSch SSH port `22`), `UsbPtpSession` / `UsbPtpProbe` (Android USB Host bulk PTP), `SonyRemoteTransferParser` (`0x923B`/`0x923C`), `PtpObjectParser`, `SonyExtPropParser` (`0x9209`), `SonyCreativeLookApplier` (`0x9205`), `MediaMetadataExtractor` (ExifInterface + truncated-ARW TIFF IFD fallback), and `MediaStoreSaver` (`Pictures/Imports`, `Movies/Imports`).
 
 ---
 
@@ -58,7 +58,7 @@ Before modifying code, verify every change against these hard-won constraints:
 
 1. **One PTP session at a time on the camera.**
    Sony Alpha bodies reject concurrent PTP/IP connections with `PKT_INIT_COMMAND failed (type=5)` (`Init_Fail`) and lose USB interface claims if stolen.
-   - Always call `closeMediaSessionIfOpen()` in `MainViewModel` before running Creative Looks (`executeLookWrite`, `importCreativeLookFromCamera`, `probeCreativeLookOnCamera`), Diagnostics probes, or `disconnectWifiDirect()`.
+   - Always call `prepareExclusivePtpSession()` (`closeMediaSessionIfOpen()` + `ensureRemoteSessionClosed()`) via `CameraSessionHost` before opening `SonyRemoteSession`, Transfer scans, Creative Looks (`executeLookWrite`, `importCreativeLookFromCamera`, `probeCreativeLookOnCamera`), Diagnostics probes, or `disconnectWifiDirect()`.
    - Re-open lazily via `mediaActor.reattachEndpoint { ... }` when returning to Transfer Viewer/Download so the catalog isn't wiped.
 2. **Do not re-introduce `0x9212` for browsing on RemoteTransfer cameras.**
    Calling `0x9212` (`SDIO_SetContentsTransferMode`) locks the camera body (*"Importing in camera images..."*) and disables shooting. Only fall back to `0x9212` / `LegacyPtp` when `PtpDeviceInfo.supportsRemoteTransfer` is `false`.

@@ -34,19 +34,20 @@ This document describes the module boundaries, state management, concurrency mod
 
 ---
 
-## 2. State Management (`MainViewModel`)
+## 2. State Management (`MainViewModel` & Controllers)
 
-All reactive UI state lives in `MainViewModel` (`AndroidViewModel`) as `StateFlow`s collected in Compose via `collectAsStateWithLifecycle()`:
+Reactive UI state is exposed via `MainViewModel` (`AndroidViewModel`) as `StateFlow`s collected in Compose via `collectAsStateWithLifecycle()`. Domain logic is split across focused internal controllers in `com.sonycompanion.app.viewmodel` sharing a `CameraSessionHost` interface (`LiveViewController`, `TransferController`, `LooksController`, `DiagnosticsController`, `UpdateController`), while `MainViewModel` owns BLE/Wi-Fi/USB session coordination:
 
-| StateFlow | Type | Responsibility |
-| :--- | :--- | :--- |
-| `presets` | `StateFlow<List<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
-| `bleConnection` | `StateFlow<BleConnectionState>` | Directly mirrors `SonyBleConnector.state` (link state, bond state, GPS count, CC06/CC07/CC09/CC0C Wi-Fi wake state). |
-| `connection` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
-| `transfer` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), catalog `items`, `thumbnails`, `selectedHandles`, `importedFilenames`, viewer cache (`viewerPreviews`, `viewerMetadata`), and `TransferSettings`. |
-| `looks` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
-| `diagnostics` | `StateFlow<DiagnosticsUiState>` | BLE scan results, channel-separated session logs (`bleLog`, `usbLog`, `ptpLog` capped at `40_000` chars each), status banner. |
-| `updateState` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, permission & signature mismatch states. |
+| StateFlow | Owner | Type | Responsibility |
+| :--- | :--- | :--- | :--- |
+| `presets` | `LooksController` | `StateFlow<List<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
+| `bleConnection` | `MainViewModel` | `StateFlow<BleConnectionState>` | Directly mirrors `SonyBleConnector.state` (link state, bond state, GPS count, CC06/CC07/CC09/CC0C Wi-Fi wake state). |
+| `connection` | `MainViewModel` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
+| `liveView` | `LiveViewController` | `StateFlow<LiveViewUiState>` | Active Live View stream frames, FPS/latency, mode/dial gating, Touch AF reticle, and exposure/AF HUD properties. |
+| `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), catalog `items`, `thumbnails`, `selectedHandles`, `importedFilenames`, viewer cache (`viewerPreviews`, `viewerMetadata`), and `TransferSettings`. |
+| `looks` | `LooksController` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
+| `diagnostics` | `DiagnosticsController` | `StateFlow<DiagnosticsUiState>` | BLE scan results, channel-separated session logs (`bleLog`, `usbLog`, `ptpLog` capped at `40_000` chars each), status banner. |
+| `updateState` | `UpdateController` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, permission & signature mismatch states. |
 
 ---
 

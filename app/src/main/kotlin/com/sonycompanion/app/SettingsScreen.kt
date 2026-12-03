@@ -869,7 +869,7 @@ fun CameraSetupGuideDialog(onDismiss: () -> Unit) {
             AlphaSectionLabel("1. Bluetooth Pairing & GPS")
             Text(
                 "• On your camera, enable Menu → Network → Bluetooth → Bluetooth Function = On and Location Info. Link = On.\n" +
-                    "• Open Menu → Network → Bluetooth → Pairing on the camera, then tap 'Pair Camera' on the Camera tab.\n" +
+                    "• Open Menu → Network → Bluetooth → Pairing on the camera, then tap 'Pair Camera' on the Connect tab.\n" +
                     "• Keep Bluetooth On for background GPS geotagging, and leave PC Remote & Wi-Fi Connect Off while shooting to save battery.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
@@ -877,8 +877,8 @@ fun CameraSetupGuideDialog(onDismiss: () -> Unit) {
 
             AlphaSectionLabel("2. Connecting Over Wi-Fi")
             Text(
-                "• Wake via Bluetooth: After pairing, tap 'Wake via Bluetooth' on the Camera tab to start the camera hotspot automatically. (If prompted on first use, open Menu → Network → Cnct./PC Remote once on the camera.)\n" +
-                    "• QR Code: Turn PC Remote = On, open Wi-Fi Direct Info. on the camera, and tap 'Scan QR' on the Camera tab.\n" +
+                "• Wake via Bluetooth: After pairing, tap 'Wake via Bluetooth' on the Connect tab to start the camera hotspot automatically. (If prompted on first use, open Menu → Network → Cnct./PC Remote once on the camera.)\n" +
+                    "• QR Code: Turn PC Remote = On, open Wi-Fi Direct Info. on the camera, and tap 'Scan QR' on the Connect tab.\n" +
                     "• Shared Wi-Fi / Hotspot: Connect your camera to your phone hotspot or router via Menu → Network → Wi-Fi → Wi-Fi Connect, set PC Remote = On, set IP to 'auto' in the Wi-Fi Settings icon, then tap 'Connect Shared Wi-Fi'.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
@@ -887,29 +887,37 @@ fun CameraSetupGuideDialog(onDismiss: () -> Unit) {
             AlphaSectionLabel("3. Access Authentication (SSH Port 22)")
             Text(
                 "• Modern Sony cameras turn Access Authen. On by default to encrypt PC Remote connections.\n" +
-                    "• Either tap the Wi-Fi Settings icon on the Camera tab and enter the exact case-sensitive Username & Password from Menu → Network → Network Option → Access Authen. Info, or set Access Authen. = Off on the camera.",
+                    "• Either tap the Wi-Fi Settings icon on the Connect tab and enter the exact case-sensitive Username & Password from Menu → Network → Network Option → Access Authen. Info, or set Access Authen. = Off on the camera.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
             )
 
-            AlphaSectionLabel("4. Media Transfer & USB-C")
+            AlphaSectionLabel("4. Live View & Remote Shooting")
             Text(
-                "• On the Transfer tab, tap 'Scan SD' and choose USB-C Cable or Wi-Fi (after connecting Wi-Fi on the Camera tab).\n" +
+                "• Once connected over Wi-Fi or USB-C (PC Remote), switching to the Live tab starts the viewfinder feed automatically and stops it as soon as you leave the tab or background the app.\n" +
+                    "• Tap anywhere on the live image to Touch AF, tap 'AF' to half-press focus, or rotate your phone horizontally for the monitor layout.",
+                fontSize = 13.sp,
+                color = SonyAlphaPalette.TextMuted,
+            )
+
+            AlphaSectionLabel("5. Media Transfer & USB-C")
+            Text(
+                "• On the Transfer tab, tap 'Scan SD' and choose USB-C Cable or Wi-Fi (after connecting Wi-Fi on the Connect tab).\n" +
                     "• For USB-C OTG transfers, connect a data-capable USB-C cable and set Menu → Setup → USB → USB Connection Mode to Mass Storage (MTP) or PC Remote.\n" +
                     "• Use the Transfer settings icon to filter JPEG, RAW, JPEG + RAW, and MP4 videos.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
             )
 
-            AlphaSectionLabel("5. Creative Looks")
+            AlphaSectionLabel("6. Creative Looks")
             Text(
-                "• Choose WI-FI (connect on the Camera tab first) or USB (camera in PC Remote mode) at the top of the Looks tab.\n" +
+                "• Choose WI-FI (connect on the Connect tab first) or USB (camera in PC Remote mode) at the top of the Looks tab.\n" +
                     "• Before applying a preset, SonyCompanion snapshots your camera's active look so 'Undo' restores it. 'Reset' restores Standard (ST) with tonal sliders at 0 and Auto White Balance.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
             )
 
-            AlphaSectionLabel("6. Troubleshooting")
+            AlphaSectionLabel("7. Troubleshooting")
             Text(
                 "• Force-close Sony Creators' App or Imaging Edge Mobile before connecting so it does not hold the Bluetooth or Wi-Fi link.\n" +
                     "• Exclude SonyCompanion from VPN or split-tunnel apps (such as Tailscale) if local Wi-Fi camera discovery fails.",

@@ -1,0 +1,56 @@
+package com.sonycompanion.app.viewmodel
+
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.net.Network
+import com.sonycompanion.app.ConnectionUiState
+import com.sonycompanion.app.SonyCompanionApp
+import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.core.ble.SonyBleConnector
+import com.sonycompanion.core.ptp.PtpIpSession
+import com.sonycompanion.core.ptp.UsbPtpProbe
+import com.sonycompanion.core.ptp.UsbPtpSession
+import com.sonycompanion.core.ptp.WifiPtpConfig
+import kotlinx.coroutines.CoroutineScope
+
+/**
+ * Shared coordinator surface allowing domain controllers to share single-session PTP locking,
+ * USB permission handling, Wi-Fi/SSH config resolution, and diagnostics logging without coupling.
+ */
+internal interface CameraSessionHost {
+    val app: SonyCompanionApp
+    val scope: CoroutineScope
+    val bleConnector: SonyBleConnector
+    val usbProbe: UsbPtpProbe
+    val usbSession: UsbPtpSession
+    val ptpIpSession: PtpIpSession
+
+    val activeWifiNetwork: Network?
+    val hasActiveWifi: Boolean
+    val isUsbCameraConnected: Boolean
+    val hasActiveMediaSession: Boolean
+
+    fun closeMediaSessionIfOpen()
+    suspend fun ensureRemoteSessionClosed()
+    suspend fun prepareExclusivePtpSession() {
+        closeMediaSessionIfOpen()
+        ensureRemoteSessionClosed()
+    }
+
+    fun refreshUsbDeviceState()
+    fun requestUsbPermission(usbManager: UsbManager, device: UsbDevice, onGranted: (() -> Unit)? = null)
+    suspend fun resolveWifiPtpConfig(settings: TransferSettings, onProgress: (String) -> Unit = {}): WifiPtpConfig
+    fun invalidateResolvedWifiHost()
+
+    fun getTransferSettings(): TransferSettings
+    fun updateTransferSettings(updated: TransferSettings)
+    fun getConnectionSnapshot(): ConnectionUiState
+
+    fun releaseWifiNetwork()
+    fun stopAllCameraConnections(disconnectBle: Boolean = false)
+
+    fun showStatusBanner(message: String)
+    fun appendBleLog(body: String, title: String? = null)
+    fun appendUsbLog(body: String, title: String? = null)
+    fun appendPtpLog(body: String, title: String? = null)
+}

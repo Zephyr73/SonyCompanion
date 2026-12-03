@@ -1,0 +1,454 @@
+package com.sonycompanion.app.viewmodel
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.hardware.usb.UsbManager
+import com.sonycompanion.app.LiveViewUiState
+import com.sonycompanion.app.RemotePropHudItem
+import com.sonycompanion.core.ptp.PtpConstants
+import com.sonycompanion.core.ptp.SonyExtPropDesc
+import com.sonycompanion.core.ptp.SonyRemotePropCodec
+import com.sonycompanion.core.ptp.SonyRemoteSession
+import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Owns the persistent PC Remote Live View session, JPEG frame decoding, exposure/AF property gating,
+ * Touch AF + S1 half-press actions, and tab/background auto-start/stop lifecycle.
+ */
+internal class LiveViewController(
+    private val host: CameraSessionHost,
+) {
+    private val remoteSession = SonyRemoteSession()
+
+    private val _state = MutableStateFlow(LiveViewUiState())
+    val state: StateFlow<LiveViewUiState> = _state.asStateFlow()
+
+    private var connectJob: Job? = null
+    private var touchFocusClearJob: Job? = null
+    private var isLiveTabVisible: Boolean = false
+    private var manuallyPausedOnTab: Boolean = false
+
+    init {
+        observeRemoteSession()
+        observeLiveViewFrames()
+    }
+
+    private fun observeRemoteSession() {
+        host.scope.launch {
+            var prevStatus = SonyRemoteStatus.DISCONNECTED
+            remoteSession.state.collect { remote ->
+                if ((prevStatus == SonyRemoteStatus.CONNECTED || prevStatus == SonyRemoteStatus.STREAMING) &&
+                    remote.status == SonyRemoteStatus.ERROR
+                ) {
+                    host.stopAllCameraConnections(disconnectBle = false)
+                }
+                prevStatus = remote.status
+
+                val sdioLabel = remote.capabilities?.sdioProtocolVersion?.let {
+                    if (it >= PtpConstants.SDIO_PROTOCOL_V3) "SDIO v3" else "SDIO v2"
+                }.orEmpty()
+                val props = remote.extProps
+                val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
+                val modeCur = modeDesc?.currentValue
+                val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
+                val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
+                    SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
+                val recState = props[PtpConstants.DPC_SONY_RECORDING_STATE]?.currentValue
+                val battery = props[PtpConstants.DPC_SONY_BATTERY_LEVEL]?.currentValue?.toInt()?.takeIf { it in 0..100 }
+                val focusInd = props[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
+                val apertureDesc = listOfNotNull(
+                    props[PtpConstants.DPC_SONY_F_NUMBER],
+                    props[PtpConstants.DPC_F_NUMBER],
+                ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+
+                val apertureItem = buildHudItem(apertureDesc, "F", SonyRemotePropCodec::formatAperture, modeCur)
+                val shutterItem = buildHudItem(props[PtpConstants.DPC_SONY_SHUTTER_SPEED], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
+                val isoItem = buildHudItem(props[PtpConstants.DPC_SONY_ISO], "ISO", SonyRemotePropCodec::formatIso, modeCur)
+                val evItem = buildHudItem(props[PtpConstants.DPC_SONY_EXPOSURE_COMP], "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+                val focusModeItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_MODE], "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+                val focusAreaItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_AREA], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
+                val wbItem = buildHudItem(props[PtpConstants.DPC_WHITE_BALANCE], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
+
+                val editablePropCodes = listOfNotNull(
+                    apertureItem,
+                    shutterItem,
+                    isoItem,
+                    evItem,
+                    focusModeItem,
+                    focusAreaItem,
+                    wbItem,
+                ).filter { it.isEditable }.map { it.propCode }.toSet()
+
+                _state.update { cur ->
+                    val nextIsDisconnected = remote.status == SonyRemoteStatus.DISCONNECTED
+                    val nextPickerCode = cur.activePickerPropCode?.takeIf {
+                        !nextIsDisconnected && it in editablePropCodes
+                    }
+                    val nextFocusLocked = when {
+                        nextIsDisconnected || cur.touchFocusPoint == null -> null
+                        focusInd == 2L || focusInd == 5L || focusInd == 6L -> true
+                        focusInd == 1L -> false
+                        else -> cur.touchFocusLocked
+                    }
+                    cur.copy(
+                        status = remote.status,
+                        isStreaming = remote.isLiveViewActive,
+                        cameraModel = remote.capabilities?.cameraModel.orEmpty(),
+                        transportLabel = remote.capabilities?.transportLabel.orEmpty(),
+                        sdioVersionLabel = sdioLabel,
+                        fps = remote.fps,
+                        latencyMs = remote.latencyMs,
+                        propCount = props.size,
+                        statusText = remote.statusMessage,
+                        errorText = remote.lastError,
+                        currentFrame = if (nextIsDisconnected) null else cur.currentFrame,
+                        isVideoMode = if (nextIsDisconnected) false else (cameraVideoMode ?: cur.isVideoMode),
+                        canSwitchMode = canSwitch,
+                        modeLabel = modeCur?.let { SonyRemotePropCodec.formatExposureMode(it) }.orEmpty(),
+                        isRecording = if (nextIsDisconnected) false else ((recState != null && recState != 0L) || (recState == null && cur.isRecording)),
+                        batteryPercent = battery,
+                        aperture = apertureItem,
+                        shutterSpeed = shutterItem,
+                        iso = isoItem,
+                        exposureComp = evItem,
+                        focusMode = focusModeItem,
+                        focusArea = focusAreaItem,
+                        whiteBalance = wbItem,
+                        touchFocusPoint = if (nextIsDisconnected) null else cur.touchFocusPoint,
+                        touchFocusLocked = nextFocusLocked,
+                        activePickerPropCode = nextPickerCode,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeLiveViewFrames() {
+        host.scope.launch(Dispatchers.Default) {
+            remoteSession.liveViewFrames.collect { frame ->
+                if (frame == null) return@collect
+                val bmp = runCatching {
+                    BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
+                }.getOrNull() ?: return@collect
+                _state.update {
+                    it.copy(
+                        currentFrame = bmp,
+                        frameSequence = frame.sequenceNumber,
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelJobs() {
+        connectJob?.cancel()
+        connectJob = null
+    }
+
+    suspend fun ensureSessionClosed() {
+        cancelJobs()
+        if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+            runCatching { remoteSession.disconnect() }
+        }
+    }
+
+    suspend fun disconnectImmediate() {
+        runCatching { remoteSession.disconnect() }
+    }
+
+    fun connectOverWifi() {
+        manuallyPausedOnTab = false
+        host.closeMediaSessionIfOpen()
+        connectJob?.cancel()
+        connectJob = host.scope.launch {
+            val settings = host.getTransferSettings()
+            _state.update {
+                it.copy(
+                    isBusy = true,
+                    errorText = null,
+                    statusText = if (settings.wifiSsid.isNotBlank()) {
+                        "Joining Wi-Fi '${settings.wifiSsid}'…"
+                    } else {
+                        "Connecting to Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
+                    },
+                )
+            }
+
+            val config = runCatching {
+                host.resolveWifiPtpConfig(settings) { step ->
+                    _state.update { it.copy(statusText = step) }
+                }
+            }.getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        errorText = err.message ?: "Wi-Fi connection failed.",
+                        statusText = err.message ?: "Wi-Fi connection failed.",
+                    )
+                }
+                return@launch
+            }
+
+            val connectResult = remoteSession.connect { host.ptpIpSession.openRemoteEndpoint(config) }
+            if (connectResult.isSuccess) {
+                remoteSession.startLiveView()
+            }
+            _state.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun connectOverUsb() {
+        manuallyPausedOnTab = false
+        host.closeMediaSessionIfOpen()
+        host.refreshUsbDeviceState()
+        val sonyDev = host.usbProbe.findFirstSonyDevice()
+        if (sonyDev == null) {
+            _state.update {
+                it.copy(
+                    errorText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.",
+                    statusText = "No Sony USB device found.",
+                )
+            }
+            return
+        }
+        val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
+        if (!usbManager.hasPermission(sonyDev)) {
+            _state.update { it.copy(statusText = "Waiting for USB permission…") }
+            host.requestUsbPermission(usbManager, sonyDev) { connectOverUsb() }
+            return
+        }
+
+        connectJob?.cancel()
+        connectJob = host.scope.launch {
+            _state.update {
+                it.copy(
+                    isBusy = true,
+                    errorText = null,
+                    statusText = "Opening USB-C PC Remote session…",
+                )
+            }
+            val connectResult = remoteSession.connect { host.usbSession.openRemoteEndpoint(sonyDev) }
+            if (connectResult.isSuccess) {
+                remoteSession.startLiveView()
+            }
+            _state.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun toggleStream() {
+        host.scope.launch {
+            if (_state.value.isStreaming) {
+                remoteSession.stopLiveView()
+            } else {
+                remoteSession.startLiveView()
+            }
+        }
+    }
+
+    fun disconnect() {
+        manuallyPausedOnTab = true
+        cancelJobs()
+        host.scope.launch {
+            remoteSession.disconnect()
+            if (host.activeWifiNetwork != null && !host.hasActiveMediaSession) {
+                host.releaseWifiNetwork()
+            }
+        }
+    }
+
+    fun setLiveTabActive(active: Boolean) {
+        isLiveTabVisible = active
+        if (active) {
+            maybeAutoConnect()
+        } else {
+            manuallyPausedOnTab = false
+            cancelJobs()
+            host.scope.launch {
+                if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                    runCatching { remoteSession.disconnect() }
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        cancelJobs()
+        host.scope.launch {
+            if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                runCatching { remoteSession.disconnect() }
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        if (isLiveTabVisible) {
+            maybeAutoConnect()
+        }
+    }
+
+    private fun maybeAutoConnect() {
+        if (manuallyPausedOnTab) return
+        if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) return
+        if (_state.value.isBusy) return
+        when {
+            host.hasActiveWifi -> connectOverWifi()
+            host.isUsbCameraConnected -> {
+                val sonyDev = host.usbProbe.findFirstSonyDevice() ?: return
+                val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
+                if (usbManager.hasPermission(sonyDev)) {
+                    connectOverUsb()
+                }
+            }
+        }
+    }
+
+    fun toggleGrid() {
+        _state.update { it.copy(showGrid = !it.showGrid) }
+    }
+
+    fun selectPropPicker(propCode: Int?) {
+        _state.update { cur ->
+            val next = if (cur.activePickerPropCode == propCode) null else propCode
+            cur.copy(activePickerPropCode = next)
+        }
+    }
+
+    fun setPropValue(propCode: Int, dataType: Int, value: Long) {
+        host.scope.launch {
+            _state.update { it.copy(isActionBusy = true, errorText = null) }
+            remoteSession.setProperty(propCode, dataType, value)
+                .onSuccess { rc ->
+                    if (rc != PtpConstants.RESP_OK) {
+                        _state.update {
+                            it.copy(errorText = "Camera rejected setting (0x%04X)".format(rc))
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorText = err.message ?: "Failed to update setting") }
+                }
+            _state.update { it.copy(isActionBusy = false) }
+        }
+    }
+
+    fun setPhotoVideoMode(toVideo: Boolean) {
+        val props = remoteSession.state.value.extProps
+        val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
+        val target = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo)
+        if (modeDesc != null && target != null) {
+            setPropValue(modeDesc.propCode, modeDesc.dataType, target)
+        } else {
+            _state.update {
+                it.copy(errorText = "Photo/Video mode is locked by the camera's physical dial.")
+            }
+        }
+    }
+
+    fun triggerHalfPressFocus() {
+        host.scope.launch {
+            _state.update { it.copy(errorText = null) }
+            remoteSession.triggerHalfPressFocus()
+                .onSuccess { rc ->
+                    if (rc != PtpConstants.RESP_OK) {
+                        _state.update {
+                            it.copy(errorText = "AF rejected (0x${rc.toString(16).uppercase()})")
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorText = err.message ?: "AF failed") }
+                }
+        }
+    }
+
+    fun triggerShutter() {
+        host.scope.launch {
+            _state.update { it.copy(isActionBusy = true, errorText = null) }
+            remoteSession.triggerShutter().onFailure { err ->
+                _state.update { it.copy(errorText = err.message ?: "Shutter trigger failed") }
+            }
+            _state.update { it.copy(isActionBusy = false) }
+        }
+    }
+
+    fun toggleMovieRecording() {
+        host.scope.launch {
+            _state.update { it.copy(isActionBusy = true, errorText = null) }
+            remoteSession.toggleMovieRecording()
+                .onSuccess { rc ->
+                    if (rc == PtpConstants.RESP_OK && remoteSession.state.value.extProps[PtpConstants.DPC_SONY_RECORDING_STATE] == null) {
+                        _state.update { it.copy(isRecording = !it.isRecording) }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorText = err.message ?: "Movie record toggle failed") }
+                }
+            _state.update { it.copy(isActionBusy = false) }
+        }
+    }
+
+    fun tapToFocus(normalizedX: Float, normalizedY: Float) {
+        val nx = normalizedX.coerceIn(0f, 1f)
+        val ny = normalizedY.coerceIn(0f, 1f)
+        touchFocusClearJob?.cancel()
+        _state.update { it.copy(touchFocusPoint = nx to ny, touchFocusLocked = false, errorText = null) }
+        host.scope.launch {
+            remoteSession.sendTouchFocus(nx, ny)
+                .onSuccess { rc ->
+                    if (rc != PtpConstants.RESP_OK) {
+                        _state.update {
+                            it.copy(
+                                touchFocusPoint = null,
+                                touchFocusLocked = null,
+                                errorText = "Touch AF rejected (0x${rc.toString(16).uppercase()}) — check Focus Area / dial mode",
+                            )
+                        }
+                    } else {
+                        touchFocusClearJob?.cancel()
+                        touchFocusClearJob = host.scope.launch {
+                            delay(2_500L)
+                            _state.update { it.copy(touchFocusPoint = null, touchFocusLocked = null) }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            touchFocusPoint = null,
+                            touchFocusLocked = null,
+                            errorText = err.message ?: "Touch focus failed",
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun buildHudItem(
+        desc: SonyExtPropDesc?,
+        label: String,
+        formatter: (Long) -> String,
+        exposureModeRaw: Long? = null,
+    ): RemotePropHudItem? {
+        desc ?: return null
+        val cur = desc.currentValue ?: return null
+        val options = SonyRemotePropCodec.extractOptions(desc, formatter)
+        val modeAllowsEdit = SonyRemotePropCodec.isPropertyEditableForExposureMode(desc.propCode, exposureModeRaw)
+        return RemotePropHudItem(
+            propCode = desc.propCode,
+            label = label,
+            displayValue = formatter(cur),
+            isEditable = desc.isWritable && modeAllowsEdit && options.size > 1,
+            dataType = desc.dataType,
+            currentValue = cur,
+            options = options,
+        )
+    }
+}

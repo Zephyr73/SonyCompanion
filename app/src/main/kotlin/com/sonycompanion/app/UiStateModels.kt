@@ -1,0 +1,155 @@
+package com.sonycompanion.app
+
+import android.graphics.Bitmap
+import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
+import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.ptp.CameraMediaItem
+import com.sonycompanion.core.ptp.MediaExifMetadata
+import com.sonycompanion.core.ptp.PtpConstants
+import com.sonycompanion.core.ptp.SonyPropOption
+import com.sonycompanion.core.ptp.SonyRemoteStatus
+
+enum class TransferMethod {
+    USB,
+    WIFI,
+}
+
+enum class MediaGroupBy(val label: String) {
+    DAY("Day"),
+    MONTH("Month"),
+    YEAR("Year"),
+}
+
+enum class ImportFormatPreference(val label: String) {
+    JPEG_ONLY("JPEG only"),
+    RAW_ONLY("RAW only"),
+    JPEG_AND_RAW("JPEG + RAW"),
+}
+
+data class TransferSettings(
+    val importFormat: ImportFormatPreference = ImportFormatPreference.JPEG_AND_RAW,
+    val includeVideos: Boolean = true,
+    val wifiSsid: String = "",
+    val wifiPassword: String = "",
+    val wifiHostIp: String = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+    val useAccessAuthenSsh: Boolean = true,
+    val sshUsername: String = "",
+    val sshPassword: String = "",
+)
+
+data class TransferUiState(
+    val activeMethod: TransferMethod? = null,
+    val isScanning: Boolean = false,
+    val isDownloading: Boolean = false,
+    val items: List<CameraMediaItem> = emptyList(),
+    val thumbnails: Map<Int, ByteArray> = emptyMap(),
+    val selectedHandles: Set<Int> = emptySet(),
+    val importedFilenames: Set<String> = emptySet(),
+    val groupBy: MediaGroupBy = MediaGroupBy.DAY,
+    val sortDescending: Boolean = true,
+    val settings: TransferSettings = TransferSettings(),
+    val statusText: String = "Tap Scan SD Card to choose USB or Wi-Fi transfer.",
+    val downloadProgressText: String = "",
+    val viewerHandle: Int? = null,
+    val viewerPreviews: Map<Int, ByteArray> = emptyMap(),
+    val viewerMetadata: Map<Int, MediaExifMetadata> = emptyMap(),
+    val isViewerLoading: Boolean = false,
+    val viewerError: String? = null,
+)
+
+enum class LookApplyTarget(val label: String) {
+    WIFI("Wi-Fi / Hotspot"),
+    USB("USB-C (PC Remote)"),
+}
+
+data class CreativeLooksUiState(
+    val isBusy: Boolean = false,
+    val applyTarget: LookApplyTarget = LookApplyTarget.WIFI,
+    val lastAppliedPresetId: String? = null,
+    val baselineCameraLook: CreativeLookPreset? = null,
+    val statusText: String = "",
+    val probeText: String = "",
+)
+
+data class ConnectionUiState(
+    val savedCameraAddress: String? = null,
+    val savedCameraName: String? = null,
+    val autoConnectEnabled: Boolean = true,
+    val gpsSyncEnabled: Boolean = true,
+    val isWakingWifi: Boolean = false,
+    val activeWifiSsid: String? = null,
+    val wifiStatusText: String = "",
+    val isUsbCameraConnected: Boolean = false,
+    val usbCameraName: String? = null,
+)
+
+enum class DiagnosticsCategory(val label: String) {
+    BLE("BLE"),
+    USB("USB"),
+    WIFI_PTP("Wi-Fi / PTP"),
+    ALL("All"),
+}
+
+data class DiagnosticsUiState(
+    val isScanningBle: Boolean = false,
+    val bleDevices: List<DiscoveredSonyBleDevice> = emptyList(),
+    val bleLog: String = "",
+    val usbLog: String = "",
+    val ptpLog: String = "",
+    val statusBanner: String? = null,
+)
+
+data class AppUpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadPercent: Int? = null,
+    val availableRelease: ReleaseInfo? = null,
+    val downloadedApkPath: String? = null,
+    val needsInstallPermission: Boolean = false,
+    val signatureMismatchHint: String? = null,
+    val statusText: String = "",
+)
+
+data class RemotePropHudItem(
+    val propCode: Int,
+    val label: String,
+    val displayValue: String,
+    val isEditable: Boolean,
+    val dataType: Int,
+    val currentValue: Long,
+    val options: List<SonyPropOption>,
+)
+
+data class LiveViewUiState(
+    val status: SonyRemoteStatus = SonyRemoteStatus.DISCONNECTED,
+    val isBusy: Boolean = false,
+    val isActionBusy: Boolean = false,
+    val isStreaming: Boolean = false,
+    val cameraModel: String = "",
+    val transportLabel: String = "",
+    val sdioVersionLabel: String = "",
+    val fps: Float = 0f,
+    val latencyMs: Long = 0L,
+    val propCount: Int = 0,
+    val showGrid: Boolean = true,
+    val statusText: String = "Connect via Wi-Fi or USB-C (PC Remote) to start Live View.",
+    val errorText: String? = null,
+    val currentFrame: Bitmap? = null,
+    val frameSequence: Long = 0L,
+    val isVideoMode: Boolean = false,
+    val canSwitchMode: Boolean = false,
+    val modeLabel: String = "",
+    val isRecording: Boolean = false,
+    val batteryPercent: Int? = null,
+    val aperture: RemotePropHudItem? = null,
+    val shutterSpeed: RemotePropHudItem? = null,
+    val iso: RemotePropHudItem? = null,
+    val exposureComp: RemotePropHudItem? = null,
+    val focusMode: RemotePropHudItem? = null,
+    val focusArea: RemotePropHudItem? = null,
+    val whiteBalance: RemotePropHudItem? = null,
+    val touchFocusPoint: Pair<Float, Float>? = null,
+    val touchFocusLocked: Boolean? = null,
+    val activePickerPropCode: Int? = null,
+)
