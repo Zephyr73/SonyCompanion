@@ -24,6 +24,9 @@ object PtpConstants {
     const val OP_GET_OBJECT_INFO: Short = 0x1008
     const val OP_GET_OBJECT: Short = 0x1009
     const val OP_GET_THUMB: Short = 0x100A
+    const val OP_GET_DEVICE_PROP_DESC: Short = 0x1014
+    const val OP_GET_DEVICE_PROP_VALUE: Short = 0x1015
+    const val OP_SET_DEVICE_PROP_VALUE: Short = 0x1016
     const val OP_GET_PARTIAL_OBJECT: Short = 0x101B
 
     // Standard PTP Response Codes
@@ -59,6 +62,16 @@ object PtpConstants {
     const val SONY_COMPRESSED_THUMBNAIL = 1
     const val SONY_COMPRESSED_SCREENNAIL = 2
 
+    // Sony Live View & SDIO Protocol Constants
+    val LIVE_VIEW_OBJECT_HANDLE: Int = 0xFFFFC002.toInt()
+    const val SDIO_PROTOCOL_V2 = 0x00C8
+    const val SDIO_PROTOCOL_V3 = 0x012C
+
+    // Sony Vendor Event Codes
+    const val EVENT_SONY_OBJECT_ADDED = 0xC201
+    const val EVENT_SONY_CAPTURE_COMPLETE = 0xC202
+    const val EVENT_SONY_PROPERTY_CHANGED = 0xC203
+
     // Sony PTP v3 Creative Look & White Balance Device Property Codes
     const val DPC_WHITE_BALANCE = 0x5005
     const val DPC_SONY_CREATIVE_LOOK = 0xD0FA
@@ -70,12 +83,35 @@ object PtpConstants {
     const val DPC_SONY_CREATIVE_LOOK_SHARPNESS = 0xD100
     const val DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE = 0xD101
     const val DPC_SONY_CREATIVE_LOOK_CLARITY = 0xD102
+    const val DPC_SONY_EXPOSURE_PROGRAM = 0x500E
+    const val DPC_SONY_EXPOSURE_MODE = 0xD201
+    const val DPC_SONY_F_NUMBER = 0xD20C
+    const val DPC_SONY_SHUTTER_SPEED = 0xD20D
+    const val DPC_SONY_EXPOSURE_COMP = 0xD20E
     const val DPC_SONY_COLOR_TEMP = 0xD20F
     const val DPC_SONY_WB_GM = 0xD210
+    const val DPC_SONY_FOCUS_INDICATION = 0xD213
+    const val DPC_SONY_BATTERY_LEVEL = 0xD218
+    const val DPC_SONY_FOCUS_MODE = 0xD21B
     const val DPC_SONY_WB_AB = 0xD21C
+    const val DPC_SONY_DRIVE_MODE = 0xD21D
+    const val DPC_SONY_ISO = 0xD21E
+    const val DPC_SONY_RECORDING_STATE = 0xD21F
+    const val DPC_SONY_LIVE_VIEW_STATUS = 0xD221
+    const val DPC_SONY_FOCUS_AREA = 0xD226
+    const val DPC_SONY_TOUCH_FOCUS_LEGACY = 0xD2CE
+    const val DPC_SONY_TOUCH_FOCUS = 0xD2DC
     const val DPC_SONY_CREATIVE_STYLE = 0xD240
 
-    // Sony SDIO_ControlDeviceB (0x9207) Wi-Fi Control Codes
+    // Sony SDIO_ControlDeviceB (0x9207) Remote & Wi-Fi Control Codes
+    const val CTRL_SONY_S1_SHUTTER = 0xD2C1
+    const val CTRL_SONY_S2_SHUTTER = 0xD2C2
+    const val CTRL_SONY_MOVIE_REC = 0xD2C8
+    const val CTRL_SONY_AF_ON = 0xD2C9
+    const val CTRL_SONY_TOUCH_FOCUS = 0xD2DC
     const val CTRL_SONY_WIFI_POWER_OFF = 0xD2E8
     const val CTRL_SONY_WIFI_DIRECT_MODE_OFF = 0xD308
+
+    const val CTRL_BUTTON_UP = 1
+    const val CTRL_BUTTON_DOWN = 2
 }

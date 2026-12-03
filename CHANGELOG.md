@@ -5,6 +5,9 @@ All notable changes to **SonyCompanion** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Live View & Remote Shooting**: Added a new **Live** tab with real-time viewfinder streaming (`0xFFFFC002`) over both Wi-Fi PTP/IP and USB-C (PC Remote), complete with FPS/latency telemetry, SDIO v2/v3 capability negotiation, and a toggleable rule-of-thirds grid overlay.
+- **Interactive Exposure & AF HUD**: Added live camera-driven controls for Aperture, Shutter Speed, ISO, Exposure Compensation, AF Mode, Focus Area, and White Balance populated dynamically from `0x9209` extended properties, with automatic periodic sync when physical camera dials are turned.
+- **Touch AF, Photo/Video Mode & Shutter Controls**: Added tap-to-focus on the Live View viewfinder with a focus reticle, a Photo/Video mode toggle, and remote Shutter Release (`S1`/`S2`) and Movie Record Start/Stop controls.
 - **Camera-Agnostic Support**: Broadened Bluetooth bonded-device matching (`ILCE-`, `ILME-`, `ZV-`, `DSC-`, `NEX-`, `SLT-`, `SONY`) and removed hardcoded A6700/ILCE-6700 references across the UI, services, models, and protocol layers so the app works cleanly with any compatible Sony Alpha, ZV, Cinema Line, or Cyber-shot camera.
 - **Filtered & Session-Persistent Diagnostics**: Reorganized Advanced Diagnostics into channel tabs (`BLE`, `USB`, `Wi-Fi / PTP`, `All`) with a collapsible `Discovered GATT Services` inspector, append-only timestamped session logs that persist until app restart, and export options for either the active channel or the full session log.
 - **Missing-Step Warning Popups**: Added clear warning modals when attempting to apply/import Creative Looks or scan SD cards without an active Wi-Fi or USB-C connection (including from **Save & Apply** in the Look editor), with direct navigation back to the Camera tab.

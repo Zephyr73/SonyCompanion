@@ -167,6 +167,9 @@ class PtpIpSession {
                     return PtpResult(res.responseCode, res.data)
                 }
 
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    sendCommandWithData(ip, opCode, params, payload)
+
                 override fun streamData(
                     opCode: Short,
                     params: IntArray,
@@ -197,6 +200,80 @@ class PtpIpSession {
             ip.close()
             throw t
         }
+    }
+
+    /**
+     * Opens a long-lived Sony Remote Control / Live View endpoint over Wi-Fi PTP/IP.
+     */
+    fun openRemoteEndpoint(config: WifiPtpConfig): Pair<PtpEndpoint, SonyRemoteCapabilities> {
+        val ip = openPtpIpWithRetry(config)
+        activeConnection = ip
+        try {
+            ensureSessionOpen(ip)
+            val devInfo = runCatching {
+                executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+            }.getOrNull()
+            val sdioVersion = negotiateSdioHandshake(ip)
+            val caps = SonyRemoteCapabilities.fromDeviceInfo(
+                transportLabel = "Wi-Fi (${config.host})",
+                devInfo = devInfo,
+                sdioVersion = sdioVersion,
+            )
+            val endpoint = object : PtpEndpoint {
+                override val label: String = caps.transportLabel
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                    val res = executeCommand(ip, opCode, params)
+                    return PtpResult(res.responseCode, res.data)
+                }
+
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    sendCommandWithData(ip, opCode, params, payload)
+
+                override fun streamData(
+                    opCode: Short,
+                    params: IntArray,
+                    destination: OutputStream,
+                    onProgress: (Long) -> Unit,
+                ): Int = streamCommandData(ip, opCode, params, destination, onProgress)
+
+                override fun closeQuietly() {
+                    runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+                }
+
+                override fun close() {
+                    if (activeConnection === ip) {
+                        activeConnection = null
+                    }
+                    ip.close()
+                }
+            }
+            return endpoint to caps
+        } catch (t: Throwable) {
+            if (activeConnection === ip) {
+                activeConnection = null
+            }
+            runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+            ip.close()
+            throw t
+        }
+    }
+
+    private fun negotiateSdioHandshake(ip: OpenIpConnection): Int {
+        runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0)) }
+        runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0)) }
+        val v3Resp = runCatching {
+            executeCommand(ip, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V3))
+        }.getOrNull()
+        val version = if (v3Resp?.responseCode == PtpConstants.RESP_OK) {
+            PtpConstants.SDIO_PROTOCOL_V3
+        } else {
+            val v2Resp = runCatching {
+                executeCommand(ip, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V2))
+            }.getOrNull()
+            if (v2Resp?.responseCode == PtpConstants.RESP_OK) PtpConstants.SDIO_PROTOCOL_V2 else PtpConstants.SDIO_PROTOCOL_V3
+        }
+        runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0)) }
+        return version
     }
 
     suspend fun listCameraMedia(

@@ -136,6 +136,9 @@ class UsbPtpSession(private val context: Context) {
                     return PtpResult(res.responseCode, res.data)
                 }
 
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    sendCommandWithData(usb, opCode, params, payload)
+
                 override fun streamData(
                     opCode: Short,
                     params: IntArray,
@@ -161,6 +164,71 @@ class UsbPtpSession(private val context: Context) {
             usb.close()
             throw t
         }
+    }
+
+    /**
+     * Opens a long-lived Sony Remote Control / Live View endpoint over USB-C PTP.
+     */
+    fun openRemoteEndpoint(device: UsbDevice): Pair<PtpEndpoint, SonyRemoteCapabilities> {
+        val usb = openSonyUsb(device)
+        try {
+            ensureSessionOpen(usb)
+            val devInfo = fetchDeviceInfo(usb)
+            val sdioVersion = negotiateSdioHandshake(usb)
+            val caps = SonyRemoteCapabilities.fromDeviceInfo(
+                transportLabel = "USB (${device.productName ?: device.deviceName})",
+                devInfo = devInfo,
+                sdioVersion = sdioVersion,
+            )
+            val endpoint = object : PtpEndpoint {
+                override val label: String = caps.transportLabel
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                    val res = executeCommand(usb, opCode, params, expectDataOut)
+                    return PtpResult(res.responseCode, res.data)
+                }
+
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    sendCommandWithData(usb, opCode, params, payload)
+
+                override fun streamData(
+                    opCode: Short,
+                    params: IntArray,
+                    destination: OutputStream,
+                    onProgress: (Long) -> Unit,
+                ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
+
+                override fun closeQuietly() {
+                    runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
+                }
+
+                override fun close() {
+                    usb.close()
+                }
+            }
+            return endpoint to caps
+        } catch (t: Throwable) {
+            runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
+            usb.close()
+            throw t
+        }
+    }
+
+    private fun negotiateSdioHandshake(usb: OpenConnection): Int {
+        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
+        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false) }
+        val v3Resp = runCatching {
+            executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V3))
+        }.getOrNull()
+        val version = if (v3Resp?.responseCode == PtpConstants.RESP_OK) {
+            PtpConstants.SDIO_PROTOCOL_V3
+        } else {
+            val v2Resp = runCatching {
+                executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V2))
+            }.getOrNull()
+            if (v2Resp?.responseCode == PtpConstants.RESP_OK) PtpConstants.SDIO_PROTOCOL_V2 else PtpConstants.SDIO_PROTOCOL_V3
+        }
+        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false) }
+        return version
     }
 
     suspend fun listCameraMedia(
