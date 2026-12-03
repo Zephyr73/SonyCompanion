@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -44,10 +46,12 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
@@ -364,10 +368,63 @@ fun TransferScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (!state.isScanning && filteredItems.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SdStorage,
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp),
+                        tint = SonyAlphaPalette.TextMuted,
+                    )
+                    Text(
+                        text = if (state.items.isEmpty()) "No Media Loaded" else "No Matching Media",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SonyAlphaPalette.TextPrimary,
+                    )
+                    Text(
+                        text = if (state.items.isEmpty()) {
+                            "Tap Scan SD to browse photos and videos from your camera over USB-C or Wi-Fi."
+                        } else {
+                            "${state.items.size} file(s) on SD card are hidden by your current format filter (${state.settings.importFormat.label})."
+                        },
+                        fontSize = 12.sp,
+                        color = SonyAlphaPalette.TextMuted,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    if (state.items.isEmpty()) {
+                        AlphaButton(
+                            text = "Scan SD Card",
+                            icon = Icons.Default.SdStorage,
+                            primary = true,
+                            enabled = !state.isDownloading,
+                            onClick = {
+                                onRefreshUsb()
+                                showMethodDialog = true
+                            },
+                        )
+                    } else {
+                        AlphaButton(
+                            text = "Transfer Settings",
+                            icon = Icons.Default.Tune,
+                            onClick = { showSettingsDialog = true },
+                        )
+                    }
+                }
+            }
+
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(columnsCount),
-                modifier = Modifier.fillMaxSize().background(SonyAlphaPalette.ObsidianBg),
+                modifier = Modifier.fillMaxSize().background(
+                    if (!state.isScanning && filteredItems.isEmpty()) Color.Transparent else SonyAlphaPalette.ObsidianBg,
+                ),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
@@ -592,6 +649,14 @@ fun TransferScreen(
 
             // Sticky bottom action bar when items are selected
             if (state.selectedHandles.isNotEmpty()) {
+                val selectedItems = remember(state.selectedHandles, filteredItems) {
+                    filteredItems.filter { it.objectHandle in state.selectedHandles }
+                }
+                val destLabel = when {
+                    selectedItems.isNotEmpty() && selectedItems.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
+                    selectedItems.any { it.kind == CameraMediaKind.VIDEO } -> "Pictures & Movies/Imports"
+                    else -> "Pictures/Imports"
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -607,7 +672,7 @@ fun TransferScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "${state.selectedHandles.size} selected → Pictures/Imports",
+                            text = "${state.selectedHandles.size} selected → $destLabel",
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                             color = SonyAlphaPalette.TextPrimary,
@@ -928,12 +993,38 @@ private fun MediaViewerOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = pageItem.filename,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = pageItem.filename,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (pageItem.kind == CameraMediaKind.VIDEO) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Videocam,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = SonyAlphaPalette.AlphaOrange,
+                                    )
+                                    Text(
+                                        text = "VIDEO PREVIEW • IMPORT TO PLAY",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = SonyAlphaPalette.TextPrimary,
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -958,6 +1049,11 @@ private fun MediaViewerOverlay(
                                     fontSize = 12.sp,
                                     color = SonyAlphaPalette.AlphaOrange,
                                 )
+                                AlphaButton(
+                                    text = "Retry",
+                                    icon = Icons.Default.Refresh,
+                                    onClick = { onPageChanged(pageItem) },
+                                )
                             }
                         }
                     }
@@ -969,7 +1065,8 @@ private fun MediaViewerOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.78f)),
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .statusBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier
@@ -1068,6 +1165,7 @@ private fun MediaMetadataPanel(
             .fillMaxWidth()
             .background(SonyAlphaPalette.PanelDark.copy(alpha = 0.94f))
             .border(1.dp, SonyAlphaPalette.HairlineBorder)
+            .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1134,13 +1232,13 @@ internal fun WifiTransferPromptDialog(
     onDismiss: () -> Unit,
     onConnect: (TransferSettings) -> Unit,
 ) {
-    var hostIp by remember { mutableStateOf(initial.wifiHostIp.ifBlank { PtpConstants.DEFAULT_CAMERA_DIRECT_IP }) }
-    var ssid by remember { mutableStateOf(initial.wifiSsid) }
-    var wifiPw by remember { mutableStateOf(initial.wifiPassword) }
-    var useSsh by remember { mutableStateOf(initial.useAccessAuthenSsh) }
-    var sshUser by remember { mutableStateOf(initial.sshUsername) }
-    var sshPw by remember { mutableStateOf(initial.sshPassword) }
-    var qrStatus by remember { mutableStateOf("") }
+    var hostIp by remember(initial) { mutableStateOf(initial.wifiHostIp.ifBlank { PtpConstants.DEFAULT_CAMERA_DIRECT_IP }) }
+    var ssid by remember(initial) { mutableStateOf(initial.wifiSsid) }
+    var wifiPw by remember(initial) { mutableStateOf(initial.wifiPassword) }
+    var useSsh by remember(initial) { mutableStateOf(initial.useAccessAuthenSsh) }
+    var sshUser by remember(initial) { mutableStateOf(initial.sshUsername) }
+    var sshPw by remember(initial) { mutableStateOf(initial.sshPassword) }
+    var qrStatus by remember(initial) { mutableStateOf("") }
 
     val context = LocalContext.current
     val isAutoDiscovery = hostIp.equals("auto", ignoreCase = true) || hostIp.isBlank()
@@ -1297,8 +1395,8 @@ private fun TransferSettingsDialog(
     onDismiss: () -> Unit,
     onSave: (TransferSettings) -> Unit,
 ) {
-    var selectedFormat by remember { mutableStateOf(initial.importFormat) }
-    var includeVideos by remember { mutableStateOf(initial.includeVideos) }
+    var selectedFormat by remember(initial) { mutableStateOf(initial.importFormat) }
+    var includeVideos by remember(initial) { mutableStateOf(initial.includeVideos) }
 
     AlphaModal(
         title = "Transfer Settings",

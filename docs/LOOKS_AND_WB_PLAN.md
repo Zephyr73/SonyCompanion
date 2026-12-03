@@ -1,5 +1,6 @@
 # Creative Looks & White Balance Plan
 
+> **Status: Implemented** (preserved as historical design notes; see [`docs/PROTOCOLS_AND_HARDWARE.md`](PROTOCOLS_AND_HARDWARE.md) for the authoritative current specification).
 > **Scope:** [LooksScreen.kt](file:///d:/Programming/Kotlin/SonyCompanion/app/src/main/kotlin/com/sonycompanion/app/LooksScreen.kt), [CreativeLookPreset.kt](file:///d:/Programming/Kotlin/SonyCompanion/core/model/src/main/kotlin/com/sonycompanion/core/model/CreativeLookPreset.kt), [SonyCreativeLookApplier.kt](file:///d:/Programming/Kotlin/SonyCompanion/core/ptp/src/main/kotlin/com/sonycompanion/core/ptp/SonyCreativeLookApplier.kt), and `:core:database` (`Entities.kt`, `SonyCompanionDatabase.kt`).
 
 ---

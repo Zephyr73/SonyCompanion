@@ -34,6 +34,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class WifiHotspotCredentials(
     val ssid: String,
@@ -80,6 +81,7 @@ class SonyBleConnector(private val context: Context) {
     private var reconnectJob: Job? = null
     private var bondConfirmedForSession = false
     private var requireTimezoneAndDst: Boolean = true
+    private val isGpsWriteInFlight = AtomicBoolean(false)
     private val sessionLogLines = mutableListOf<String>()
     private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -286,6 +288,7 @@ class SonyBleConnector(private val context: Context) {
         if (!_state.value.isLocationReady) return false
         val svc = gatt.getService(SonyBleConstants.LOCATION_SERVICE_UUID) ?: return false
         val writeChar = svc.getCharacteristic(SonyBleConstants.LOCATION_WRITE_CHAR_UUID) ?: return false
+        if (!isGpsWriteInFlight.compareAndSet(false, true)) return false
 
         val payload = SonyGpsPayloadEncoder.encode(
             latitude = latitude,
@@ -302,19 +305,23 @@ class SonyBleConnector(private val context: Context) {
             )
         }
         scope.launch {
-            val status = writeCharacteristicAwait(gatt, writeChar, payload)
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                _state.update {
-                    it.copy(
-                        lastGpsWriteEpochMs = System.currentTimeMillis(),
-                        gpsWriteCount = it.gpsWriteCount + 1,
-                        statusMessage = "GPS packet ACKed (${it.lastCoordinatesText ?: ""})",
-                    )
+            try {
+                val status = writeCharacteristicAwait(gatt, writeChar, payload)
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    _state.update {
+                        it.copy(
+                            lastGpsWriteEpochMs = System.currentTimeMillis(),
+                            gpsWriteCount = it.gpsWriteCount + 1,
+                            statusMessage = "GPS packet ACKed (${it.lastCoordinatesText ?: ""})",
+                        )
+                    }
+                } else if (status != null) {
+                    _state.update {
+                        it.copy(statusMessage = "GPS write failed (GATT 0x${status.toString(16)})")
+                    }
                 }
-            } else if (status != null) {
-                _state.update {
-                    it.copy(statusMessage = "GPS write failed (GATT 0x${status.toString(16)})")
-                }
+            } finally {
+                isGpsWriteInFlight.set(false)
             }
         }
         return true
@@ -532,8 +539,11 @@ class SonyBleConnector(private val context: Context) {
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         if (gatt !== activeGatt) return
                         failInFlightOp(status)
+                        val disconnectedDevice = gatt.device
                         val addr = _state.value.connectedAddress
                         val wasBonded = _state.value.isBonded
+                        runCatching { gatt.close() }
+                        activeGatt = null
                         appendWakeLog("GATT disconnected (status=$status)")
                         _state.update {
                             it.copy(
@@ -544,8 +554,8 @@ class SonyBleConnector(private val context: Context) {
                                 statusMessage = "Disconnected (status=$status)",
                             )
                         }
-                        if (addr == gatt.device.address && wasBonded && reconnectJob?.isActive != true) {
-                            startBoundedReconnect(gatt.device)
+                        if (addr == disconnectedDevice.address && wasBonded && reconnectJob?.isActive != true) {
+                            startBoundedReconnect(disconnectedDevice)
                         }
                     }
                 }
@@ -911,12 +921,22 @@ class SonyBleConnector(private val context: Context) {
         }
     }
 
+    fun clearSessionLog() {
+        synchronized(sessionLogLines) {
+            sessionLogLines.clear()
+        }
+        _state.update { it.copy(wakeDiagLog = "") }
+    }
+
     private fun appendWakeLog(line: String) {
         Log.d("SonyBleConnector", line)
         val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
         val entry = "[$ts] $line"
         synchronized(sessionLogLines) {
             sessionLogLines.add(entry)
+            while (sessionLogLines.size > MAX_LOG_LINES) {
+                sessionLogLines.removeAt(0)
+            }
             val joined = sessionLogLines.joinToString("\n")
             _state.update { it.copy(wakeDiagLog = joined) }
         }
@@ -986,6 +1006,8 @@ class SonyBleConnector(private val context: Context) {
             }
             return null
         }
+
+        private const val MAX_LOG_LINES = 300
 
         private fun formatGattStatus(status: Int?): String {
             return if (status == null) "timeout" else "0x%02X(%d)".format(status, status)

@@ -1,6 +1,6 @@
 # Media Import Rework Plan (Sony ILCE-6700 / α6700)
 
-> **Status:** Ready to execute in `d:\Programming\Kotlin\SonyCompanion` (migration note: previous conversation was anchored on deleted `d:\Programming\Kotlin\SonyApp` where shell commands could not start).
+> **Status: Implemented** (`MediaSessionActor`, `SonyRemoteTransferParser`, `MediaThumbnailCache`, `MediaMetadataExtractor`, and `UsbPtpSession` `RemoteTransfer` are live; preserved as historical discovery notes—see [`docs/PROTOCOLS_AND_HARDWARE.md`](PROTOCOLS_AND_HARDWARE.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for current architecture).
 > **UI Constraint:** Keep the current `TransferScreen.kt` layout (edge-to-edge squared thumbnails, `Day` / `Month` / `Year` grouping, `MediaViewerOverlay` + EXIF metadata panel, `Pictures/Imports` destination). Rework only the **protocol & media transport engine**.
 
 ---

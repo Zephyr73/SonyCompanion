@@ -34,7 +34,6 @@ import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.MediaStoreSaver
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.PtpIpSession
-import com.sonycompanion.core.ptp.UsbMtpClient
 import com.sonycompanion.core.ptp.UsbPtpProbe
 import com.sonycompanion.core.ptp.UsbPtpSession
 import com.sonycompanion.core.ptp.WifiPtpConfig
@@ -44,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -152,6 +153,9 @@ data class AppUpdateUiState(
     val isDownloading: Boolean = false,
     val downloadPercent: Int? = null,
     val availableRelease: ReleaseInfo? = null,
+    val downloadedApkPath: String? = null,
+    val needsInstallPermission: Boolean = false,
+    val signatureMismatchHint: String? = null,
     val statusText: String = "",
 )
 
@@ -159,13 +163,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as SonyCompanionApp
     private val prefs = application.getSharedPreferences("sony_companion_prefs", Context.MODE_PRIVATE)
-    private val sshKnownHostsFile = java.io.File(application.filesDir, "ssh_known_hosts")
+    private val sshKnownHostsFile = File(application.filesDir, "ssh_known_hosts")
     private val db = app.database
     private val lookDao = db.creativeLookDao()
     private val bleScanner = com.sonycompanion.core.ble.SonyBleScanner(application)
     private val bleConnector = app.bleConnector
     private val usbProbe = UsbPtpProbe(application)
-    private val usbMtpClient = UsbMtpClient(application)
     private val usbSession = UsbPtpSession(application)
     private val ptpIpSession = PtpIpSession()
     private val thumbnailCache = com.sonycompanion.core.ptp.MediaThumbnailCache(application)
@@ -221,6 +224,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     refreshUsbDeviceState()
+                    if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED &&
+                        usbProbe.findFirstSonyDevice() == null &&
+                        _transfer.value.activeMethod == TransferMethod.USB
+                    ) {
+                        mediaActor.closeSession()
+                        _transfer.update {
+                            if (it.isScanning || it.isDownloading) {
+                                it.copy(
+                                    isScanning = false,
+                                    isDownloading = false,
+                                    statusText = "USB camera disconnected.",
+                                    downloadProgressText = "",
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -238,24 +259,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Automatically pre-fill the camera's built-in Wi-Fi Hotspot SSID/password when read via bonded BLE (0xCC06/0xCC07)
+        // Automatically pre-fill the camera's built-in Wi-Fi Hotspot SSID/password when read via bonded BLE (0xCC06/0xCC07),
+        // without overwriting an explicit Shared Wi-Fi / Phone Hotspot ('auto') configuration.
         viewModelScope.launch {
-            bleConnector.state.collect { ble ->
-                val ssid = ble.wifiHotspotSsid
-                val pw = ble.wifiHotspotPassword
-                if (!ssid.isNullOrBlank() || !pw.isNullOrBlank()) {
-                    _transfer.update { current ->
-                        val curSettings = current.settings
-                        val updated = curSettings.copy(
-                            wifiSsid = ssid ?: curSettings.wifiSsid,
-                            wifiPassword = pw ?: curSettings.wifiPassword,
-                            wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
-                        )
-                        if (updated != curSettings) {
-                            saveTransferSettings(updated)
-                            current.copy(settings = updated)
-                        } else {
-                            current
+            bleConnector.state
+                .map { it.wifiHotspotSsid to it.wifiHotspotPassword }
+                .distinctUntilChanged()
+                .collect { (ssid, pw) ->
+                    if (!ssid.isNullOrBlank() || !pw.isNullOrBlank()) {
+                        _transfer.update { current ->
+                            val curSettings = current.settings
+                            val isSharedAuto = curSettings.wifiHostIp.equals("auto", ignoreCase = true) &&
+                                curSettings.wifiSsid.isBlank()
+                            if (isSharedAuto) return@update current
+                            val updated = curSettings.copy(
+                                wifiSsid = ssid ?: curSettings.wifiSsid,
+                                wifiPassword = pw ?: curSettings.wifiPassword,
+                                wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+                            )
+                            if (updated != curSettings) {
+                                saveTransferSettings(updated)
+                                current.copy(settings = updated)
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            AppUpdater.installOutcomes.collect { outcome ->
+                when (outcome) {
+                    UpdateInstallOutcome.PendingUserConfirmation -> {
+                        _updateState.update {
+                            it.copy(statusText = "Confirm update in Android's installer dialog…")
+                        }
+                    }
+                    UpdateInstallOutcome.Success -> {
+                        _updateState.update {
+                            it.copy(statusText = "Update installed successfully!")
+                        }
+                    }
+                    is UpdateInstallOutcome.Failure -> {
+                        _updateState.update {
+                            it.copy(
+                                signatureMismatchHint = if (outcome.isConflict) outcome.message else it.signatureMismatchHint,
+                                statusText = outcome.message,
+                            )
                         }
                     }
                 }
@@ -324,6 +375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectWifiDirect() {
+        closeMediaSessionIfOpen()
         val network = activeWifiNetwork
         val host = lastResolvedWifiHost ?: _transfer.value.settings.wifiHostIp.trim()
             .takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) }
@@ -332,7 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _connection.update { it.copy(wifiStatusText = "Turning off camera Wi-Fi…") }
-            withTimeoutOrNull(2_000L) {
+            val completed = withTimeoutOrNull(2_000L) {
                 if (network != null) {
                     val cfg = WifiPtpConfig(
                         host = host,
@@ -347,6 +399,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (bleConnector.state.value.isConnected && bleConnector.state.value.isBonded) {
                     runCatching { bleConnector.turnOffCameraWifi() }
                 }
+                true
+            }
+            if (completed == null) {
+                ptpIpSession.abortActiveSession()
             }
             releaseWifiNetwork()
             _connection.update {
@@ -455,7 +511,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "[$ts] $body"
         }
-        return if (existing.isBlank()) entry else "$existing\n\n$entry"
+        val combined = if (existing.isBlank()) entry else "$existing\n\n$entry"
+        if (combined.length <= MAX_DIAG_LOG_CHARS) return combined
+        val overflow = combined.length - MAX_DIAG_LOG_CHARS
+        val cutIdx = combined.indexOf("\n\n", startIndex = overflow).takeIf { it >= 0 } ?: overflow
+        return combined.substring(cutIdx).trimStart()
+    }
+
+    fun clearDiagnosticsLogs() {
+        bleConnector.clearSessionLog()
+        _diagnostics.update { it.copy(bleLog = "", usbLog = "", ptpLog = "") }
     }
 
     private fun appendBleLog(body: String, title: String? = null) {
@@ -727,7 +792,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun closeMediaSessionIfOpen() {
+        if (mediaActor.hasActiveSession) {
+            mediaActor.closeSession()
+        }
+    }
+
     fun probeCreativeLookOverWifiForDiagnostics() {
+        closeMediaSessionIfOpen()
         viewModelScope.launch {
             appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
             val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
@@ -740,6 +812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun probeWifiContentsProtocolForDiagnostics() {
+        closeMediaSessionIfOpen()
         viewModelScope.launch {
             appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
             val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
@@ -751,12 +824,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = ptpIpSession.probeContentsProtocol(config)
             val text = res.getOrElse { err -> "Wi-Fi SD probe (${config.host}) failed: ${err.message}" }
             android.util.Log.i("SonyProbe", "WIFI_PROBE:\n$text")
-            runCatching { java.io.File(app.filesDir, "last_wifi_probe.txt").writeText(text) }
+            runCatching { File(app.filesDir, "last_wifi_probe.txt").writeText(text) }
             appendPtpLog(text)
         }
     }
 
     fun probeUsbContentsProtocolForDiagnostics() {
+        closeMediaSessionIfOpen()
         refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
@@ -773,12 +847,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = usbSession.probeContentsProtocol(sonyDev)
             val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
             android.util.Log.i("SonyProbe", "USB_PROBE:\n$text")
-            runCatching { java.io.File(app.filesDir, "last_usb_probe.txt").writeText(text) }
+            runCatching { File(app.filesDir, "last_usb_probe.txt").writeText(text) }
             appendUsbLog(text)
         }
     }
 
     fun probeCreativeLookOnCamera() {
+        closeMediaSessionIfOpen()
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
             refreshUsbDeviceState()
@@ -887,6 +962,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importCreativeLookFromCamera(onLoaded: (CreativeLookPreset) -> Unit) {
+        closeMediaSessionIfOpen()
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
             refreshUsbDeviceState()
@@ -952,6 +1028,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         wifiOp: suspend (WifiPtpConfig) -> Result<com.sonycompanion.core.ptp.ApplyPresetResult>,
         onSuccess: (hostLabel: String?, result: com.sonycompanion.core.ptp.ApplyPresetResult) -> Unit,
     ) {
+        closeMediaSessionIfOpen()
         val target = _looks.value.applyTarget
         if (target == LookApplyTarget.USB) {
             refreshUsbDeviceState()
@@ -1113,7 +1190,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun checkForUpdates() {
         if (_updateState.value.isChecking || _updateState.value.isDownloading) return
         viewModelScope.launch {
-            _updateState.update { it.copy(isChecking = true, statusText = "Checking GitHub Releases…") }
+            _updateState.update {
+                it.copy(
+                    isChecking = true,
+                    needsInstallPermission = false,
+                    signatureMismatchHint = null,
+                    statusText = "Checking GitHub Releases…",
+                )
+            }
             AppUpdater.checkLatestRelease()
                 .onSuccess { release ->
                     val current = BuildConfig.VERSION_NAME
@@ -1122,6 +1206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 isChecking = false,
                                 availableRelease = release,
+                                downloadedApkPath = null,
                                 statusText = "Update available: ${release.tagName}",
                             )
                         }
@@ -1130,6 +1215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 isChecking = false,
                                 availableRelease = null,
+                                downloadedApkPath = null,
                                 statusText = "Up to date (v$current)",
                             )
                         }
@@ -1147,13 +1233,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadAndInstallUpdate() {
-        val release = _updateState.value.availableRelease ?: return
-        if (_updateState.value.isDownloading) return
+        val state = _updateState.value
+        val release = state.availableRelease ?: return
+        if (state.isDownloading) return
+
+        val existingFile = state.downloadedApkPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+        if (existingFile != null) {
+            viewModelScope.launch {
+                launchVerifiedUpdateInstall(existingFile, release)
+            }
+            return
+        }
+
         viewModelScope.launch {
             _updateState.update {
-                it.copy(isDownloading = true, downloadPercent = 0, statusText = "Downloading ${release.apkName}…")
+                it.copy(
+                    isDownloading = true,
+                    downloadPercent = 0,
+                    needsInstallPermission = false,
+                    signatureMismatchHint = null,
+                    statusText = "Downloading ${release.apkName}…",
+                )
             }
-            AppUpdater.downloadAndInstall(
+            AppUpdater.downloadApk(
                 context = app,
                 release = release,
                 onProgress = { pct ->
@@ -1164,16 +1266,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 },
-            ).onSuccess {
+            ).onSuccess { apkFile ->
                 _updateState.update {
-                    it.copy(isDownloading = false, downloadPercent = 100, statusText = "Ready to install ${release.tagName}")
+                    it.copy(
+                        isDownloading = false,
+                        downloadPercent = 100,
+                        downloadedApkPath = apkFile.absolutePath,
+                    )
                 }
+                launchVerifiedUpdateInstall(apkFile, release)
             }.onFailure { err ->
                 _updateState.update {
-                    it.copy(isDownloading = false, downloadPercent = null, statusText = "Download failed: ${err.message}")
+                    it.copy(
+                        isDownloading = false,
+                        downloadPercent = null,
+                        statusText = "Download failed: ${err.message}",
+                    )
                 }
             }
         }
+    }
+
+    fun recheckInstallPermissionAndRetry() {
+        val state = _updateState.value
+        val release = state.availableRelease ?: return
+        val apkFile = state.downloadedApkPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } ?: return
+        if (!AppUpdater.canRequestPackageInstalls(app)) return
+        viewModelScope.launch {
+            launchVerifiedUpdateInstall(apkFile, release)
+        }
+    }
+
+    fun savePendingUpdateToDownloads() {
+        val state = _updateState.value
+        val release = state.availableRelease ?: return
+        val apkFile = state.downloadedApkPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } ?: return
+        viewModelScope.launch {
+            AppUpdater.saveApkToDownloads(app, apkFile, release.apkName)
+                .onSuccess {
+                    showStatusBanner("Saved ${release.apkName} to Downloads.")
+                }
+                .onFailure { err ->
+                    showStatusBanner("Could not save APK: ${err.message}")
+                }
+        }
+    }
+
+    private suspend fun launchVerifiedUpdateInstall(apkFile: File, release: ReleaseInfo) {
+        when (val compat = AppUpdater.inspectApkCompatibility(app, apkFile)) {
+            is ApkInstallCompatibility.SignatureMismatch -> {
+                val hint = "Signing key mismatch: this installed build uses a different certificate than ${release.tagName} " +
+                    "(common when switching from an unsigned/local debug build to a signed GitHub Release). " +
+                    "Export Creative Looks JSON, save this APK to Downloads, uninstall SonyCompanion once, then open the saved APK to install. " +
+                    "Future releases will update in-place."
+                _updateState.update {
+                    it.copy(
+                        needsInstallPermission = false,
+                        signatureMismatchHint = hint,
+                        statusText = "Signature mismatch (${compat.installedCertSha256.take(8)}… vs ${compat.updateCertSha256.take(8)}…)",
+                    )
+                }
+                return
+            }
+
+            is ApkInstallCompatibility.VersionDowngrade -> {
+                _updateState.update {
+                    it.copy(
+                        needsInstallPermission = false,
+                        signatureMismatchHint = null,
+                        statusText = "Update version (${compat.updateVersionCode}) is older than installed (${compat.installedVersionCode}).",
+                    )
+                }
+                return
+            }
+
+            is ApkInstallCompatibility.InvalidPackage -> {
+                _updateState.update {
+                    it.copy(
+                        needsInstallPermission = false,
+                        signatureMismatchHint = null,
+                        statusText = compat.reason,
+                    )
+                }
+                return
+            }
+
+            ApkInstallCompatibility.Compatible -> Unit
+        }
+
+        if (!AppUpdater.canRequestPackageInstalls(app)) {
+            _updateState.update {
+                it.copy(
+                    needsInstallPermission = true,
+                    signatureMismatchHint = null,
+                    statusText = "Allow 'Install unknown apps' for SonyCompanion, then tap Install.",
+                )
+            }
+            return
+        }
+
+        _updateState.update {
+            it.copy(
+                needsInstallPermission = false,
+                signatureMismatchHint = null,
+                statusText = "Preparing installer for ${release.tagName}…",
+            )
+        }
+        AppUpdater.installApkWithPackageInstaller(app, apkFile)
+            .onFailure { err ->
+                // Fallback to ACTION_VIEW if a device OEM restricts PackageInstaller session API
+                AppUpdater.launchLegacyFileProviderInstaller(app, apkFile)
+                    .onFailure { fallbackErr ->
+                        _updateState.update {
+                            it.copy(statusText = "Installer error: ${err.message ?: fallbackErr.message}")
+                        }
+                    }
+            }
     }
 
     fun startBleScan() {
@@ -1228,6 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun queryUsbPtpDeviceInfo() {
+        closeMediaSessionIfOpen()
         refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
@@ -1247,6 +1456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun probePcRemoteProperties() {
+        closeMediaSessionIfOpen()
         refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
         if (sonyDev == null) {
@@ -1510,6 +1720,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewerLoadJob?.cancel()
         viewerLoadJob = viewModelScope.launch {
             _transfer.update { it.copy(isViewerLoading = true, viewerError = null) }
+            if (!ensureMediaSessionReady()) {
+                _transfer.update {
+                    it.copy(
+                        isViewerLoading = false,
+                        viewerError = "Camera session closed. Reconnect or scan SD card again.",
+                    )
+                }
+                return@launch
+            }
             val res = mediaActor.fetchViewerData(
                 item = item,
                 fetchFullJpeg = true,
@@ -1556,11 +1775,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun downloadItems(toDownload: List<CameraMediaItem>, clearSelectionAfter: Boolean) {
         val stateSnapshot = _transfer.value
-        val method = stateSnapshot.activeMethod ?: return
-        if (toDownload.isEmpty() || stateSnapshot.isDownloading) return
+        if (stateSnapshot.activeMethod == null || toDownload.isEmpty() || stateSnapshot.isDownloading) return
 
         viewModelScope.launch {
             _transfer.update { it.copy(isDownloading = true, downloadProgressText = "Starting transfer…") }
+
+            if (!ensureMediaSessionReady()) {
+                _transfer.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgressText = "Camera session closed. Reconnect or scan SD card again.",
+                    )
+                }
+                return@launch
+            }
 
             val (savedCount, lastError) = mediaActor.downloadObjects(
                 items = toDownload,
@@ -1570,14 +1798,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 saveItem = { item, writer ->
-                    kotlinx.coroutines.runBlocking {
-                        MediaStoreSaver.saveWithStream(app, item, writer).map { Unit }
-                    }
+                    MediaStoreSaver.saveWithStreamBlocking(app, item, writer).map { Unit }
                 },
             )
 
             val refreshedImported = runCatching { MediaStoreSaver.queryImportedFilenames(app) }
                 .getOrDefault(_transfer.value.importedFilenames)
+            val destLabel = when {
+                toDownload.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
+                toDownload.any { it.kind == CameraMediaKind.VIDEO } -> "Pictures & Movies/Imports"
+                else -> "Pictures/Imports"
+            }
 
             _transfer.update {
                 it.copy(
@@ -1585,13 +1816,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedHandles = if (clearSelectionAfter) emptySet() else it.selectedHandles,
                     importedFilenames = refreshedImported,
                     downloadProgressText = if (savedCount == toDownload.size) {
-                        "Saved $savedCount/${toDownload.size} to Pictures/Imports."
+                        "Saved $savedCount/${toDownload.size} to $destLabel."
                     } else {
                         "Saved $savedCount/${toDownload.size}. Error: ${lastError ?: "Unknown failure"}"
                     },
                 )
             }
         }
+    }
+
+    private suspend fun ensureMediaSessionReady(): Boolean {
+        if (mediaActor.hasActiveSession) return true
+        val method = _transfer.value.activeMethod ?: return false
+        return runCatching {
+            when (method) {
+                TransferMethod.USB -> {
+                    refreshUsbDeviceState()
+                    val sonyDev = usbProbe.findFirstSonyDevice() ?: error("No Sony USB device attached")
+                    val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+                    if (!usbManager.hasPermission(sonyDev)) error("USB permission not granted")
+                    mediaActor.reattachEndpoint { usbSession.openMediaEndpoint(sonyDev) }
+                }
+                TransferMethod.WIFI -> {
+                    val cfg = resolveWifiPtpConfig(_transfer.value.settings)
+                    mediaActor.reattachEndpoint { ptpIpSession.openMediaEndpoint(cfg) }
+                }
+            }
+            true
+        }.getOrElse { false }
     }
 
     private suspend fun requestWifiDirectNetwork(ssid: String, password: String): Network? {
@@ -1706,5 +1958,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.sonycompanion.app.USB_PERMISSION"
+        private const val MAX_DIAG_LOG_CHARS = 40_000
     }
 }

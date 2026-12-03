@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Usb
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,12 +62,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sonycompanion.core.ble.BleConnectionState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsAndDiagnosticsScreen(
     modifier: Modifier = Modifier,
@@ -76,6 +82,8 @@ fun SettingsAndDiagnosticsScreen(
     updateState: AppUpdateUiState,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
+    onRecheckInstallPermission: () -> Unit,
+    onSaveUpdateToDownloads: () -> Unit,
     onToggleAutoConnect: (Boolean) -> Unit,
     onForgetCamera: () -> Unit,
     onExportPresetsJson: suspend () -> String,
@@ -88,12 +96,24 @@ fun SettingsAndDiagnosticsScreen(
     onProbeUsbSd: () -> Unit,
     onWakeWifiViaBle: () -> Unit,
     onBuildDiagnosticsReport: (DiagnosticsCategory) -> String,
+    onClearDiagnostics: () -> Unit,
     onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var inAdvancedDiagnostics by remember { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && updateState.needsInstallPermission) {
+                onRecheckInstallPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val exportPresetsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -118,8 +138,14 @@ fun SettingsAndDiagnosticsScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            if (raw != null) onImportPresetsJson(raw)
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Unable to open selected JSON file")
+            }.onSuccess { raw ->
+                onImportPresetsJson(raw)
+            }.onFailure { err ->
+                onShowBanner("Import failed: ${err.message}")
+            }
         }
     }
 
@@ -147,6 +173,7 @@ fun SettingsAndDiagnosticsScreen(
                 onProbeUsbSd = onProbeUsbSd,
                 onWakeWifiViaBle = onWakeWifiViaBle,
                 onBuildDiagnosticsReport = onBuildDiagnosticsReport,
+                onClearDiagnostics = onClearDiagnostics,
                 onShowBanner = onShowBanner,
             )
         } else {
@@ -270,23 +297,92 @@ fun SettingsAndDiagnosticsScreen(
                         )
                     }
                     AnimatedVisibility(visible = updateState.isChecking || updateState.isDownloading) {
-                        AlphaProgressBar()
+                        val progress = if (updateState.isDownloading) {
+                            updateState.downloadPercent?.let { it / 100f }
+                        } else {
+                            null
+                        }
+                        AlphaProgressBar(progress = progress)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val release = updateState.availableRelease
+                    if (release != null && release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = release.releaseNotes,
+                            fontSize = 12.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SonyAlphaPalette.PanelDark)
+                                .border(1.dp, SonyAlphaPalette.SubtleDivider)
+                                .padding(10.dp),
+                        )
+                    }
+                    if (!updateState.signatureMismatchHint.isNullOrBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SonyAlphaPalette.AlphaOrangeSoft)
+                                .border(1.dp, SonyAlphaPalette.AlphaOrange)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = updateState.signatureMismatchHint,
+                                fontSize = 12.sp,
+                                color = SonyAlphaPalette.TextPrimary,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AlphaButton(
+                                    text = "Save APK to Downloads",
+                                    icon = Icons.Default.Download,
+                                    primary = true,
+                                    onClick = onSaveUpdateToDownloads,
+                                )
+                                AlphaButton(
+                                    text = "Uninstall Current",
+                                    icon = Icons.Default.DeleteOutline,
+                                    onClick = {
+                                        context.startActivity(AppUpdater.buildUninstallCurrentIntent(context))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         AlphaButton(
                             text = if (updateState.isChecking) "Checking…" else "Check for Updates",
                             icon = Icons.Default.Refresh,
                             enabled = !updateState.isChecking && !updateState.isDownloading,
                             onClick = onCheckForUpdates,
                         )
-                        val release = updateState.availableRelease
                         if (release != null) {
+                            val installLabel = when {
+                                updateState.isDownloading -> "Downloading…"
+                                updateState.downloadedApkPath != null -> "Install ${release.tagName}"
+                                else -> "Download & Install ${release.tagName}"
+                            }
                             AlphaButton(
-                                text = if (updateState.isDownloading) "Downloading…" else "Install ${release.tagName}",
+                                text = installLabel,
                                 icon = Icons.Default.Download,
-                                primary = true,
+                                primary = !updateState.needsInstallPermission,
                                 enabled = !updateState.isDownloading,
                                 onClick = onDownloadUpdate,
+                            )
+                        }
+                        if (updateState.needsInstallPermission) {
+                            AlphaButton(
+                                text = "Allow App Installs",
+                                icon = Icons.Default.Security,
+                                primary = true,
+                                onClick = {
+                                    context.startActivity(AppUpdater.buildUnknownSourcesSettingsIntent(context))
+                                },
                             )
                         }
                     }
@@ -405,6 +501,7 @@ private fun AdvancedDiagnosticsView(
     onProbeUsbSd: () -> Unit,
     onWakeWifiViaBle: () -> Unit,
     onBuildDiagnosticsReport: (DiagnosticsCategory) -> String,
+    onClearDiagnostics: () -> Unit,
     onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -459,11 +556,24 @@ private fun AdvancedDiagnosticsView(
                 onClick = onBack,
             )
             AlphaSectionLabel("Session Logs")
-            AlphaButton(
-                text = "Export",
-                icon = Icons.Default.IosShare,
-                onClick = { showExportDialog = true },
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AlphaTextLink(
+                    text = "Clear",
+                    icon = Icons.Default.DeleteOutline,
+                    onClick = {
+                        onClearDiagnostics()
+                        onShowBanner("Session diagnostics logs cleared.")
+                    },
+                )
+                AlphaButton(
+                    text = "Export",
+                    icon = Icons.Default.IosShare,
+                    onClick = { showExportDialog = true },
+                )
+            }
         }
         AlphaDivider()
 

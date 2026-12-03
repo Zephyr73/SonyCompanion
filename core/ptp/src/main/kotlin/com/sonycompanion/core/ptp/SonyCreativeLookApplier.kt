@@ -280,7 +280,7 @@ object SonyCreativeLookApplier {
         val base = CreativeLookBase.entries.firstOrNull { it.sdkCode == baseCode } ?: CreativeLookBase.ST
         val detectedWbMode = WhiteBalanceMode.fromPtpCode(map.whiteBalance?.currentValue)
             ?: WhiteBalanceMode.KEEP_CAMERA
-        val kelvin = map.colorTemp?.currentValue?.toInt()?.coerceIn(2500, 9900) ?: 5500
+        val kelvin = map.colorTemp?.currentValue?.toInt()?.takeIf { it in 2500..9900 } ?: 5500
         val ab = decodeFilterShift(map.abFilter)
         val gm = decodeFilterShift(map.gmFilter)
         return CreativeLookPreset(

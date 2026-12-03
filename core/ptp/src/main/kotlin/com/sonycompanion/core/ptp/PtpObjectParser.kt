@@ -19,12 +19,54 @@ data class PtpDeviceInfo(
 
     val supportsContentsTransferMode: Boolean
         get() = (PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE.toInt() and 0xFFFF) in operationsSupported
+
+    val supportsRemoteTransfer: Boolean
+        get() = (PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST.toInt() and 0xFFFF) in operationsSupported &&
+            (PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST.toInt() and 0xFFFF) in operationsSupported &&
+            (PtpConstants.OP_SONY_GET_CONTENTS_DATA.toInt() and 0xFFFF) in operationsSupported &&
+            (PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA.toInt() and 0xFFFF) in operationsSupported
 }
 
 /**
  * Shared parser for ISO 15740 PTP DeviceInfo, ObjectInfo, and uint32 array payloads across USB and PTP/IP.
  */
 object PtpObjectParser {
+
+    /**
+     * Collects object handles across [storageIds], trying flat retrieval (`parent=0x00000000`) first
+     * and falling back to recursive folder traversal (`parent=0xFFFFFFFF`) if needed.
+     */
+    fun collectStorageHandles(
+        storageIds: List<Int>,
+        getHandles: (storageId: Int, parentHandle: Int) -> List<Int>,
+        getObjectInfo: (handle: Int) -> CameraMediaItem?,
+    ): List<Int> {
+        val allHandles = mutableListOf<Int>()
+        for (storageId in storageIds) {
+            val flatHandles = getHandles(storageId, 0x00000000)
+            if (flatHandles.isNotEmpty()) {
+                allHandles.addAll(flatHandles)
+                continue
+            }
+
+            val queue = ArrayDeque<Int>()
+            queue.addLast(0xFFFFFFFF.toInt())
+            val seenFolders = HashSet<Int>()
+            while (queue.isNotEmpty()) {
+                val parent = queue.removeFirst()
+                if (!seenFolders.add(parent)) continue
+                for (child in getHandles(storageId, parent)) {
+                    val info = getObjectInfo(child)
+                    if (info?.objectFormat == PtpConstants.FORMAT_ASSOCIATION) {
+                        queue.addLast(child)
+                    } else if (info != null) {
+                        allHandles.add(child)
+                    }
+                }
+            }
+        }
+        return allHandles
+    }
 
     fun parseUint32Array(data: ByteArray): List<Int> {
         if (data.size < 4) return emptyList()

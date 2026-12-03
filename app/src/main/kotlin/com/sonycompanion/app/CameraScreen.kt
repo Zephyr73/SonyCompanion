@@ -83,14 +83,49 @@ fun CameraHomeScreen(
     val context = LocalContext.current
     var qrFeedback by remember { mutableStateOf<String?>(null) }
     var permissionWarningMessage by remember { mutableStateOf<String?>(null) }
+    var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun hasBleScanPermissions(): Boolean =
+        SonyBleScanner.requiredRuntimePermissions().all { perm ->
+            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        }
+
+    fun hasBleConnectPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
 
     val blePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        if (results.values.all { it }) {
+        val scanGranted = SonyBleScanner.requiredRuntimePermissions().all { perm ->
+            results[perm] == true ||
+                ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        if (scanGranted) {
             onStartBleScan()
         } else {
-            permissionWarningMessage = "Bluetooth and Fine Location permissions are required to scan for nearby Sony cameras and sync GPS coordinates."
+            permissionWarningMessage = "Bluetooth permission is required to scan for nearby Sony cameras."
+        }
+    }
+
+    val bleConnectPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val connectPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            results[Manifest.permission.BLUETOOTH_CONNECT] == true || hasBleConnectPermission()
+        } else {
+            true
+        }
+        val action = pendingConnectAction
+        pendingConnectAction = null
+        if (connectPerm) {
+            action?.invoke()
+        } else {
+            permissionWarningMessage = "Bluetooth Connect permission is required to communicate with your paired camera."
         }
     }
 
@@ -112,7 +147,28 @@ fun CameraHomeScreen(
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }.distinct()
-        blePermLauncher.launch(perms.toTypedArray())
+        if (hasBleScanPermissions()) {
+            onStartBleScan()
+        } else {
+            blePermLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    fun runWithBleConnectPerm(action: () -> Unit) {
+        if (hasBleConnectPermission()) {
+            action()
+        } else {
+            pendingConnectAction = action
+            val perms = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            bleConnectPermLauncher.launch(perms.toTypedArray())
+        }
     }
 
     fun hasFineLocationPermission(): Boolean =
@@ -190,8 +246,11 @@ fun CameraHomeScreen(
                                     bleConnection.isConnected && bleConnection.isBonded -> "Connected"
                                     bleConnection.isConnected -> "Confirm pairing on camera…"
                                     isBleActive && !bleConnection.isBonded -> "Pairing… confirm on camera"
-                                    isBleActive -> "Connecting…"
+                                    isBleActive -> bleConnection.statusMessage.ifBlank { "Connecting…" }
                                     isScanningBle -> "Scanning nearby…"
+                                    connection.savedCameraAddress != null &&
+                                        bleConnection.statusMessage.equals("Camera offline", ignoreCase = true) ->
+                                        "Camera offline — turn camera on & tap Connect"
                                     connection.savedCameraAddress != null -> "Saved device"
                                     else -> "Not paired"
                                 },
@@ -212,7 +271,7 @@ fun CameraHomeScreen(
                             text = "Connect",
                             icon = Icons.Default.Bluetooth,
                             primary = true,
-                            onClick = onReconnectSaved,
+                            onClick = { runWithBleConnectPerm(onReconnectSaved) },
                         )
                     } else {
                         AlphaButton(
@@ -464,7 +523,7 @@ fun CameraHomeScreen(
                                 enabled = !connection.isWakingWifi,
                                 onClick = {
                                     qrFeedback = null
-                                    onWakeWifiViaBle()
+                                    runWithBleConnectPerm(onWakeWifiViaBle)
                                 },
                             )
                         }

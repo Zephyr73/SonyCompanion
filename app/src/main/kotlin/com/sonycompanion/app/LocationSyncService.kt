@@ -1,5 +1,6 @@
 package com.sonycompanion.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,6 +9,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -15,6 +18,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +67,8 @@ class LocationSyncService : Service() {
         val connector = (application as SonyCompanionApp).bleConnector
         if (intent?.action == ACTION_SET_GPS_ENABLED) {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
-            if (gpsEnabled) {
+            startForegroundCompat(buildNotification(connector.state.value.statusMessage))
+            if (gpsEnabled && hasLocationPermission()) {
                 startLocationUpdates()
             } else {
                 stopLocationUpdates()
@@ -78,13 +84,13 @@ class LocationSyncService : Service() {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("Connecting to $cameraName…"))
+        startForegroundCompat(buildNotification("Connecting to $cameraName…"))
 
         if (cameraAddress != null && connector.state.value.connectedAddress != cameraAddress) {
             connector.connectByAddress(cameraAddress, cameraName, autoConnect = true)
         }
 
-        if (gpsEnabled) {
+        if (gpsEnabled && hasLocationPermission()) {
             startLocationUpdates()
         } else {
             stopLocationUpdates()
@@ -144,8 +150,31 @@ class LocationSyncService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (gpsEnabled && hasLocationPermission()) {
+                baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                baseType
+            }
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+    }
+
     @SuppressLint("MissingPermission")
     private fun startLocationUpdates() {
+        if (!hasLocationPermission()) return
         val lm = locationManager ?: return
         val candidates = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -156,9 +185,11 @@ class LocationSyncService : Service() {
             add(LocationManager.PASSIVE_PROVIDER)
         }.filter { lm.allProviders.contains(it) }
 
-        // Pick the freshest existing fix across all available providers immediately
+        // Pick the freshest existing fix (within last 24h) across available providers immediately
+        val nowMs = System.currentTimeMillis()
         val freshest = candidates
             .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
+            .filter { nowMs - it.time <= MAX_CACHED_FIX_AGE_MS }
             .maxByOrNull { it.time }
 
         if (freshest != null) {
@@ -238,6 +269,7 @@ class LocationSyncService : Service() {
     companion object {
         private const val CHANNEL_ID = "sony_gps_sync"
         private const val NOTIFICATION_ID = 1001
+        private const val MAX_CACHED_FIX_AGE_MS = 24L * 60 * 60 * 1000
         const val ACTION_START = "com.sonycompanion.app.action.START_GPS"
         const val ACTION_STOP = "com.sonycompanion.app.action.STOP_GPS"
         const val ACTION_SET_GPS_ENABLED = "com.sonycompanion.app.action.SET_GPS_ENABLED"
@@ -252,7 +284,7 @@ class LocationSyncService : Service() {
                 putExtra(EXTRA_NAME, name)
                 putExtra(EXTRA_GPS_ENABLED, gpsEnabled)
             }
-            context.startForegroundService(intent)
+            runCatching { context.startForegroundService(intent) }
         }
 
         fun setGpsEnabled(context: Context, enabled: Boolean) {
@@ -267,7 +299,7 @@ class LocationSyncService : Service() {
             val intent = Intent(context, LocationSyncService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

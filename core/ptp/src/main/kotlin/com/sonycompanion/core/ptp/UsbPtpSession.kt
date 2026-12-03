@@ -108,11 +108,7 @@ class UsbPtpSession(private val context: Context) {
         try {
             ensureSessionOpen(usb)
             val devInfo = fetchDeviceInfo(usb)
-            val supportsRemoteTransfer = devInfo != null &&
-                (PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported
+            val supportsRemoteTransfer = devInfo?.supportsRemoteTransfer == true
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
                 runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
@@ -160,203 +156,6 @@ class UsbPtpSession(private val context: Context) {
         } catch (t: Throwable) {
             usb.close()
             throw t
-        }
-    }
-
-    suspend fun listCameraMedia(
-        device: UsbDevice,
-        onBatchLoaded: suspend (List<CameraMediaItem>) -> Unit = {},
-    ): Result<List<CameraMediaItem>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                openSonyUsb(device).use { usb ->
-                    ensureSessionOpen(usb)
-                    val devInfo = fetchDeviceInfo(usb)
-                    val storageIds = fetchStorageIdsForMedia(usb, devInfo)
-
-                    val items = mutableListOf<CameraMediaItem>()
-                    val seenHandles = HashSet<Int>()
-                    var pendingEmit = 0
-
-                    for (storageId in storageIds) {
-                        val handles = collectStorageHandles(usb, storageId)
-                        for (handle in handles.reversed()) {
-                            if (!seenHandles.add(handle)) continue
-                            val infoResp = runCatching {
-                                executeCommand(usb, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(handle))
-                            }.getOrNull() ?: continue
-                            val infoData = infoResp.data ?: continue
-                            val parsed = PtpObjectParser.parseObjectInfo(handle, infoData) ?: continue
-                            if (parsed.objectFormat == PtpConstants.FORMAT_ASSOCIATION) continue
-
-                            items.add(parsed)
-                            pendingEmit++
-                            if (pendingEmit >= 50) {
-                                onBatchLoaded(items.toList())
-                                pendingEmit = 0
-                            }
-                        }
-                    }
-
-                    items.sortByDescending { it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) } }
-                    if (pendingEmit > 0 || items.isNotEmpty()) {
-                        onBatchLoaded(items.toList())
-                    }
-
-                    // Pass 2: Stream thumbnails progressively (newest first) over the same open USB session.
-                    var thumbBatch = 0
-                    var thumbSuccessCount = 0
-                    var firstThumbErr: Int? = null
-                    for (i in items.indices) {
-                        val item = items[i]
-                        if (item.kind == CameraMediaKind.OTHER) continue
-                        val thumbResp = runCatching {
-                            executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle))
-                        }.getOrNull()
-                        val thumbBytes = thumbResp?.data
-                        if (thumbResp != null && thumbResp.responseCode != PtpConstants.RESP_OK && firstThumbErr == null) {
-                            firstThumbErr = thumbResp.responseCode
-                        }
-                        if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                            items[i] = item.copy(thumbnailBytes = thumbBytes)
-                            thumbSuccessCount++
-                            thumbBatch++
-                            if (thumbBatch >= 4) {
-                                onBatchLoaded(items.toList())
-                                thumbBatch = 0
-                            }
-                        }
-                    }
-                    if (thumbBatch > 0) {
-                        onBatchLoaded(items.toList())
-                    }
-                    if (thumbSuccessCount == 0 && firstThumbErr != null) {
-                        error("Loaded ${items.size} files, but GetThumb (0x100A) returned 0x%04X".format(firstThumbErr))
-                    }
-                    items.toList()
-                }
-            }
-        }
-
-    /**
-     * Streams multiple objects in a single open USB PTP session so we never tear down
-     * and reopen the interface between files.
-     */
-    suspend fun downloadObjects(
-        device: UsbDevice,
-        items: List<CameraMediaItem>,
-        onItemStart: (index: Int, item: CameraMediaItem) -> Unit,
-        saveItem: suspend (item: CameraMediaItem, writer: suspend (OutputStream) -> Unit) -> Result<Unit>,
-    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        var savedCount = 0
-        var lastError: String? = null
-        try {
-            openSonyUsb(device).use { usb ->
-                ensureSessionOpen(usb)
-                val devInfo = fetchDeviceInfo(usb)
-                if (devInfo?.supportsSonySdio == true) {
-                    prepareSonyMediaMode(usb)
-                }
-                items.forEachIndexed { idx, item ->
-                    onItemStart(idx, item)
-                    val res = saveItem(item) { out ->
-                        val code = streamCommandData(
-                            usb,
-                            PtpConstants.OP_GET_OBJECT,
-                            intArrayOf(item.objectHandle),
-                            out,
-                        ) {}
-                        if (code != PtpConstants.RESP_OK) {
-                            error("GetObject(${item.filename}) returned 0x%04X".format(code))
-                        }
-                    }
-                    if (res.isSuccess) {
-                        savedCount++
-                    } else {
-                        lastError = res.exceptionOrNull()?.message ?: "Save failed"
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            lastError = t.message ?: "USB transfer failed"
-        }
-        savedCount to lastError
-    }
-
-    suspend fun downloadObject(
-        device: UsbDevice,
-        objectHandle: Int,
-        destination: OutputStream,
-        onProgress: (bytesCopied: Long) -> Unit = {},
-    ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                ensureSessionOpen(usb)
-                streamCommandData(usb, PtpConstants.OP_GET_OBJECT, intArrayOf(objectHandle), destination, onProgress)
-            }
-        }
-    }
-
-    /**
-     * Fetches preview bytes and EXIF metadata for the photo viewer.
-     * Uses OP_GET_PARTIAL_OBJECT (0x101B) when supported for fast header-only EXIF on large RAW/JPEG,
-     * and fetches full JPEG when requested.
-     */
-    suspend fun fetchViewerData(
-        device: UsbDevice,
-        item: CameraMediaItem,
-        fetchFullJpeg: Boolean = true,
-    ): Result<Pair<ByteArray?, MediaExifMetadata>> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                ensureSessionOpen(usb)
-                val devInfo = fetchDeviceInfo(usb)
-                if (devInfo?.supportsSonySdio == true) {
-                    prepareSonyMediaMode(usb)
-                }
-
-                var previewBytes: ByteArray? = null
-                var exifBytes: ByteArray? = null
-
-                if (item.kind == CameraMediaKind.JPEG && fetchFullJpeg && item.sizeBytes <= 40L * 1024 * 1024) {
-                    val out = ByteArrayOutputStream()
-                    val code = streamCommandData(usb, PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
-                    if (code == PtpConstants.RESP_OK && out.size() > 0) {
-                        previewBytes = out.toByteArray()
-                        exifBytes = previewBytes
-                    }
-                }
-
-                if (exifBytes == null && devInfo?.supportsPartialObject == true && item.kind != CameraMediaKind.VIDEO) {
-                    val headerLen = minOf(item.sizeBytes, 131_072L).toInt().coerceAtLeast(1)
-                    val partialResp = runCatching {
-                        executeCommand(
-                            usb,
-                            PtpConstants.OP_GET_PARTIAL_OBJECT,
-                            intArrayOf(item.objectHandle, 0, headerLen),
-                        )
-                    }.getOrNull()
-                    if (partialResp?.responseCode == PtpConstants.RESP_OK && partialResp.data != null) {
-                        exifBytes = partialResp.data
-                    }
-                }
-
-                if (previewBytes == null) {
-                    previewBytes = item.thumbnailBytes ?: runCatching {
-                        executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle)).data
-                    }.getOrNull()
-                    if (exifBytes == null) exifBytes = previewBytes
-                }
-
-                val meta = if (exifBytes != null) {
-                    MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
-                } else {
-                    MediaExifMetadata(
-                        dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
-                    )
-                }
-                previewBytes to meta
-            }
         }
     }
 
@@ -435,41 +234,24 @@ class UsbPtpSession(private val context: Context) {
         )
     }
 
-    private fun collectStorageHandles(usb: OpenConnection, storageId: Int): List<Int> {
-        // 0x00000000 asks for all handles across all folders in storage.
-        val flatResp = runCatching {
-            executeCommand(usb, PtpConstants.OP_GET_OBJECT_HANDLES, intArrayOf(storageId, 0x00000000, 0x00000000))
-        }.getOrNull()
-        val flatHandles = flatResp?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-        if (flatHandles.isNotEmpty()) {
-            return flatHandles
-        }
-
-        // Fallback: recursive folder walk starting at root (0xFFFFFFFF).
-        val result = mutableListOf<Int>()
-        val queue = ArrayDeque<Int>()
-        queue.addLast(0xFFFFFFFF.toInt())
-        val seenFolders = HashSet<Int>()
-        while (queue.isNotEmpty()) {
-            val parent = queue.removeFirst()
-            if (!seenFolders.add(parent)) continue
-            val childData = runCatching {
-                executeCommand(usb, PtpConstants.OP_GET_OBJECT_HANDLES, intArrayOf(storageId, 0x00000000, parent)).data
-            }.getOrNull() ?: continue
-            val children = PtpObjectParser.parseUint32Array(childData)
-            for (child in children) {
-                val info = runCatching {
+    private fun collectStorageHandles(usb: OpenConnection, storageId: Int): List<Int> =
+        PtpObjectParser.collectStorageHandles(
+            storageIds = listOf(storageId),
+            getHandles = { sid, parentHandle ->
+                runCatching {
+                    executeCommand(
+                        usb,
+                        PtpConstants.OP_GET_OBJECT_HANDLES,
+                        intArrayOf(sid, 0x00000000, parentHandle),
+                    ).data
+                }.getOrNull()?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            },
+            getObjectInfo = { child ->
+                runCatching {
                     executeCommand(usb, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(child)).data
                 }.getOrNull()?.let { PtpObjectParser.parseObjectInfo(child, it) }
-                if (info?.objectFormat == PtpConstants.FORMAT_ASSOCIATION) {
-                    queue.addLast(child)
-                } else if (info != null) {
-                    result.add(child)
-                }
-            }
-        }
-        return result
-    }
+            },
+        )
 
     /**
      * Probes Sony PC Remote mode (0x9201 -> 0x9202 -> 0x9209) to dump supported extended property IDs.
@@ -712,9 +494,12 @@ class UsbPtpSession(private val context: Context) {
             }
         }
 
-        // Read trailing Response container
+        // Read trailing Response container (retry once if USB bulk endpoint sends a 0-byte ZLP)
         val respBuf = ByteArray(512)
-        val respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
+        var respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
+        if (respLen == 0) {
+            respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
+        }
         if (respLen < 12) error("Missing trailing PTP Response container ($respLen)")
         val respHdr = ByteBuffer.wrap(respBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
         respHdr.int

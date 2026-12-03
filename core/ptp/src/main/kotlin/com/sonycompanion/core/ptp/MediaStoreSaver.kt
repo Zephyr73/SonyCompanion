@@ -26,78 +26,98 @@ object MediaStoreSaver {
         writeToStream: suspend (OutputStream) -> Unit,
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolver = context.contentResolver
-            val isVideo = item.kind == CameraMediaKind.VIDEO
-            val mime = when (item.kind) {
-                CameraMediaKind.JPEG -> if (item.filename.lowercase().endsWith(".hif") ||
-                    item.filename.lowercase().endsWith(".heif")
-                ) {
-                    "image/heif"
-                } else {
-                    "image/jpeg"
-                }
-                CameraMediaKind.RAW -> "image/x-sony-arw"
-                CameraMediaKind.VIDEO -> "video/mp4"
-                CameraMediaKind.OTHER -> "application/octet-stream"
+            saveWithStreamInternal(context, item) { out -> writeToStream(out) }
+        }
+    }
+
+    /**
+     * Synchronous variant for callers already running on a dedicated I/O worker thread
+     * (such as [MediaSessionActor]), avoiding unnecessary coroutine dispatcher hops.
+     */
+    fun saveWithStreamBlocking(
+        context: Context,
+        item: CameraMediaItem,
+        writeToStream: (OutputStream) -> Unit,
+    ): Result<Uri> = runCatching {
+        saveWithStreamInternal(context, item, writeToStream)
+    }
+
+    private inline fun saveWithStreamInternal(
+        context: Context,
+        item: CameraMediaItem,
+        writeToStream: (OutputStream) -> Unit,
+    ): Uri {
+        val resolver = context.contentResolver
+        val isVideo = item.kind == CameraMediaKind.VIDEO
+        val mime = when (item.kind) {
+            CameraMediaKind.JPEG -> if (item.filename.lowercase().endsWith(".hif") ||
+                item.filename.lowercase().endsWith(".heif")
+            ) {
+                "image/heif"
+            } else {
+                "image/jpeg"
             }
+            CameraMediaKind.RAW -> "image/x-sony-arw"
+            CameraMediaKind.VIDEO -> "video/mp4"
+            CameraMediaKind.OTHER -> "application/octet-stream"
+        }
 
-            val photosDir = "${Environment.DIRECTORY_PICTURES}/$PHOTOS_SUBDIR"
-            val videosDir = "${Environment.DIRECTORY_MOVIES}/$PHOTOS_SUBDIR"
-            val downloadsDir = "${Environment.DIRECTORY_DOWNLOADS}/$PHOTOS_SUBDIR"
-            val safeName = sanitizeFilename(item.filename, item.objectHandle)
-            val dateTakenMs = parseCaptureEpochMs(item.captureDateRaw)
+        val photosDir = "${Environment.DIRECTORY_PICTURES}/$PHOTOS_SUBDIR"
+        val videosDir = "${Environment.DIRECTORY_MOVIES}/$PHOTOS_SUBDIR"
+        val downloadsDir = "${Environment.DIRECTORY_DOWNLOADS}/$PHOTOS_SUBDIR"
+        val safeName = sanitizeFilename(item.filename, item.objectHandle)
+        val dateTakenMs = parseCaptureEpochMs(item.captureDateRaw)
 
-            val candidates: List<Pair<Uri, String>> = when {
-                isVideo -> listOf(
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to videosDir,
-                )
-                item.kind == CameraMediaKind.RAW -> listOf(
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
-                    MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
-                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to downloadsDir,
-                )
-                else -> listOf(
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
-                )
-            }
+        val candidates: List<Pair<Uri, String>> = when {
+            isVideo -> listOf(
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to videosDir,
+            )
+            item.kind == CameraMediaKind.RAW -> listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to downloadsDir,
+            )
+            else -> listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to photosDir,
+            )
+        }
 
-            var uri: Uri? = null
-            var lastError: Throwable? = null
-            for ((collection, targetDir) in candidates) {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
-                    if (dateTakenMs != null) {
-                        put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
-                    }
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+        var uri: Uri? = null
+        var lastError: Throwable? = null
+        for ((collection, targetDir) in candidates) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
+                if (dateTakenMs != null) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
                 }
-                try {
-                    uri = resolver.insert(collection, values)
-                    if (uri != null) break
-                } catch (t: Throwable) {
-                    lastError = t
-                }
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-
-            val insertedUri = uri
-                ?: throw IllegalStateException("MediaStore insert failed for $safeName", lastError)
-
             try {
-                resolver.openOutputStream(insertedUri)?.use { out ->
-                    writeToStream(out)
-                } ?: error("Failed to open OutputStream for $insertedUri")
-
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }
-                resolver.update(insertedUri, doneValues, null, null)
-                insertedUri
+                uri = resolver.insert(collection, values)
+                if (uri != null) break
             } catch (t: Throwable) {
-                runCatching { resolver.delete(insertedUri, null, null) }
-                throw t
+                lastError = t
             }
+        }
+
+        val insertedUri = uri
+            ?: throw IllegalStateException("MediaStore insert failed for $safeName", lastError)
+
+        return try {
+            resolver.openOutputStream(insertedUri)?.use { out ->
+                writeToStream(out)
+            } ?: error("Failed to open OutputStream for $insertedUri")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(insertedUri, doneValues, null, null)
+            insertedUri
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(insertedUri, null, null) }
+            throw t
         }
     }
 

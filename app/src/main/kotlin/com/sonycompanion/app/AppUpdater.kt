@@ -1,15 +1,33 @@
 package com.sonycompanion.app
 
+import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.io.File
-import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 data class ReleaseInfo(
@@ -17,18 +35,55 @@ data class ReleaseInfo(
     val versionName: String,
     val apkName: String,
     val apkUrl: String,
+    val apkSizeBytes: Long = -1L,
+    val releaseNotes: String = "",
 )
 
+sealed interface ApkInstallCompatibility {
+    data object Compatible : ApkInstallCompatibility
+
+    data class SignatureMismatch(
+        val installedCertSha256: String,
+        val updateCertSha256: String,
+    ) : ApkInstallCompatibility
+
+    data class VersionDowngrade(
+        val installedVersionCode: Long,
+        val updateVersionCode: Long,
+    ) : ApkInstallCompatibility
+
+    data class InvalidPackage(val reason: String) : ApkInstallCompatibility
+}
+
+sealed interface UpdateInstallOutcome {
+    data object PendingUserConfirmation : UpdateInstallOutcome
+    data object Success : UpdateInstallOutcome
+    data class Failure(
+        val statusCode: Int,
+        val message: String,
+        val isConflict: Boolean,
+    ) : UpdateInstallOutcome
+}
+
 /**
- * Checks GitHub Releases for newer SonyCompanion APKs and downloads/launches the installer.
+ * Checks GitHub Releases for newer SonyCompanion APKs, verifies download integrity and
+ * signing compatibility, and installs updates via Android [PackageInstaller].
  */
 object AppUpdater {
 
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/Zephyr73/SonyCompanion/releases/latest"
+    private val _installOutcomes = MutableSharedFlow<UpdateInstallOutcome>(extraBufferCapacity = 8)
+    val installOutcomes: SharedFlow<UpdateInstallOutcome> = _installOutcomes.asSharedFlow()
 
-    suspend fun checkLatestRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+    internal fun notifyInstallOutcome(outcome: UpdateInstallOutcome) {
+        _installOutcomes.tryEmit(outcome)
+    }
+
+    suspend fun checkLatestRelease(
+        repoSlug: String = BuildConfig.GITHUB_OWNER_REPO,
+    ): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpsURLConnection).apply {
+            val apiUrl = "https://api.github.com/repos/$repoSlug/releases/latest"
+            val conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 10_000
@@ -44,37 +99,46 @@ object AppUpdater {
                     error("GitHub API returned HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val root = JSONObject(body)
-                val tag = root.optString("tag_name").trim()
-                if (tag.isEmpty()) error("Release tag missing")
-                val version = tag.removePrefix("v").removePrefix("V")
-
-                val assets = root.optJSONArray("assets") ?: error("No release assets found")
-                var apkName: String? = null
-                var apkUrl: String? = null
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    val url = asset.optString("browser_download_url")
-                    if (name.endsWith(".apk", ignoreCase = true) && isTrustedGithubUrl(url)) {
-                        apkName = name
-                        apkUrl = url
-                        break
-                    }
-                }
-                if (apkName == null || apkUrl == null) {
-                    error("No APK attached to release $tag")
-                }
-                ReleaseInfo(
-                    tagName = tag,
-                    versionName = version,
-                    apkName = apkName,
-                    apkUrl = apkUrl,
-                )
+                parseReleaseJson(body)
             } finally {
                 conn.disconnect()
             }
         }
+    }
+
+    internal fun parseReleaseJson(body: String): ReleaseInfo {
+        val root = Json.parseToJsonElement(body).jsonObject
+        val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (tag.isEmpty()) error("Release tag missing")
+        val version = tag.removePrefix("v").removePrefix("V")
+        val releaseNotes = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        val assets = root["assets"]?.jsonArray ?: error("No release assets found")
+        var apkName: String? = null
+        var apkUrl: String? = null
+        var apkSize = -1L
+        for (element in assets) {
+            val asset = element.jsonObject
+            val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (name.endsWith(".apk", ignoreCase = true) && isTrustedGithubUrl(url)) {
+                apkName = name
+                apkUrl = url
+                apkSize = asset["size"]?.jsonPrimitive?.longOrNull ?: -1L
+                break
+            }
+        }
+        if (apkName == null || apkUrl == null) {
+            error("No APK attached to release $tag")
+        }
+        return ReleaseInfo(
+            tagName = tag,
+            versionName = version,
+            apkName = apkName,
+            apkUrl = apkUrl,
+            apkSizeBytes = apkSize,
+            releaseNotes = releaseNotes,
+        )
     }
 
     fun isNewerVersion(remote: String, current: String): Boolean {
@@ -86,24 +150,25 @@ object AppUpdater {
         return false
     }
 
-    suspend fun downloadAndInstall(
+    suspend fun downloadApk(
         context: Context,
         release: ReleaseInfo,
         onProgress: (percent: Int?) -> Unit,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Clean previous cached APKs so cache stays small.
-            updatesDir.listFiles()?.forEach { it.delete() }
-            val outFile = File(updatesDir, "SonyCompanion-${release.versionName}.apk")
+            val safeVer = release.versionName.replace(Regex("[^0-9A-Za-z._-]"), "_")
+            val partFile = File(updatesDir, "SonyCompanion-$safeVer.apk.part")
+            val finalFile = File(updatesDir, "SonyCompanion-$safeVer.apk")
+            partFile.delete()
 
             val conn = openHttpsWithRedirects(release.apkUrl)
             try {
-                val total = conn.contentLengthLong
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
                 var downloaded = 0L
                 val buf = ByteArray(16 * 1024)
                 conn.inputStream.use { input ->
-                    outFile.outputStream().use { output ->
+                    partFile.outputStream().use { output ->
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
@@ -117,24 +182,218 @@ object AppUpdater {
                         }
                     }
                 }
+                if (downloaded <= 0L) {
+                    error("Downloaded APK is empty")
+                }
+                if (release.apkSizeBytes > 0L && downloaded != release.apkSizeBytes) {
+                    error("Incomplete download ($downloaded / ${release.apkSizeBytes} bytes)")
+                }
+            } catch (t: Throwable) {
+                partFile.delete()
+                throw t
             } finally {
                 conn.disconnect()
             }
 
-            withContext(Dispatchers.Main) {
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    outFile,
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // APKs are ZIP archives and must start with PK\x03\x04.
+            val magic = ByteArray(4)
+            val magicLen = partFile.inputStream().use { it.read(magic) }
+            if (magicLen < 4 ||
+                magic[0] != 0x50.toByte() ||
+                magic[1] != 0x4B.toByte() ||
+                magic[2] != 0x03.toByte() ||
+                magic[3] != 0x04.toByte()
+            ) {
+                partFile.delete()
+                error("Downloaded file is not a valid APK archive")
+            }
+
+            // Clean older cached APKs only after the new file is verified on disk.
+            updatesDir.listFiles()?.forEach { existing ->
+                if (existing != partFile) existing.delete()
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            finalFile
+        }
+    }
+
+    fun inspectApkCompatibility(context: Context, apkFile: File): ApkInstallCompatibility {
+        val pm = context.packageManager
+        val archiveInfo = getArchiveSigningPackageInfo(pm, apkFile)
+            ?: return ApkInstallCompatibility.InvalidPackage("Android could not parse the downloaded APK.")
+
+        if (archiveInfo.packageName != context.packageName) {
+            return ApkInstallCompatibility.InvalidPackage(
+                "Package ID mismatch (${archiveInfo.packageName} vs ${context.packageName}).",
+            )
+        }
+
+        val installedInfo = getInstalledSigningPackageInfo(pm, context.packageName)
+            ?: return ApkInstallCompatibility.Compatible
+
+        val installedVer = installedInfo.longVersionCode
+        val updateVer = archiveInfo.longVersionCode
+        if (updateVer < installedVer) {
+            return ApkInstallCompatibility.VersionDowngrade(installedVer, updateVer)
+        }
+
+        val installedDigests = extractCertSha256Set(installedInfo)
+        val updateDigests = extractCertSha256Set(archiveInfo)
+        if (installedDigests.isNotEmpty() && updateDigests.isNotEmpty() &&
+            installedDigests.intersect(updateDigests).isEmpty()
+        ) {
+            return ApkInstallCompatibility.SignatureMismatch(
+                installedCertSha256 = installedDigests.first(),
+                updateCertSha256 = updateDigests.first(),
+            )
+        }
+
+        return ApkInstallCompatibility.Compatible
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean =
+        context.packageManager.canRequestPackageInstalls()
+
+    fun buildUnknownSourcesSettingsIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun buildUninstallCurrentIntent(context: Context): Intent =
+        Intent(
+            Intent.ACTION_DELETE,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    suspend fun installApkWithPackageInstaller(
+        context: Context,
+        apkFile: File,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!apkFile.exists() || apkFile.length() <= 0L) {
+                error("Update APK missing on disk")
+            }
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
-                context.startActivity(installIntent)
+            }
+            val sessionId = installer.createSession(params)
+            val session = installer.openSession(sessionId)
+            try {
+                session.openWrite("base.apk", 0L, apkFile.length()).use { out ->
+                    apkFile.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    session.fsync(out)
+                }
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+                val pending = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                session.commit(pending.intentSender)
+            } catch (t: Throwable) {
+                runCatching { session.abandon() }
+                throw t
+            } finally {
+                runCatching { session.close() }
             }
         }
+    }
+
+    fun launchLegacyFileProviderInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+    }
+
+    suspend fun saveApkToDownloads(context: Context, apkFile: File, displayName: String): Result<Uri> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val uri = resolver.insert(collection, values)
+                    ?: error("Failed to create entry in Downloads")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        apkFile.inputStream().use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                    } ?: error("Unable to open Downloads output stream")
+                    val done = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, done, null, null)
+                    uri
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+            }
+        }
+
+    private fun getArchiveSigningPackageInfo(pm: PackageManager, apkFile: File): PackageInfo? {
+        @Suppress("DEPRECATION")
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+            )
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+    }
+
+    private fun getInstalledSigningPackageInfo(pm: PackageManager, packageName: String): PackageInfo? {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else {
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+        }.getOrNull()
+    }
+
+    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
+        val sigInfo = info.signingInfo ?: return emptySet()
+        val sigs = if (sigInfo.hasMultipleSigners()) {
+            sigInfo.apkContentsSigners
+        } else {
+            sigInfo.signingCertificateHistory ?: sigInfo.apkContentsSigners
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString(":") { "%02X".format(it) }
+        }.toSet()
     }
 
     private fun openHttpsWithRedirects(startUrl: String, maxHops: Int = 5): HttpsURLConnection {
@@ -165,14 +424,14 @@ object AppUpdater {
         error("Too many redirects while downloading APK")
     }
 
-    private fun isTrustedGithubUrl(url: String): Boolean {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    internal fun isTrustedGithubUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase() ?: return false
         return host == "github.com" || host.endsWith(".githubusercontent.com")
     }
 
-    private fun parseSemver(version: String): IntArray {
+    internal fun parseSemver(version: String): IntArray {
         val parts = version.trim().removePrefix("v").removePrefix("V")
             .substringBefore('-')
             .split('.')

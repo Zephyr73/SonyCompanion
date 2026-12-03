@@ -5,6 +5,25 @@ All notable changes to **SonyCompanion** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Verified In-App Updater & Release Signing Pipeline**: Upgraded `AppUpdater` with `UpdateInstallReceiver` (`PackageInstaller.Session`), `canRequestPackageInstalls()` permission gating with automatic resume on return, downloaded APK byte-size + ZIP archive checks, and pre-flight certificate SHA-256 comparison (`inspectApkCompatibility`) with one-tap **Save APK to Downloads** and **Uninstall Current** guidance when transitioning from differently signed builds. Added `release` keystore signing config (via `keystore.properties` or CI secrets), `app/proguard-rules.pro`, and fork-configurable `BuildConfig.GITHUB_OWNER_REPO`.
+- **CI Test & Signing Support**: Updated `.github/workflows/android-apk.yml` to run `testDebugUnitTest`, pass `-PGITHUB_REPO=${{ github.repository }}`, build persistently signed `:app:assembleRelease` APKs when signing secrets are configured (falling back cleanly to debug builds on forks without secrets), and source GitHub Release notes from `CHANGELOG.md` when present.
+- **Comprehensive Unit Tests**: Added unit tests covering `AppUpdater`, `SonyQrParser`, `SonyGpsPayloadEncoder`, `SonyBleScanner` / `SonyBleConnector` binary parsers, `PtpObjectParser`, and `SonyExtPropParser`.
+- **In-Depth AI Agent & Contributor Docs**: Rewrote `AGENTS.md` and `README.md` and added `docs/ARCHITECTURE.md`, `docs/PROTOCOLS_AND_HARDWARE.md`, `docs/BUILD_RELEASE_AND_UPDATES.md`, and `docs/UI_AND_CONVENTIONS.md` capturing full architecture, hardware findings, and what worked vs. failed.
+
+### Changed
+- **Single-Session Camera Coordination**: Coordinated `MediaSessionActor` across tabs so Creative Looks, diagnostics probes, and Wi-Fi disconnect yield any open PTP session cleanly (preventing `type=5` collisions) and lazily reattach on return to Transfer without clearing the loaded catalog.
+- **UI & Edge-to-Edge Polish**: Enforced dark system bars (`SystemBarStyle.dark`) regardless of phone theme, added status/navigation bar insets and Retry/Video indicators in `MediaViewerOverlay`, added empty/filtered states on Transfer and Looks tabs, added `Clear` for Diagnostics logs, animated Looks FAB transitions, and switched `MediaStoreSaver` calls off `runBlocking`.
+- **Codebase Cleanup**: Removed unused legacy `UsbMtpClient` and dead blocking `listCameraMedia`/`downloadObjects`/`fetchViewerData` methods in `PtpIpSession` and `UsbPtpSession`, and shared PTP folder-traversal and `0x923D` streaming helpers.
+
+### Fixed
+- **Shared Wi-Fi ("auto") Overwrite Bug**: Prevented passive BLE `CC06`/`CC07` credential emissions from overwriting a user's explicit Shared Wi-Fi / Phone Hotspot (`"auto"`) IP setting every GPS update.
+- **Android 14+ Foreground Service Startup**: Gated `LocationSyncService` `FOREGROUND_SERVICE_TYPE_LOCATION` behind runtime location permission checks to avoid `SecurityException` on auto-connect.
+- **Viewer Fast-Swipe Cancellation Flash**: Stopped `MediaSessionActor.fetchViewerData` from catching `CancellationException` as a viewer error and aborted cancelled `ViewerTask` downloads early.
+- **BLE & USB Edge Cases**: Fixed a `BufferOverflowException` in `SonyGpsPayloadEncoder` when cameras use the 89-byte payload without timezone/DST, closed disconnected `BluetoothGatt` handles to prevent GATT 133 client leaks, coalesced in-flight BLE GPS writes, added USB ZLP retry in `UsbPtpSession`, fixed `0K -> 2500K` clamping when importing an `AWB` look, and prevented optional `POST_NOTIFICATIONS` denial from blocking BLE scans.
+
+## [0.1.15] - 2026-12-01
+
+### Added
 - **Camera-Agnostic Support**: Broadened Bluetooth bonded-device matching (`ILCE-`, `ILME-`, `ZV-`, `DSC-`, `NEX-`, `SLT-`, `SONY`) and removed hardcoded A6700/ILCE-6700 references across the UI, services, models, and protocol layers so the app works cleanly with any compatible Sony Alpha, ZV, Cinema Line, or Cyber-shot camera.
 - **Filtered & Session-Persistent Diagnostics**: Reorganized Advanced Diagnostics into channel tabs (`BLE`, `USB`, `Wi-Fi / PTP`, `All`) with a collapsible `Discovered GATT Services` inspector, append-only timestamped session logs that persist until app restart, and export options for either the active channel or the full session log.
 - **Missing-Step Warning Popups**: Added clear warning modals when attempting to apply/import Creative Looks or scan SD cards without an active Wi-Fi or USB-C connection (including from **Save & Apply** in the Look editor), with direct navigation back to the Camera tab.

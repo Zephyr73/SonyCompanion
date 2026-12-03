@@ -157,7 +157,7 @@ fun CreativeLooksScreen(
                     text = "Reset",
                     icon = Icons.Default.RestartAlt,
                     enabled = !looksState.isBusy,
-                    onClick = { showResetConfirm = true },
+                    onClick = { runWithConnectionCheck { showResetConfirm = true } },
                 )
             }
             AnimatedVisibility(visible = looksState.isBusy || connection.isWakingWifi) {
@@ -235,18 +235,50 @@ fun CreativeLooksScreen(
                 AlphaDivider()
             }
 
-            items(displayedPresets, key = { it.id }) { preset ->
-                LookPresetRow(
-                    preset = preset,
-                    isApplied = looksState.lastAppliedPresetId == preset.id,
-                    isBusy = looksState.isBusy,
-                    onClick = { onEdit(preset) },
-                    onApply = { runWithConnectionCheck { onApply(preset) } },
-                    onToggleFavorite = { onToggleFavorite(preset) },
-                    onDuplicate = { onDuplicate(preset) },
-                    onDelete = { pendingDeletePreset = preset },
-                )
-                AlphaDivider()
+            if (displayedPresets.isEmpty()) {
+                item(key = "empty_filter") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (presets.isEmpty()) {
+                                "No Creative Look presets saved yet."
+                            } else {
+                                "No presets match the selected filter."
+                            },
+                            fontSize = 13.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                        )
+                        if (presets.isNotEmpty()) {
+                            AlphaTextLink(
+                                text = "Show All (${presets.size})",
+                                accent = true,
+                                onClick = {
+                                    filterMode = LookFilterMode.ALL
+                                    selectedBaseFilter = null
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(displayedPresets, key = { it.id }) { preset ->
+                    LookPresetRow(
+                        preset = preset,
+                        isApplied = looksState.lastAppliedPresetId == preset.id,
+                        isBusy = looksState.isBusy,
+                        onClick = { onEdit(preset) },
+                        onApply = { runWithConnectionCheck { onApply(preset) } },
+                        onToggleFavorite = { onToggleFavorite(preset) },
+                        onDuplicate = { onDuplicate(preset) },
+                        onDelete = { pendingDeletePreset = preset },
+                    )
+                    AlphaDivider()
+                }
             }
         }
     }
@@ -524,22 +556,22 @@ fun CreativeLookEditorDialog(
     onSave: (CreativeLookPreset) -> Unit,
     onSaveAndApply: (CreativeLookPreset) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial.name) }
-    var baseLook by remember { mutableStateOf(initial.baseLook) }
-    var slot by remember { mutableStateOf(initial.targetSlot) }
-    var contrast by remember { mutableStateOf(initial.contrast) }
-    var highlights by remember { mutableStateOf(initial.highlights) }
-    var shadows by remember { mutableStateOf(initial.shadows) }
-    var fade by remember { mutableStateOf(initial.fade) }
-    var saturation by remember { mutableStateOf(initial.saturation) }
-    var sharpness by remember { mutableStateOf(initial.sharpness) }
-    var sharpnessRange by remember { mutableStateOf(initial.sharpnessRange) }
-    var clarity by remember { mutableStateOf(initial.clarity) }
-    var wbMode by remember { mutableStateOf(initial.effectiveWbMode) }
-    var wbKelvin by remember { mutableStateOf(initial.whiteBalanceKelvin) }
-    var wbAb by remember { mutableStateOf(initial.wbShiftAmberBlue) }
-    var wbGm by remember { mutableStateOf(initial.wbShiftGreenMagenta) }
-    var notes by remember { mutableStateOf(initial.notes) }
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var baseLook by remember(initial.id) { mutableStateOf(initial.baseLook) }
+    var slot by remember(initial.id) { mutableStateOf(initial.targetSlot) }
+    var contrast by remember(initial.id) { mutableStateOf(initial.contrast) }
+    var highlights by remember(initial.id) { mutableStateOf(initial.highlights) }
+    var shadows by remember(initial.id) { mutableStateOf(initial.shadows) }
+    var fade by remember(initial.id) { mutableStateOf(initial.fade) }
+    var saturation by remember(initial.id) { mutableStateOf(initial.saturation) }
+    var sharpness by remember(initial.id) { mutableStateOf(initial.sharpness) }
+    var sharpnessRange by remember(initial.id) { mutableStateOf(initial.sharpnessRange) }
+    var clarity by remember(initial.id) { mutableStateOf(initial.clarity) }
+    var wbMode by remember(initial.id) { mutableStateOf(initial.effectiveWbMode) }
+    var wbKelvin by remember(initial.id) { mutableStateOf(initial.whiteBalanceKelvin) }
+    var wbAb by remember(initial.id) { mutableStateOf(initial.wbShiftAmberBlue) }
+    var wbGm by remember(initial.id) { mutableStateOf(initial.wbShiftGreenMagenta) }
+    var notes by remember(initial.id) { mutableStateOf(initial.notes) }
 
     val livePreset = initial.copy(
         name = name.ifBlank { "Untitled Look" },

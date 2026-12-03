@@ -1,0 +1,67 @@
+package com.sonycompanion.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppUpdaterTest {
+
+    @Test
+    fun `isNewerVersion compares major minor patch accurately`() {
+        assertTrue(AppUpdater.isNewerVersion("v0.1.16", "0.1.15"))
+        assertTrue(AppUpdater.isNewerVersion("0.2.0", "0.1.99"))
+        assertTrue(AppUpdater.isNewerVersion("1.0.0", "0.9.9"))
+        assertTrue(AppUpdater.isNewerVersion("V0.1.20-rc1", "0.1.19"))
+
+        assertFalse(AppUpdater.isNewerVersion("v0.1.15", "0.1.15"))
+        assertFalse(AppUpdater.isNewerVersion("0.1.14", "0.1.15"))
+        assertFalse(AppUpdater.isNewerVersion("0.0.99", "0.1.0"))
+    }
+
+    @Test
+    fun `isTrustedGithubUrl allows only https github and githubusercontent hosts`() {
+        assertTrue(AppUpdater.isTrustedGithubUrl("https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/app.apk"))
+        assertTrue(AppUpdater.isTrustedGithubUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))
+
+        assertFalse(AppUpdater.isTrustedGithubUrl("http://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/app.apk"))
+        assertFalse(AppUpdater.isTrustedGithubUrl("https://github.com.attacker.tld/app.apk"))
+        assertFalse(AppUpdater.isTrustedGithubUrl("https://evil.example.com/app.apk"))
+        assertFalse(AppUpdater.isTrustedGithubUrl("not a url"))
+    }
+
+    @Test
+    fun `parseReleaseJson picks trusted apk asset with size and release notes`() {
+        val json = """
+            {
+              "tag_name": "v0.1.16",
+              "body": "### Fixed\n- Release signing for in-place updates",
+              "assets": [
+                {
+                  "name": "checksums.txt",
+                  "size": 128,
+                  "browser_download_url": "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/checksums.txt"
+                },
+                {
+                  "name": "evil.apk",
+                  "size": 100,
+                  "browser_download_url": "https://evil.example.com/evil.apk"
+                },
+                {
+                  "name": "SonyCompanion-v0.1.16.apk",
+                  "size": 15432100,
+                  "browser_download_url": "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/SonyCompanion-v0.1.16.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val info = AppUpdater.parseReleaseJson(json)
+        assertEquals("v0.1.16", info.tagName)
+        assertEquals("0.1.16", info.versionName)
+        assertEquals("SonyCompanion-v0.1.16.apk", info.apkName)
+        assertEquals(15432100L, info.apkSizeBytes)
+        assertTrue(info.releaseNotes.contains("Release signing"))
+        assertTrue(info.apkUrl.startsWith("https://github.com/"))
+    }
+}

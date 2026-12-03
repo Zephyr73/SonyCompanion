@@ -1,7 +1,10 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 val versionMajor = providers.gradleProperty("VERSION_MAJOR").orElse("0").get().toInt()
@@ -17,6 +20,33 @@ val versionPatch = if (project.hasProperty("VERSION_PATCH") && propPatch > 0) {
 } else {
     gitCommitCount ?: propPatch
 }
+val githubRepo = providers.gradleProperty("GITHUB_REPO")
+    .orElse("Zephyr73/SonyCompanion")
+    .get()
+    .trim()
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use(::load)
+    }
+}
+val releaseStoreFilePath = keystoreProps.getProperty("storeFile")
+    ?: System.getenv("SIGNING_STORE_FILE")
+val releaseStorePassword = keystoreProps.getProperty("storePassword")
+    ?: System.getenv("SIGNING_STORE_PASSWORD")
+val releaseKeyAlias = keystoreProps.getProperty("keyAlias")
+    ?: System.getenv("SIGNING_KEY_ALIAS")
+val releaseKeyPassword = keystoreProps.getProperty("keyPassword")
+    ?: System.getenv("SIGNING_KEY_PASSWORD")
+val releaseStoreFile = releaseStoreFilePath
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+    ?.takeIf { it.isFile }
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.sonycompanion.app"
@@ -28,13 +58,31 @@ android {
         targetSdk = 36
         versionCode = versionMajor * 1_000_000 + versionMinor * 10_000 + versionPatch
         versionName = "$versionMajor.$versionMinor.$versionPatch"
+        buildConfigField("String", "GITHUB_OWNER_REPO", "\"$githubRepo\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -83,6 +131,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.play.services.code.scanner)
     implementation(libs.androidx.exifinterface)
 

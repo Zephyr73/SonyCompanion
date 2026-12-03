@@ -46,8 +46,9 @@ object SonyGpsPayloadEncoder {
         buffer.put(utc.minute.toByte())       // [24] UTC minute
         buffer.put(utc.second.toByte())       // [25] UTC second
 
-        // [26:90] 65 zero bytes
-        for (i in 26..90) {
+        // Pad remaining bytes before optional 4-byte TZ/DST trailer (63 bytes for 89B, 65 bytes for 95B).
+        val zeroEndExclusive = totalSize - if (includeTimezoneAndDst) 4 else 0
+        while (buffer.position() < zeroEndExclusive) {
             buffer.put(0x00.toByte())
         }
 

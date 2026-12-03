@@ -1,0 +1,108 @@
+# SonyCompanion Architecture
+
+This document describes the module boundaries, state management, concurrency model, persistence layer, and security architecture of **SonyCompanion**.
+
+---
+
+## 1. Module Dependency Graph
+
+```text
+          ┌──────────────────────────────┐
+          │            :app              │  Compose UI, MainViewModel, LocationSyncService,
+          │  (com.sonycompanion.app)     │  AppUpdater, SecretPrefsCipher, SonyQrParser
+          └──────┬───────┬───────┬───────┘
+                 │       │       │
+        ┌────────┘       │       └────────┐
+        ▼                ▼                ▼
+  ┌───────────┐   ┌─────────────┐   ┌───────────┐
+  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v2, Daos, StarterPresets,
+  │           │   │             │   │           │  PresetBackupCodec
+  └─────┬─────┘   └──────┬──────┘   └─────┬─────┘
+        │                │                │
+        └────────────────┼────────────────┘
+                         ▼
+                 ┌───────────────┐
+                 │  :core:model  │  Pure Kotlin @Serializable models
+                 └───────────────┘
+```
+
+- **`:core:model`** has zero Android framework dependencies—only `kotlinx.serialization.json` and standard Java/Kotlin types.
+- **`:core:database`** depends only on `:core:model`, Room (`2.7.1` via KSP), and `kotlinx.serialization`.
+- **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`). It emits an immutable `StateFlow<BleConnectionState>` and has no UI or PTP dependencies.
+- **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, and `SonyCreativeLookApplier`.
+- **`:app`** wires everything together in `MainViewModel` and `SonyCompanionApp` (which holds singleton `database` and `bleConnector` instances so `LocationSyncService` and `MainViewModel` share the same BLE connection).
+
+---
+
+## 2. State Management (`MainViewModel`)
+
+All reactive UI state lives in `MainViewModel` (`AndroidViewModel`) as `StateFlow`s collected in Compose via `collectAsStateWithLifecycle()`:
+
+| StateFlow | Type | Responsibility |
+| :--- | :--- | :--- |
+| `presets` | `StateFlow<List<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
+| `bleConnection` | `StateFlow<BleConnectionState>` | Directly mirrors `SonyBleConnector.state` (link state, bond state, GPS count, CC06/CC07/CC09/CC0C Wi-Fi wake state). |
+| `connection` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
+| `transfer` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), catalog `items`, `thumbnails`, `selectedHandles`, `importedFilenames`, viewer cache (`viewerPreviews`, `viewerMetadata`), and `TransferSettings`. |
+| `looks` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
+| `diagnostics` | `StateFlow<DiagnosticsUiState>` | BLE scan results, channel-separated session logs (`bleLog`, `usbLog`, `ptpLog` capped at `40_000` chars each), status banner. |
+| `updateState` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, permission & signature mismatch states. |
+
+---
+
+## 3. Single-Session Concurrency & `MediaSessionActor`
+
+### Why an Actor Exists
+Sony Alpha cameras enforce strict transport constraints:
+- **Wi-Fi PTP/IP** permits **only one** active `InitCommand` session at a time. Opening a second socket while the gallery holds one causes `PTP/IP InitCommand failed (type=5)`.
+- **USB Host** binds one exclusive `UsbDeviceConnection.claimInterface(..., true)` handle per session.
+
+Previously, scanning, thumbnail loading, viewer previews, and downloads opened overlapping sessions or blocked sequentially on Pass 2 thumbnails, causing `type=5` collisions and stalled UI.
+
+### How `MediaSessionActor` Works
+`MediaSessionActor` runs a single-threaded event loop (`Executors.newSingleThreadExecutor("SonyMediaActor")`) managing one persistent `PtpEndpoint` (`PtpIpSession.openMediaEndpoint` or `UsbPtpSession.openMediaEndpoint`) with a **3-tier priority scheduler**:
+
+1. **Priority 1 (`immediateQueue` — Immediate):**
+   - `CustomSessionTask`: `startSession` / `reattachEndpoint`
+   - `ViewerTask`: Screennail (`0x923E` type `2`) -> quick callback -> full JPEG or 512 KB header (`0x923D`/`0x101B`) -> EXIF extraction (`MediaMetadataExtractor`). Checks `done.isCancelled` before and between steps so fast swiping in `HorizontalPager` cancels stale downloads cleanly.
+   - `DownloadBatchTask`: Streams full objects straight into `MediaStoreSaver.saveWithStreamBlocking` with zero temp files.
+2. **Priority 2 (`visibleItemsRef` — Viewport):**
+   - Fetches thumbnails (`0x923E` type `1` or `0x100A`) only for handles currently visible in `TransferScreen`'s `LazyVerticalGrid`, backed by `MediaThumbnailCache` (24 MB in-memory `LruCache` + 64 MB disk LRU in `cacheDir/media_thumbs`).
+3. **Priority 3 (Background Catalog):**
+   - Chunked metadata pagination (`0x923B`/`0x923C` in 8-date newest-first windows of 100 items, or 24-handle MTP chunks) yielding back to Priority 1 & 2 after every chunk.
+
+### Cross-Feature Session Yielding
+Whenever the user triggers **Creative Looks** (`Apply`, `Import`, `Undo`, `Reset`), **Diagnostics probes**, or **Wi-Fi Disconnect**, `MainViewModel` calls `closeMediaSessionIfOpen()` so the camera's single PTP slot is cleanly closed before opening the short-lived SDIO property session. If the user returns to Transfer and opens a photo or taps Import, `ensureMediaSessionReady()` transparently calls `mediaActor.reattachEndpoint { ... }` without wiping or re-scanning the already-loaded catalog.
+
+---
+
+## 4. Persistence & Database
+
+### Room Database (`SonyCompanionDatabase`, v2)
+- **`creative_look_presets` (`CreativeLookPresetEntity`)**:
+  - Stores all 8 Creative Look parameters (`contrast`, `highlights`, `shadows`, `fade`, `saturation`, `sharpness`, `sharpnessRange`, `clarity`), `baseLook`, `targetSlot`, `wbMode`, legacy `includeWhiteBalance`, `whiteBalanceKelvin`, `wbShiftAmberBlue`, `wbShiftGreenMagenta`, `notes`, `tagsCsv`, `isFavorite`, `isStarter`.
+  - **`MIGRATION_1_2`** added `wbMode TEXT NOT NULL DEFAULT 'KEEP_CAMERA'` and backfilled `'KELVIN'` where `includeWhiteBalance = 1`.
+- **`paired_cameras` (`PairedCameraEntity`)**:
+  - Retained in schema v2 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
+- **`StarterPresets`**:
+  - Seeded on first launch or when `starter_presets_version < 2` (or legacy starter IDs exist), containing 8 community film-inspired recipes (`Fuji Classic Chrome`, `Fuji Classic Neg`, `Fuji Velvia`, `Fuji Acros`, `Fuji Eterna Cinema`, `Kodak Portra 400`, `Kodachrome 64`, `CineStill 800T`).
+- **`PresetBackupCodec`**:
+  - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 2`) with `ignoreUnknownKeys = true` and v1 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
+
+### `SharedPreferences` (`sony_companion_prefs`)
+Stores connection preferences (`saved_camera_address`, `saved_camera_name`, `auto_connect_ble`, `gps_sync_enabled`, `starter_presets_version`) and `TransferSettings` (`import_format`, `include_videos`, `wifi_ssid`, `wifi_password`, `wifi_host_ip`, `use_access_authen`, `ssh_username`, `ssh_password`).
+
+---
+
+## 5. Security & Privacy Architecture
+
+1. **Encrypted Passwords at Rest (`SecretPrefsCipher`)**:
+   - `wifi_password` and `ssh_password` are encrypted with an AES-256-GCM key stored in `AndroidKeyStore` (`sony_companion_prefs_v1`, prefixed with `v1:`). Legacy plaintext entries are automatically upgraded on read.
+2. **Backups Disabled**:
+   - `AndroidManifest.xml` sets `android:allowBackup="false"` so neither encrypted preferences (whose KeyStore keys don't migrate cleanly) nor camera credentials leak to cloud backups.
+3. **SSH Host-Key Pinning (TOFU)**:
+   - `PtpIpSession` uses JSch with `filesDir/ssh_known_hosts` and `StrictHostKeyChecking = ask` + `UserInfo` TOFU callback: unknown keys are pinned on first connect, and changed keys fail with an explicit spoofing/camera-switch warning until **Forget Saved Camera** deletes `ssh_known_hosts`.
+4. **MediaStore Filename Sanitization**:
+   - `MediaStoreSaver.sanitizeFilename` strips directory separators, leading dots, and control chars before inserting into `MediaStore`.
+5. **Verified Self-Updates (`AppUpdater`)**:
+   - Rejects non-HTTPS or non-GitHub (`github.com` / `*.githubusercontent.com`) asset URLs, verifies downloaded byte length + ZIP header (`PK\x03\x04`), and compares APK signing certificates via `GET_SIGNING_CERTIFICATES` before installing.

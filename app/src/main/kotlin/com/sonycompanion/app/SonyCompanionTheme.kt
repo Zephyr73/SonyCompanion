@@ -572,14 +572,28 @@ fun AlphaInputField(
 }
 
 @Composable
-fun AlphaProgressBar(modifier: Modifier = Modifier) {
-    LinearProgressIndicator(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(2.dp),
-        color = SonyAlphaPalette.AlphaOrange,
-        trackColor = SonyAlphaPalette.PanelHighest,
-    )
+fun AlphaProgressBar(
+    modifier: Modifier = Modifier,
+    progress: Float? = null,
+) {
+    if (progress != null) {
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = modifier
+                .fillMaxWidth()
+                .height(2.dp),
+            color = SonyAlphaPalette.AlphaOrange,
+            trackColor = SonyAlphaPalette.PanelHighest,
+        )
+    } else {
+        LinearProgressIndicator(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(2.dp),
+            color = SonyAlphaPalette.AlphaOrange,
+            trackColor = SonyAlphaPalette.PanelHighest,
+        )
+    }
 }
 
 @Composable

@@ -1,0 +1,74 @@
+package com.sonycompanion.core.ble
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SonyBleProtocolTest {
+
+    @Test
+    fun `parseSonyManufacturerData decodes TLV tags with zero marker and length byte`() {
+        // 6-byte header + tag 0x21 (Camera On + Wi-Fi Supported + Wi-Fi Enabled = 0x70) + tag 0x22 (Pairing = 0x40)
+        val mfgZeroMarker = byteArrayOf(
+            0x03, 0x00, 0x01, 0x00, 0x57, 0x01,
+            0x21, 0x00, 0x70,
+            0x22, 0x00, 0x40,
+        )
+        val flags1 = SonyBleScanner.parseSonyManufacturerData(mfgZeroMarker)
+        assertTrue(flags1.cameraOn)
+        assertTrue(flags1.wifiHandoverSupported)
+        assertTrue(flags1.wifiHandoverEnabled)
+        assertTrue(flags1.pairingModeActive)
+
+        // Length-prefixed variant: [tag, len=1, value]
+        val mfgLenPrefixed = byteArrayOf(
+            0x03, 0x00, 0x01, 0x00, 0x57, 0x01,
+            0x21, 0x01, 0x20,
+            0x22, 0x01, 0x00,
+        )
+        val flags2 = SonyBleScanner.parseSonyManufacturerData(mfgLenPrefixed)
+        assertFalse(flags2.cameraOn)
+        assertTrue(flags2.wifiHandoverSupported)
+        assertFalse(flags2.wifiHandoverEnabled)
+        assertFalse(flags2.pairingModeActive)
+    }
+
+    @Test
+    fun `parseSonyCredentialString handles Sony 3-byte prefix and raw ASCII`() {
+        val prefixed = byteArrayOf(0x01, 0x00, 0x0B) + "DIRECT-Sony".toByteArray() + byteArrayOf(0x00)
+        assertEquals("DIRECT-Sony", SonyBleConnector.parseSonyCredentialString(prefixed))
+
+        val raw = "ILCE-6700\u0000\u0000".toByteArray()
+        assertEquals("ILCE-6700", SonyBleConnector.parseSonyCredentialString(raw))
+
+        assertEquals("", SonyBleConnector.parseSonyCredentialString(byteArrayOf()))
+    }
+
+    @Test
+    fun `parseBssid decodes binary MAC and ASCII MAC`() {
+        val rawMac = byteArrayOf(0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E)
+        assertEquals("00:1A:2B:3C:4D:5E", SonyBleConnector.parseBssid(rawMac))
+
+        val asciiMac = "AA:BB:CC:DD:EE:FF\u0000".toByteArray()
+        assertEquals("AA:BB:CC:DD:EE:FF", SonyBleConnector.parseBssid(asciiMac))
+
+        assertNull(SonyBleConnector.parseBssid(byteArrayOf(0x01, 0x02)))
+    }
+
+    @Test
+    fun `extractCc09WifiStatus parses TLV tag 0x0001 with and without length prefix`() {
+        val withLengthPrefix = byteArrayOf(
+            0x08, // total bytes following
+            0x00, 0x02, 0x01, 0x05, // unrelated TLV tag 0x0002
+            0x00, 0x01, 0x01, 0x02, // tag 0x0001 -> state 2 (Launched)
+        )
+        assertEquals(2, SonyBleConnector.extractCc09WifiStatus(withLengthPrefix))
+
+        val directTuple = byteArrayOf(0x00, 0x01, 0x01, 0x01)
+        assertEquals(1, SonyBleConnector.extractCc09WifiStatus(directTuple))
+
+        assertNull(SonyBleConnector.extractCc09WifiStatus(byteArrayOf(0x00, 0x02)))
+    }
+}

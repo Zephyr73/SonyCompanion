@@ -1,6 +1,7 @@
 package com.sonycompanion.core.ptp
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -92,6 +93,7 @@ class MediaSessionActor(
         }
 
         private fun runRemoteTransferViewer(endpoint: PtpEndpoint) {
+            if (done.isCancelled) return
             val fileParam = (item.remoteSlot shl 24) or (item.remoteFileId and 0xFFFF)
             // 1. Fetch 1616x1080 screennail (0x923E type=2) first for instant preview.
             var previewBytes: ByteArray? = null
@@ -110,11 +112,23 @@ class MediaSessionActor(
                 }
             }
 
+            if (done.isCancelled) return
+
             // 2. For JPEGs (<= 35 MB), upgrade to full-resolution JPEG via 0x923D so zoomed previews are never blurry.
             var exifBytes: ByteArray? = null
             if (item.kind == CameraMediaKind.JPEG && fetchFullJpeg && item.sizeBytes in 1L..(35L * 1024 * 1024)) {
                 val out = ByteArrayOutputStream()
-                val ok = downloadRemoteRange(endpoint, item.remoteContentId, fileParam, 0L, item.sizeBytes, item.sizeBytes, out)
+                val ok = runCatching {
+                    streamRemoteTransferRange(
+                        endpoint = endpoint,
+                        item = item,
+                        startOffset = 0L,
+                        length = item.sizeBytes,
+                        destination = out,
+                        isCancelled = { done.isCancelled },
+                    )
+                }.getOrDefault(false)
+                if (done.isCancelled) return
                 if (ok && out.size() > 0) {
                     val full = out.toByteArray()
                     previewBytes = full
@@ -122,11 +136,23 @@ class MediaSessionActor(
                 }
             }
 
+            if (done.isCancelled) return
+
             // 3. For RAW (or if JPEG full download skipped), read 512 KB header via 0x923D for full TIFF/EXIF tags.
             if (exifBytes == null && item.kind != CameraMediaKind.VIDEO && item.sizeBytes > 0L) {
                 val headerLen = minOf(item.sizeBytes, 524_288L)
                 val out = ByteArrayOutputStream()
-                val ok = downloadRemoteRange(endpoint, item.remoteContentId, fileParam, 0L, headerLen, item.sizeBytes, out)
+                val ok = runCatching {
+                    streamRemoteTransferRange(
+                        endpoint = endpoint,
+                        item = item,
+                        startOffset = 0L,
+                        length = headerLen,
+                        destination = out,
+                        isCancelled = { done.isCancelled },
+                    )
+                }.getOrDefault(false)
+                if (done.isCancelled) return
                 if (ok && out.size() > 0) {
                     exifBytes = out.toByteArray()
                     // If 0x923E(2) failed on ARW, check for embedded JPEG preview in the header.
@@ -135,6 +161,8 @@ class MediaSessionActor(
                     }
                 }
             }
+
+            if (done.isCancelled) return
 
             if (previewBytes == null) {
                 previewBytes = cache.get(item) ?: runCatching {
@@ -150,44 +178,9 @@ class MediaSessionActor(
                 error("Preview unavailable for ${item.filename}")
             }
 
-            val meta = if (exifBytes != null) {
-                MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
-            } else {
-                MediaExifMetadata(
-                    dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
-                )
-            }
+            val meta = extractMeta(item, exifBytes)
             Log.d(TAG, "Viewer ${item.filename}: preview=${previewBytes.size}B exif=${exifBytes?.size ?: 0}B hasTags=${meta.hasCameraTags}")
             done.complete(previewBytes to meta)
-        }
-
-        private fun downloadRemoteRange(
-            endpoint: PtpEndpoint,
-            contentId: Int,
-            fileParam: Int,
-            startOffset: Long,
-            length: Long,
-            totalFileSize: Long,
-            out: ByteArrayOutputStream,
-        ): Boolean {
-            var offset = startOffset
-            val end = minOf(startOffset + length, totalFileSize)
-            while (offset < end) {
-                val want = minOf(REMOTE_CHUNK_BYTES, end - offset).toInt()
-                val isLast = (offset + want) >= totalFileSize
-                val sizeParam = if (isLast) want or (1 shl 31) else want
-                var copied = 0L
-                val code = runCatching {
-                    endpoint.streamData(
-                        PtpConstants.OP_SONY_GET_CONTENTS_DATA,
-                        intArrayOf(contentId, fileParam, offset.toInt(), (offset ushr 32).toInt(), sizeParam),
-                        out,
-                    ) { bytes -> copied = bytes }
-                }.getOrNull() ?: return false
-                if (code != PtpConstants.RESP_OK) return false
-                offset += if (copied > 0L) copied else want.toLong()
-            }
-            return true
         }
 
         private fun extractLargestEmbeddedJpeg(bytes: ByteArray): ByteArray? {
@@ -216,6 +209,7 @@ class MediaSessionActor(
         }
 
         private fun runLegacyViewer(endpoint: PtpEndpoint, devInfo: PtpDeviceInfo?) {
+            if (done.isCancelled) return
             var previewBytes: ByteArray? = null
             var exifBytes: ByteArray? = null
             var getObjCode: Int? = null
@@ -229,6 +223,8 @@ class MediaSessionActor(
                     exifBytes = previewBytes
                 }
             }
+
+            if (done.isCancelled) return
 
             if (exifBytes == null && devInfo?.supportsPartialObject == true && item.kind != CameraMediaKind.VIDEO) {
                 val headerLen = minOf(item.sizeBytes, 524_288L).toInt().coerceAtLeast(1)
@@ -245,6 +241,8 @@ class MediaSessionActor(
                     }
                 }
             }
+
+            if (done.isCancelled) return
 
             if (previewBytes == null) {
                 val cached = cache.get(item)
@@ -267,13 +265,7 @@ class MediaSessionActor(
                 }
             }
 
-            val meta = if (exifBytes != null) {
-                MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
-            } else {
-                MediaExifMetadata(
-                    dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
-                )
-            }
+            val meta = extractMeta(item, exifBytes)
             done.complete(previewBytes to meta)
         }
     }
@@ -289,10 +281,20 @@ class MediaSessionActor(
             var savedCount = 0
             var lastError: String? = null
             items.forEachIndexed { idx, item ->
+                if (done.isCancelled) return
                 onItemStart(idx, item)
                 val res = saveItem(item) { out ->
                     if (item.isRemoteTransfer) {
-                        downloadRemoteTransferFile(endpoint, item, out)
+                        if (item.sizeBytes <= 0L) error("Unknown file size for ${item.filename}")
+                        val ok = streamRemoteTransferRange(
+                            endpoint = endpoint,
+                            item = item,
+                            startOffset = 0L,
+                            length = item.sizeBytes,
+                            destination = out,
+                            throwOnError = true,
+                        )
+                        if (!ok) error("GetContentsData(${item.filename}) aborted")
                     } else {
                         val code = endpoint.streamData(PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
                         if (code != PtpConstants.RESP_OK) {
@@ -307,38 +309,6 @@ class MediaSessionActor(
                 }
             }
             done.complete(savedCount to lastError)
-        }
-
-        private fun downloadRemoteTransferFile(endpoint: PtpEndpoint, item: CameraMediaItem, out: OutputStream) {
-            val fileParam = (item.remoteSlot shl 24) or (item.remoteFileId and 0xFFFF)
-            val totalSize = item.sizeBytes
-            if (totalSize <= 0L) error("Unknown file size for ${item.filename}")
-            var offset = 0L
-            while (offset < totalSize) {
-                val want = minOf(REMOTE_CHUNK_BYTES, totalSize - offset).toInt()
-                val isLast = offset + want >= totalSize
-                val sizeParam = if (isLast) want or (1 shl 31) else want
-                var copied = 0L
-                val code = endpoint.streamData(
-                    PtpConstants.OP_SONY_GET_CONTENTS_DATA,
-                    intArrayOf(
-                        item.remoteContentId,
-                        fileParam,
-                        offset.toInt(),
-                        (offset ushr 32).toInt(),
-                        sizeParam,
-                    ),
-                    out,
-                ) { bytes -> copied = bytes }
-                if (code != PtpConstants.RESP_OK) {
-                    error("GetContentsData(${item.filename}) returned 0x%04X".format(code))
-                }
-                if (copied <= 0L) {
-                    offset += want
-                } else {
-                    offset += copied
-                }
-            }
         }
     }
 
@@ -358,6 +328,9 @@ class MediaSessionActor(
 
     private val sessionGeneration = AtomicInteger(0)
     private val closeRequested = AtomicBoolean(false)
+    private val sessionOpenFlag = AtomicBoolean(false)
+
+    val hasActiveSession: Boolean get() = sessionOpenFlag.get()
 
     // Active actor state (only touched on actor thread)
     private var activeEndpoint: PtpEndpoint? = null
@@ -401,6 +374,7 @@ class MediaSessionActor(
             // Priority 1: Immediate tasks (viewer, downloads, session switch)
             val imm = immediateQueue.poll()
             if (imm != null) {
+                if (imm.done.isCancelled) continue
                 try {
                     imm.run(activeEndpoint, activeDevInfo)
                 } catch (t: Throwable) {
@@ -672,6 +646,7 @@ class MediaSessionActor(
     private fun closeActiveEndpoint() {
         val ep = activeEndpoint
         activeEndpoint = null
+        sessionOpenFlag.set(false)
         activeDevInfo = null
         isRemoteTransferMode = false
         remoteSlots.clear()
@@ -711,6 +686,7 @@ class MediaSessionActor(
                     if (gen != sessionGeneration.get()) return@CustomSessionTask Unit
                     val (ep, source) = openEndpoint()
                     activeEndpoint = ep
+                    sessionOpenFlag.set(true)
                     activeDevInfo = source.devInfo
                     activeGen = gen
                     scannedItems = mutableListOf()
@@ -751,6 +727,33 @@ class MediaSessionActor(
         deferred.await()
     }
 
+    /**
+     * Re-opens the underlying transport endpoint without clearing or re-scanning the
+     * already-loaded media catalog (used after temporarily yielding the camera's single PTP link).
+     */
+    suspend fun reattachEndpoint(
+        openEndpoint: () -> Pair<PtpEndpoint, MediaSessionSource>,
+    ) {
+        val deferred = CompletableDeferred<Any?>()
+        immediateQueue.add(
+            CustomSessionTask(
+                block = { _ ->
+                    if (!sessionOpenFlag.get()) {
+                        val (ep, source) = openEndpoint()
+                        activeEndpoint = ep
+                        activeDevInfo = source.devInfo
+                        sessionOpenFlag.set(true)
+                        Log.i(TAG, "Reattached media endpoint ${ep.label}")
+                    }
+                    Unit
+                },
+                done = deferred,
+            ),
+        )
+        wakeup.trySend(Unit)
+        deferred.await()
+    }
+
     fun updateVisibleItems(items: List<CameraMediaItem>) {
         visibleItemsRef.set(items)
         wakeup.trySend(Unit)
@@ -765,8 +768,13 @@ class MediaSessionActor(
         val deferred = CompletableDeferred<Any?>()
         immediateQueue.add(ViewerTask(item, fetchFullJpeg, thumbnailCache, onQuickPreview, deferred))
         wakeup.trySend(Unit)
-        return runCatching {
-            deferred.await() as Pair<ByteArray?, MediaExifMetadata>
+        return try {
+            Result.success(deferred.await() as Pair<ByteArray?, MediaExifMetadata>)
+        } catch (e: CancellationException) {
+            deferred.cancel()
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -779,15 +787,19 @@ class MediaSessionActor(
         val deferred = CompletableDeferred<Any?>()
         immediateQueue.add(DownloadBatchTask(items, onItemStart, saveItem, deferred))
         wakeup.trySend(Unit)
-        return runCatching {
+        return try {
             deferred.await() as Pair<Int, String?>
-        }.getOrElse { err ->
-            0 to (err.message ?: "Download failed")
+        } catch (e: CancellationException) {
+            deferred.cancel()
+            throw e
+        } catch (t: Throwable) {
+            0 to (t.message ?: "Download failed")
         }
     }
 
     fun closeSession() {
         sessionGeneration.incrementAndGet()
+        sessionOpenFlag.set(false)
         visibleItemsRef.set(emptyList())
         closeRequested.set(true)
         wakeup.trySend(Unit)
@@ -800,5 +812,54 @@ class MediaSessionActor(
         private const val REMOTE_WINDOW_DATES = 8
         private const val DAY_MS = 86_400_000L
         private const val REMOTE_CHUNK_BYTES = 4L * 1024 * 1024
+
+        private fun streamRemoteTransferRange(
+            endpoint: PtpEndpoint,
+            item: CameraMediaItem,
+            startOffset: Long,
+            length: Long,
+            destination: OutputStream,
+            isCancelled: () -> Boolean = { false },
+            throwOnError: Boolean = false,
+        ): Boolean {
+            val fileParam = (item.remoteSlot shl 24) or (item.remoteFileId and 0xFFFF)
+            val totalFileSize = item.sizeBytes
+            var offset = startOffset
+            val end = minOf(startOffset + length, totalFileSize)
+            while (offset < end) {
+                if (isCancelled()) return false
+                val want = minOf(REMOTE_CHUNK_BYTES, end - offset).toInt()
+                val isLast = (offset + want) >= totalFileSize
+                val sizeParam = if (isLast) want or (1 shl 31) else want
+                var copied = 0L
+                val code = endpoint.streamData(
+                    PtpConstants.OP_SONY_GET_CONTENTS_DATA,
+                    intArrayOf(
+                        item.remoteContentId,
+                        fileParam,
+                        offset.toInt(),
+                        (offset ushr 32).toInt(),
+                        sizeParam,
+                    ),
+                    destination,
+                ) { bytes -> copied = bytes }
+                if (code != PtpConstants.RESP_OK) {
+                    if (throwOnError) error("GetContentsData(${item.filename}) returned 0x%04X".format(code))
+                    return false
+                }
+                offset += if (copied > 0L) copied else want.toLong()
+            }
+            return true
+        }
+
+        private fun extractMeta(item: CameraMediaItem, exifBytes: ByteArray?): MediaExifMetadata {
+            return if (exifBytes != null) {
+                MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
+            } else {
+                MediaExifMetadata(
+                    dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
+                )
+            }
+        }
     }
 }

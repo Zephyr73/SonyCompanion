@@ -64,11 +64,48 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Build APK
-        run: ./gradlew :app:assembleDebug -PVERSION_PATCH=${{ steps.version.outputs.patch }} --stacktrace --no-daemon
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
 
-      - name: Prepare release APK
+      - name: Configure release signing (if secrets are set)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${RUNNER_TEMP}/release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release signing secrets (ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS) are not configured. Building debug APK fallback — in-app updates require consistent release signing."
+          fi
+
+      - name: Build release APK
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          SIGNING_STORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PVERSION_PATCH=${{ steps.version.outputs.patch }} \
+            -PGITHUB_REPO=${{ github.repository }} \
+            --stacktrace --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk"
+
+      - name: Build debug APK (fallback when signing secrets unset)
+        if: steps.signing.outputs.signed != 'true'
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PVERSION_PATCH=${{ steps.version.outputs.patch }} \
+            -PGITHUB_REPO=${{ github.repository }} \
+            --stacktrace --no-daemon
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk"
 
@@ -85,8 +122,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.name }}"
+          VER="${{ steps.version.outputs.name }}"
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          awk -v tag="$TAG" -v ver="$VER" '
+            BEGIN { capture = 0 }
+            /^## \[/ {
+              if (capture) exit
+              if (index($0, "[" tag "]") || index($0, "[" ver "]")) {
+                capture = 1
+                next
+              }
+            }
+            capture { print }
+          ' CHANGELOG.md > "$NOTES_FILE" || true
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk" --clobber
+          elif [ -s "$NOTES_FILE" ]; then
+            gh release create "$TAG" "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk" \
+              --title "SonyCompanion ${TAG}" \
+              --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk" \
               --title "SonyCompanion ${TAG}" \

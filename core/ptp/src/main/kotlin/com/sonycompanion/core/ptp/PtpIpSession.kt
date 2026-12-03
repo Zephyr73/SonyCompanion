@@ -1,7 +1,5 @@
 package com.sonycompanion.core.ptp
 
-import com.jcraft.jsch.HostKey
-import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
@@ -11,8 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
@@ -145,11 +141,7 @@ class PtpIpSession {
             val devInfo = runCatching {
                 executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
             }.getOrNull()
-            val supportsRemoteTransfer = devInfo != null &&
-                (PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported &&
-                (PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA.toInt() and 0xFFFF) in devInfo.operationsSupported
+            val supportsRemoteTransfer = devInfo?.supportsRemoteTransfer == true
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
                 trySonySdioHandshake(ip)
@@ -199,211 +191,6 @@ class PtpIpSession {
         }
     }
 
-    suspend fun listCameraMedia(
-        config: WifiPtpConfig,
-        onBatchLoaded: suspend (List<CameraMediaItem>) -> Unit = {},
-    ): Result<List<CameraMediaItem>> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            runCatching {
-                openPtpIpWithRetry(config).use { ip ->
-                    activeConnection = ip
-                    try {
-                        ensureSessionOpen(ip)
-                        val storageIds = fetchStorageIds(ip)
-                        val handles = collectAllHandles(ip, storageIds)
-
-                        // Pass 1: Fast ObjectInfo catalog in reverse order (newest first) so items appear right away.
-                        val items = mutableListOf<CameraMediaItem>()
-                        val seen = HashSet<Int>()
-                        var pendingEmit = 0
-                        for (handle in handles.reversed()) {
-                            currentCoroutineContext().ensureActive()
-                            if (!seen.add(handle)) continue
-                            val infoResp = runCatching {
-                                executeCommand(ip, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(handle))
-                            }.getOrNull() ?: continue
-                            val infoData = infoResp.data ?: continue
-                            val parsed = PtpObjectParser.parseObjectInfo(handle, infoData) ?: continue
-                            if (parsed.objectFormat == PtpConstants.FORMAT_ASSOCIATION) continue
-
-                            items.add(parsed)
-                            pendingEmit++
-                            if (pendingEmit >= 40) {
-                                onBatchLoaded(items.toList())
-                                pendingEmit = 0
-                            }
-                        }
-                        items.sortByDescending { it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) } }
-                        if (pendingEmit > 0 || items.isNotEmpty()) {
-                            onBatchLoaded(items.toList())
-                        }
-
-                        // Pass 2: Stream thumbnails progressively over the same open PTP/IP socket.
-                        var thumbBatch = 0
-                        var thumbSuccessCount = 0
-                        var firstThumbErr: Int? = null
-                        var firstThumbHeadHex: String? = null
-                        for (i in items.indices) {
-                            currentCoroutineContext().ensureActive()
-                            val item = items[i]
-                            if (item.kind == CameraMediaKind.OTHER) continue
-                            val thumbResp = runCatching {
-                                executeCommand(ip, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle))
-                            }.getOrNull()
-                            val thumbBytes = thumbResp?.data
-                            if (thumbResp != null && thumbResp.responseCode != PtpConstants.RESP_OK && firstThumbErr == null) {
-                                firstThumbErr = thumbResp.responseCode
-                            }
-                            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                                if (firstThumbHeadHex == null) {
-                                    firstThumbHeadHex = thumbBytes.take(4).joinToString("") { "%02X".format(it) }
-                                }
-                                items[i] = item.copy(thumbnailBytes = thumbBytes)
-                                thumbSuccessCount++
-                                thumbBatch++
-                                if (thumbBatch >= 4) {
-                                    onBatchLoaded(items.toList())
-                                    thumbBatch = 0
-                                }
-                            }
-                        }
-                        if (thumbBatch > 0) {
-                            onBatchLoaded(items.toList())
-                        }
-                        if (thumbSuccessCount == 0 && (firstThumbErr != null || items.isNotEmpty())) {
-                            error(
-                                "Loaded ${items.size} files, 0 thumbnails (0x100A code=${
-                                    firstThumbErr?.let { "0x%04X".format(it) } ?: "empty"
-                                }, hdr=$firstThumbHeadHex)",
-                            )
-                        }
-                        items.toList()
-                    } finally {
-                        closeMediaSessionQuietly(ip)
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Streams multiple objects in a single open SSH + PTP/IP session so we don't re-handshake
-     * SSH port 22 and PTP/IP InitCommand for every photo/video.
-     */
-    suspend fun downloadObjects(
-        config: WifiPtpConfig,
-        items: List<CameraMediaItem>,
-        onItemStart: (index: Int, item: CameraMediaItem) -> Unit,
-        saveItem: suspend (item: CameraMediaItem, writer: suspend (OutputStream) -> Unit) -> Result<Unit>,
-    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            var savedCount = 0
-            var lastError: String? = null
-            try {
-                openPtpIpWithRetry(config).use { ip ->
-                    activeConnection = ip
-                    try {
-                        ensureSessionOpen(ip)
-                        prepareSonyMediaMode(ip)
-                        items.forEachIndexed { idx, item ->
-                            onItemStart(idx, item)
-                            val res = saveItem(item) { out ->
-                                val code = streamCommandData(ip, PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
-                                if (code != PtpConstants.RESP_OK) {
-                                    error("GetObject(${item.filename}) returned 0x%04X".format(code))
-                                }
-                            }
-                            if (res.isSuccess) {
-                                savedCount++
-                            } else {
-                                lastError = res.exceptionOrNull()?.message ?: "Save failed"
-                            }
-                        }
-                    } finally {
-                        closeMediaSessionQuietly(ip)
-                    }
-                }
-            } catch (t: Throwable) {
-                lastError = t.message ?: "Wi-Fi transfer failed"
-            }
-            savedCount to lastError
-        }
-    }
-
-    suspend fun fetchViewerData(
-        config: WifiPtpConfig,
-        item: CameraMediaItem,
-        fetchFullJpeg: Boolean = true,
-    ): Result<Pair<ByteArray?, MediaExifMetadata>> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            runCatching {
-                openPtpIpWithRetry(config).use { ip ->
-                    activeConnection = ip
-                    try {
-                        ensureSessionOpen(ip)
-                        val devInfo = runCatching {
-                            executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
-                        }.getOrNull()
-                        prepareSonyMediaMode(ip)
-
-                        var previewBytes: ByteArray? = null
-                        var exifBytes: ByteArray? = null
-                        var getObjCode: Int? = null
-
-                        if (item.kind == CameraMediaKind.JPEG && fetchFullJpeg && item.sizeBytes <= 40L * 1024 * 1024) {
-                            val out = ByteArrayOutputStream()
-                            val code = streamCommandData(ip, PtpConstants.OP_GET_OBJECT, intArrayOf(item.objectHandle), out) {}
-                            getObjCode = code
-                            if (code == PtpConstants.RESP_OK && out.size() > 0) {
-                                previewBytes = out.toByteArray()
-                                exifBytes = previewBytes
-                            }
-                        }
-
-                        if (exifBytes == null && devInfo?.supportsPartialObject == true && item.kind != CameraMediaKind.VIDEO) {
-                            val headerLen = minOf(item.sizeBytes, 131_072L).toInt().coerceAtLeast(1)
-                            val partialResp = runCatching {
-                                executeCommand(
-                                    ip,
-                                    PtpConstants.OP_GET_PARTIAL_OBJECT,
-                                    intArrayOf(item.objectHandle, 0, headerLen),
-                                )
-                            }.getOrNull()
-                            if (partialResp?.responseCode == PtpConstants.RESP_OK && partialResp.data != null) {
-                                exifBytes = partialResp.data
-                            }
-                        }
-
-                        if (previewBytes == null) {
-                            val thumbResp = runCatching {
-                                executeCommand(ip, PtpConstants.OP_GET_THUMB, intArrayOf(item.objectHandle))
-                            }.getOrNull()
-                            previewBytes = item.thumbnailBytes ?: thumbResp?.data
-                            if (exifBytes == null) exifBytes = previewBytes
-                            if (previewBytes == null) {
-                                error(
-                                    "Preview unavailable (GetObject=${getObjCode?.let { "0x%04X".format(it) } ?: "-"}, " +
-                                        "GetThumb=${thumbResp?.let { "0x%04X".format(it.responseCode) } ?: "-"})",
-                                )
-                            }
-                        }
-
-                        val meta = if (exifBytes != null) {
-                            MediaMetadataExtractor.extract(exifBytes, item.width, item.height)
-                        } else {
-                            MediaExifMetadata(
-                                dimensions = if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null,
-                            )
-                        }
-                        previewBytes to meta
-                    } finally {
-                        closeMediaSessionQuietly(ip)
-                    }
-                }
-            }
-        }
-    }
-
     suspend fun probeContentsProtocol(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             runCatching {
@@ -434,20 +221,6 @@ class PtpIpSession {
                 }
             }
         }
-        }
-    }
-
-    suspend fun downloadObject(
-        config: WifiPtpConfig,
-        objectHandle: Int,
-        destination: OutputStream,
-        onProgress: (bytesCopied: Long) -> Unit = {},
-    ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            openPtpIp(config).use { ip ->
-                ensureSessionOpen(ip)
-                streamCommandData(ip, PtpConstants.OP_GET_OBJECT, intArrayOf(objectHandle), destination, onProgress)
-            }
         }
     }
 
@@ -601,44 +374,24 @@ class PtpIpSession {
         runCatching { executeCommand(ip, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0)) }
     }
 
-    private fun collectAllHandles(ip: OpenIpConnection, storageIds: List<Int>): List<Int> {
-        val allHandles = mutableListOf<Int>()
-        for (storageId in storageIds) {
-            // 0x00000000 returns all objects across all folders in storage.
-            val allResp = runCatching {
-                executeCommand(ip, PtpConstants.OP_GET_OBJECT_HANDLES, intArrayOf(storageId, 0x00000000, 0x00000000))
-            }.getOrNull()
-            val handles = allResp?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-            if (handles.isNotEmpty()) {
-                allHandles.addAll(handles)
-                continue
-            }
-
-            // Fallback: walk from root directory (0xFFFFFFFF) if camera requires per-folder traversal.
-            val queue = ArrayDeque<Int>()
-            queue.addLast(0xFFFFFFFF.toInt())
-            val seenFolders = HashSet<Int>()
-            while (queue.isNotEmpty()) {
-                val parent = queue.removeFirst()
-                if (!seenFolders.add(parent)) continue
-                val childData = runCatching {
-                    executeCommand(ip, PtpConstants.OP_GET_OBJECT_HANDLES, intArrayOf(storageId, 0x00000000, parent)).data
-                }.getOrNull() ?: continue
-                val children = PtpObjectParser.parseUint32Array(childData)
-                for (child in children) {
-                    val info = runCatching {
-                        executeCommand(ip, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(child)).data
-                    }.getOrNull()?.let { PtpObjectParser.parseObjectInfo(child, it) }
-                    if (info?.objectFormat == PtpConstants.FORMAT_ASSOCIATION) {
-                        queue.addLast(child)
-                    } else if (info != null) {
-                        allHandles.add(child)
-                    }
-                }
-            }
-        }
-        return allHandles
-    }
+    private fun collectAllHandles(ip: OpenIpConnection, storageIds: List<Int>): List<Int> =
+        PtpObjectParser.collectStorageHandles(
+            storageIds = storageIds,
+            getHandles = { storageId, parentHandle ->
+                runCatching {
+                    executeCommand(
+                        ip,
+                        PtpConstants.OP_GET_OBJECT_HANDLES,
+                        intArrayOf(storageId, 0x00000000, parentHandle),
+                    ).data
+                }.getOrNull()?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            },
+            getObjectInfo = { child ->
+                runCatching {
+                    executeCommand(ip, PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(child)).data
+                }.getOrNull()?.let { PtpObjectParser.parseObjectInfo(child, it) }
+            },
+        )
 
     private fun openPtpIpWithRetry(config: WifiPtpConfig, maxAttempts: Int = 3): OpenIpConnection {
         var lastErr: Throwable? = null
