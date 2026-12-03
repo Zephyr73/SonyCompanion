@@ -19,7 +19,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToInt
 
 enum class SonyRemoteStatus {
     DISCONNECTED,
@@ -136,6 +135,25 @@ class SonyRemoteSession {
             } else {
                 emptyMap()
             }
+            if (props.isNotEmpty()) {
+                val summary = listOf(
+                    PtpConstants.DPC_SONY_EXPOSURE_PROGRAM,
+                    PtpConstants.DPC_SONY_EXPOSURE_MODE,
+                    PtpConstants.DPC_F_NUMBER,
+                    PtpConstants.DPC_SONY_F_NUMBER,
+                    PtpConstants.DPC_SONY_SHUTTER_SPEED,
+                    PtpConstants.DPC_SONY_ISO,
+                    PtpConstants.DPC_SONY_EXPOSURE_COMP,
+                    PtpConstants.DPC_SONY_FOCUS_MODE,
+                    PtpConstants.DPC_SONY_FOCUS_AREA,
+                    PtpConstants.DPC_WHITE_BALANCE,
+                ).mapNotNull { code ->
+                    props[code]?.let { d ->
+                        "0x%04X(gs=%d,en=%d,cur=%s,n=%d)".format(code, d.getSet, d.isEnabled, d.currentValue, d.enumCount)
+                    }
+                }.joinToString(" ")
+                Log.i(TAG, "Connected 0x9209 key props: $summary")
+            }
 
             _state.update {
                 it.copy(
@@ -251,37 +269,86 @@ class SonyRemoteSession {
         rc
     }
 
+    suspend fun triggerHalfPressFocus(): Result<Int> = enqueueOp { endpoint ->
+        if (endpoint == null) error("No active remote camera session")
+        val focusMode = _state.value.extProps[PtpConstants.DPC_SONY_FOCUS_MODE]?.currentValue?.and(0xFFFFL)
+        if (focusMode == 0x0001L) {
+            error("AF is unavailable in Manual Focus (MF)")
+        }
+        val rc = pulseS1FocusLocked(endpoint)
+        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { updated ->
+            _state.update { it.copy(extProps = updated) }
+        }
+        rc
+    }
+
     suspend fun sendTouchFocus(normalizedX: Float, normalizedY: Float): Result<Int> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
-        val x = (normalizedX.coerceIn(0f, 1f) * 639f).roundToInt().coerceIn(0, 639)
-        val y = (normalizedY.coerceIn(0f, 1f) * 479f).roundToInt().coerceIn(0, 479)
-        val packed = ((x and 0xFFFF) shl 16) or (y and 0xFFFF)
-        val payload = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(packed).array()
-
         val props = _state.value.extProps
-        val propCode = when {
-            PtpConstants.DPC_SONY_TOUCH_FOCUS in props -> PtpConstants.DPC_SONY_TOUCH_FOCUS
-            PtpConstants.DPC_SONY_TOUCH_FOCUS_LEGACY in props -> PtpConstants.DPC_SONY_TOUCH_FOCUS_LEGACY
-            else -> PtpConstants.CTRL_SONY_TOUCH_FOCUS
+        val focusMode = props[PtpConstants.DPC_SONY_FOCUS_MODE]?.currentValue?.and(0xFFFFL)
+        if (focusMode == 0x0001L) {
+            error("Touch AF is unavailable in Manual Focus (MF)")
         }
 
+        val payload = SonyRemotePropCodec.packTouchCoordinates(normalizedX, normalizedY)
+
+        // 1. Prefer Sony RemoteTouchOperation (0xD2E4) over ControlDeviceB (0x9207) on modern Alpha bodies.
         var rc = endpoint.sendCommandWithData(
-            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_A,
-            intArrayOf(propCode),
+            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
+            intArrayOf(PtpConstants.CTRL_SONY_REMOTE_TOUCH),
             payload,
         )
+
+        // 2. Fall back to AFAreaPosition (0xD2DC) if RemoteTouchOperation is unsupported/disabled.
         if (rc != PtpConstants.RESP_OK) {
             rc = endpoint.sendCommandWithData(
                 PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                intArrayOf(propCode),
+                intArrayOf(PtpConstants.CTRL_SONY_TOUCH_FOCUS),
                 payload,
             )
+            if (rc != PtpConstants.RESP_OK) {
+                rc = endpoint.sendCommandWithData(
+                    PtpConstants.OP_SONY_SET_CONTROL_DEVICE_A,
+                    intArrayOf(PtpConstants.DPC_SONY_TOUCH_FOCUS),
+                    payload,
+                )
+            }
         }
+
+        // Actively drive S1 half-press AF acquisition so focusing completes visibly right on tap
+        // (essential in AF-S or when Touch Operation only repositions the AF spot).
+        if (rc == PtpConstants.RESP_OK) {
+            pulseS1FocusLocked(endpoint)
+        }
+
         Thread.sleep(60L)
         runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { updated ->
             _state.update { it.copy(extProps = updated) }
         }
         rc
+    }
+
+    private fun pulseS1FocusLocked(endpoint: PtpEndpoint, maxWaitMs: Long = 650L): Int {
+        val downRc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
+        if (downRc != PtpConstants.RESP_OK) return downRc
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        try {
+            Thread.sleep(220L)
+            while (System.currentTimeMillis() < deadline) {
+                val updated = runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()
+                if (updated != null) {
+                    _state.update { it.copy(extProps = updated) }
+                    val focusInd = updated[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
+                    if (focusInd == 2L || focusInd == 5L || focusInd == 6L) {
+                        break
+                    }
+                }
+                Thread.sleep(110L)
+            }
+        } finally {
+            runCatching { sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_UP) }
+        }
+        return downRc
     }
 
     suspend fun disconnect() {
@@ -386,12 +453,14 @@ class SonyRemoteSession {
                 if (err != null) {
                     Log.w(TAG, "Live View transport error ($consecutiveErrors): ${err.message}")
                 }
-                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                val isTransportDrop = err is java.io.IOException
+                val threshold = if (isTransportDrop) MAX_TRANSPORT_ERRORS else MAX_CONSECUTIVE_ERRORS
+                if (consecutiveErrors >= threshold) {
                     val reason = err?.message
                         ?: ptpResult?.let { "Camera returned PTP 0x%04X for Live View".format(it.responseCode) }
                         ?: "Live View stream interrupted"
                     liveViewRequested.set(false)
-                    closeCurrentEndpointLocked()
+                    closeCurrentEndpointLocked(sendCloseSession = !isTransportDrop)
                     _state.update {
                         it.copy(
                             status = SonyRemoteStatus.ERROR,
@@ -423,7 +492,7 @@ class SonyRemoteSession {
 
     private fun enableLiveViewIfSupported(endpoint: PtpEndpoint) {
         val liveViewProp = _state.value.extProps[PtpConstants.DPC_SONY_LIVE_VIEW_STATUS]
-        if (liveViewProp != null && liveViewProp.getSet != 0 && liveViewProp.currentValue == 0L) {
+        if (liveViewProp != null && liveViewProp.isWritable && liveViewProp.currentValue == 0L) {
             val targetVal = liveViewProp.enumValues.firstOrNull { it != 0L } ?: 1L
             val payload = SonyExtPropParser.encodeValue(liveViewProp.dataType, targetVal)
             runCatching {
@@ -451,16 +520,19 @@ class SonyRemoteSession {
         return SonyExtPropParser.parseAll(data).associateBy { it.propCode }
     }
 
-    private fun closeCurrentEndpointLocked() {
+    private fun closeCurrentEndpointLocked(sendCloseSession: Boolean = true) {
         val ep = activeEndpoint ?: return
         activeEndpoint = null
-        runCatching { ep.closeQuietly() }
+        if (sendCloseSession) {
+            runCatching { ep.closeQuietly() }
+        }
         runCatching { ep.close() }
     }
 
     companion object {
         private const val TAG = "SonyRemoteSession"
         private const val MAX_CONSECUTIVE_ERRORS = 15
+        private const val MAX_TRANSPORT_ERRORS = 2
         private const val STREAM_PROP_SYNC_MS = 500L
         private const val IDLE_PROP_SYNC_MS = 1_200L
     }

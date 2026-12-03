@@ -14,7 +14,15 @@ data class SonyExtPropDesc(
     val stepValue: Long? = null,
     val enumCount: Int = 0,
     val enumValues: List<Long> = emptyList(),
-)
+) {
+    /**
+     * Sony `0x9209` `isEnabled` follows `CrPropertyEnableFlag`:
+     * `0 = False`, `1 = True`, `2 = DisplayOnly` (live readout only), `3 = SetOnly`.
+     */
+    val isWritable: Boolean
+        get() = getSet != 0 &&
+            (isEnabled == PtpConstants.PROP_ENABLE_TRUE || isEnabled == PtpConstants.PROP_ENABLE_SET_ONLY)
+}
 
 /**
  * Unpacks Sony's SDIO_GetAllExtDevicePropInfo (0x9209) descriptor stream (including Sony mode 3

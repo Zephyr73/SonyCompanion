@@ -1,9 +1,13 @@
 package com.sonycompanion.core.ptp
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class SonyRemotePropCodecTest {
 
@@ -55,5 +59,51 @@ class SonyRemotePropCodecTest {
         )
         assertEquals(0x8053L, SonyRemotePropCodec.findModeSwitchTarget(desc, toVideo = true))
         assertEquals(0x0001L, SonyRemotePropCodec.findModeSwitchTarget(desc, toVideo = false))
+    }
+
+    @Test
+    fun `displayOnly properties are not writable and block mode switching`() {
+        val displayOnly = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_SONY_EXPOSURE_MODE,
+            dataType = 0x0004,
+            getSet = 1,
+            isEnabled = PtpConstants.PROP_ENABLE_DISPLAY_ONLY,
+            currentValue = 0x0003L,
+            enumValues = listOf(0x0001L, 0x0003L, 0x8053L),
+        )
+        assertFalse(displayOnly.isWritable)
+        assertNull(SonyRemotePropCodec.findModeSwitchTarget(displayOnly, toVideo = true))
+        assertTrue(displayOnly.copy(isEnabled = PtpConstants.PROP_ENABLE_TRUE).isWritable)
+        assertTrue(displayOnly.copy(isEnabled = PtpConstants.PROP_ENABLE_SET_ONLY).isWritable)
+        assertFalse(displayOnly.copy(isEnabled = PtpConstants.PROP_ENABLE_FALSE).isWritable)
+    }
+
+    @Test
+    fun `exposure mode gating hides shutter speed in aperture priority and aperture in shutter priority`() {
+        assertFalse(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_SHUTTER_SPEED, 0x0003L))
+        assertTrue(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_F_NUMBER, 0x0003L))
+
+        assertFalse(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_F_NUMBER, 0x0004L))
+        assertTrue(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_SHUTTER_SPEED, 0x0004L))
+
+        assertFalse(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_F_NUMBER, 0x0002L))
+        assertFalse(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_SHUTTER_SPEED, 0x0002L))
+
+        assertTrue(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_F_NUMBER, 0x0001L))
+        assertTrue(SonyRemotePropCodec.isPropertyEditableForExposureMode(PtpConstants.DPC_SONY_SHUTTER_SPEED, 0x0001L))
+    }
+
+    @Test
+    fun `packTouchCoordinates encodes 640x480 x in upper 16 bits and y in lower 16 bits little endian`() {
+        val zero = SonyRemotePropCodec.packTouchCoordinates(0f, 0f)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 0), zero)
+
+        val max = SonyRemotePropCodec.packTouchCoordinates(1f, 1f)
+        val packedMax = ByteBuffer.wrap(max).order(ByteOrder.LITTLE_ENDIAN).int
+        assertEquals((639 shl 16) or 479, packedMax)
+
+        val center = SonyRemotePropCodec.packTouchCoordinates(0.5f, 0.5f)
+        val packedCenter = ByteBuffer.wrap(center).order(ByteOrder.LITTLE_ENDIAN).int
+        assertEquals((320 shl 16) or 240, packedCenter)
     }
 }

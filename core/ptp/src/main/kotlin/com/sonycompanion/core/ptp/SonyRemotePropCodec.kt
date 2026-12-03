@@ -1,5 +1,7 @@
 package com.sonycompanion.core.ptp
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -160,7 +162,7 @@ object SonyRemotePropCodec {
     }
 
     fun findModeSwitchTarget(desc: SonyExtPropDesc?, toVideo: Boolean): Long? {
-        if (desc == null || desc.getSet == 0 || desc.enumValues.isEmpty()) return null
+        if (desc == null || !desc.isWritable || desc.enumValues.isEmpty()) return null
         return if (toVideo) {
             desc.enumValues.firstOrNull { (it and 0xFFFFL) == 0x8053L }
                 ?: desc.enumValues.firstOrNull { (it and 0xFFFFL) == 0x8050L }
@@ -170,5 +172,44 @@ object SonyRemotePropCodec {
                 ?: desc.enumValues.firstOrNull { (it and 0xFFFFL) == 0x0003L }
                 ?: desc.enumValues.firstOrNull { !isMovieMode(it) }
         }
+    }
+
+    /**
+     * Guards exposure properties against cameras that leave enum lists populated on DisplayOnly
+     * properties in semi-auto / auto exposure modes (e.g., Shutter Speed in Aperture Priority).
+     */
+    fun isPropertyEditableForExposureMode(propCode: Int, exposureModeRaw: Long?): Boolean {
+        val mode = exposureModeRaw?.and(0xFFFFL) ?: return true
+        return when (propCode) {
+            PtpConstants.DPC_SONY_SHUTTER_SPEED -> when (mode) {
+                0x0002L, // P
+                0x0003L, // A
+                0x8000L, 0x8001L, // Auto / Auto+
+                0x8050L, 0x8051L, 0x8054L, // Movie P / A / Auto
+                0x8055L, 0x8056L, 0x8059L -> false // S&Q P / A / Auto
+                else -> true
+            }
+            PtpConstants.DPC_SONY_F_NUMBER,
+            PtpConstants.DPC_F_NUMBER -> when (mode) {
+                0x0002L, // P
+                0x0004L, // S
+                0x8000L, 0x8001L, // Auto / Auto+
+                0x8050L, 0x8052L, 0x8054L, // Movie P / S / Auto
+                0x8055L, 0x8057L, 0x8059L -> false // S&Q P / S / Auto
+                else -> true
+            }
+            else -> true
+        }
+    }
+
+    /**
+     * Packs normalized `(0..1, 0..1)` coordinates into Sony's `UInt32` `(x << 16) | y`
+     * over `X = 0..639`, `Y = 0..479` (little-endian on wire).
+     */
+    fun packTouchCoordinates(normalizedX: Float, normalizedY: Float): ByteArray {
+        val x = (normalizedX.coerceIn(0f, 1f) * 639f).roundToInt().coerceIn(0, 639)
+        val y = (normalizedY.coerceIn(0f, 1f) * 479f).roundToInt().coerceIn(0, 479)
+        val packed = ((x and 0xFFFF) shl 16) or (y and 0xFFFF)
+        return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(packed).array()
     }
 }

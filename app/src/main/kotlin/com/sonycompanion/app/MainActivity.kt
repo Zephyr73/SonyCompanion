@@ -1,6 +1,7 @@
 package com.sonycompanion.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,14 +25,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
@@ -45,6 +49,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +62,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sonycompanion.core.model.CreativeLookPreset
@@ -98,6 +106,14 @@ private enum class AppTab(val label: String) {
     SETTINGS("Settings"),
 }
 
+private fun tabIcon(tab: AppTab) = when (tab) {
+    AppTab.CAMERA -> Icons.Default.Bluetooth
+    AppTab.LIVE -> Icons.Default.Videocam
+    AppTab.TRANSFER -> Icons.Default.PhotoLibrary
+    AppTab.LOOKS -> Icons.Default.Palette
+    AppTab.SETTINGS -> Icons.Default.Settings
+}
+
 private enum class EditorApplyWarning {
     WIFI_NOT_CONNECTED,
     USB_NOT_CONNECTED,
@@ -120,6 +136,25 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     val liveView by vm.liveView.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isLandscapeLive = isLandscape && selectedTab == AppTab.LIVE
+
+    LaunchedEffect(selectedTab) {
+        vm.setLiveTabActive(selectedTab == AppTab.LIVE)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> vm.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(diagnostics.statusBanner) {
         val msg = diagnostics.statusBanner ?: return@LaunchedEffect
@@ -127,12 +162,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
         vm.clearBanner()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SonyAlphaPalette.ObsidianBg),
-    ) {
-        // Minimal top camera bar
+    val topHeaderBar: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -184,13 +214,10 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             }
             AlphaDivider()
         }
+    }
 
-        // Main screen body with crisp crossfade
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
+    val mainBody: @Composable (Modifier) -> Unit = { bodyModifier ->
+        Box(modifier = bodyModifier) {
             Crossfade(
                 targetState = selectedTab,
                 animationSpec = tween(160),
@@ -233,6 +260,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         onTriggerShutter = vm::triggerShutter,
                         onToggleMovieRec = vm::toggleMovieRecording,
                         onTapToFocus = vm::tapToFocus,
+                        onHalfPressFocus = vm::triggerHalfPressFocus,
                     )
 
                     AppTab.TRANSFER -> TransferScreen(
@@ -338,65 +366,138 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
 
-        // Sharp Sony bottom navigation bar
-        Column(
+    if (isLandscapeLive) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(SonyAlphaPalette.PanelDark)
-                .navigationBarsPadding(),
+                .fillMaxSize()
+                .background(SonyAlphaPalette.ObsidianBg)
+                .safeDrawingPadding(),
         ) {
-            AlphaDivider()
-            Row(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .width(48.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.PanelDark),
+                verticalArrangement = Arrangement.SpaceEvenly,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 AppTab.entries.forEach { tab ->
                     val selected = selectedTab == tab
-                    val icon = when (tab) {
-                        AppTab.CAMERA -> Icons.Default.Bluetooth
-                        AppTab.LIVE -> Icons.Default.Videocam
-                        AppTab.TRANSFER -> Icons.Default.PhotoLibrary
-                        AppTab.LOOKS -> Icons.Default.Palette
-                        AppTab.SETTINGS -> Icons.Default.Settings
-                    }
                     val tabBg by animateColorAsState(
                         targetValue = if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark,
                         animationSpec = tween(150),
-                        label = "tabBg",
+                        label = "railTabBg",
                     )
                     val indicatorColor by animateColorAsState(
                         targetValue = if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent,
                         animationSpec = tween(150),
-                        label = "tabIndicator",
+                        label = "railTabIndicator",
                     )
-                    Column(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { selectedTab = tab }
-                            .background(tabBg),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .fillMaxWidth()
+                            .background(tabBg)
+                            .clickable { selectedTab = tab },
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
+                                .width(2.dp)
+                                .fillMaxHeight()
                                 .background(indicatorColor),
                         )
-                        Column(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = icon,
+                                imageVector = tabIcon(tab),
                                 contentDescription = tab.label,
                                 modifier = Modifier.size(19.dp),
                                 tint = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
                             )
-                            Text(
-                                text = tab.label.uppercase(),
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.HairlineBorder),
+            )
+            mainBody(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SonyAlphaPalette.ObsidianBg),
+        ) {
+            topHeaderBar()
+            mainBody(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SonyAlphaPalette.PanelDark)
+                    .navigationBarsPadding(),
+            ) {
+                AlphaDivider()
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = selectedTab == tab
+                        val tabBg by animateColorAsState(
+                            targetValue = if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark,
+                            animationSpec = tween(150),
+                            label = "tabBg",
+                        )
+                        val indicatorColor by animateColorAsState(
+                            targetValue = if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent,
+                            animationSpec = tween(150),
+                            label = "tabIndicator",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedTab = tab }
+                                .background(tabBg),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(indicatorColor),
                             )
+                            Column(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = tabIcon(tab),
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.size(19.dp),
+                                    tint = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                                )
+                                Text(
+                                    text = tab.label.uppercase(),
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
+                                )
+                            }
                         }
                     }
                 }

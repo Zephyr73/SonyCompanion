@@ -74,6 +74,7 @@ object PtpConstants {
 
     // Sony PTP v3 Creative Look & White Balance Device Property Codes
     const val DPC_WHITE_BALANCE = 0x5005
+    const val DPC_F_NUMBER = 0x5007
     const val DPC_SONY_CREATIVE_LOOK = 0xD0FA
     const val DPC_SONY_CREATIVE_LOOK_CONTRAST = 0xD0FB
     const val DPC_SONY_CREATIVE_LOOK_HIGHLIGHTS = 0xD0FC
@@ -109,9 +110,17 @@ object PtpConstants {
     const val CTRL_SONY_MOVIE_REC = 0xD2C8
     const val CTRL_SONY_AF_ON = 0xD2C9
     const val CTRL_SONY_TOUCH_FOCUS = 0xD2DC
+    const val CTRL_SONY_REMOTE_TOUCH = 0xD2E4
+    const val CTRL_SONY_CANCEL_REMOTE_TOUCH = 0xD2E5
     const val CTRL_SONY_WIFI_POWER_OFF = 0xD2E8
     const val CTRL_SONY_WIFI_DIRECT_MODE_OFF = 0xD308
 
     const val CTRL_BUTTON_UP = 1
     const val CTRL_BUTTON_DOWN = 2
+
+    // Sony 0x9209 CrPropertyEnableFlag values
+    const val PROP_ENABLE_FALSE = 0
+    const val PROP_ENABLE_TRUE = 1
+    const val PROP_ENABLE_DISPLAY_ONLY = 2
+    const val PROP_ENABLE_SET_ONLY = 3
 }

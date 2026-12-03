@@ -207,6 +207,7 @@ data class LiveViewUiState(
     val focusArea: RemotePropHudItem? = null,
     val whiteBalance: RemotePropHudItem? = null,
     val touchFocusPoint: Pair<Float, Float>? = null,
+    val touchFocusLocked: Boolean? = null,
     val activePickerPropCode: Int? = null,
 )
 
@@ -232,6 +233,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var scanMediaJob: Job? = null
     private var viewerLoadJob: Job? = null
     private var liveViewConnectJob: Job? = null
+    private var touchFocusClearJob: Job? = null
+    private var isLiveTabVisible: Boolean = false
+    private var liveViewManuallyPausedOnTab: Boolean = false
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     private var activeWifiNetwork: Network? = null
     private var lastResolvedWifiHost: String? = null
@@ -315,6 +319,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Stop all Wi-Fi / Live View / Transfer sessions if BLE disconnects (e.g., camera powered off).
+        viewModelScope.launch {
+            var wasBleConnected = false
+            bleConnector.state
+                .map { it.isConnected || it.connectedAddress != null }
+                .distinctUntilChanged()
+                .collect { active ->
+                    if (active) {
+                        wasBleConnected = true
+                    } else if (wasBleConnected) {
+                        wasBleConnected = false
+                        stopAllCameraConnections(disconnectBle = true)
+                    }
+                }
+        }
+
         // Automatically pre-fill the camera's built-in Wi-Fi Hotspot SSID/password when read via bonded BLE (0xCC06/0xCC07),
         // without overwriting an explicit Shared Wi-Fi / Phone Hotspot ('auto') configuration.
         viewModelScope.launch {
@@ -371,21 +391,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Observe SonyRemoteSession state and decode Live View JPEG frames off the UI thread.
         viewModelScope.launch {
+            var prevRemoteStatus = SonyRemoteStatus.DISCONNECTED
             remoteSession.state.collect { remote ->
+                if ((prevRemoteStatus == SonyRemoteStatus.CONNECTED || prevRemoteStatus == SonyRemoteStatus.STREAMING) &&
+                    remote.status == SonyRemoteStatus.ERROR
+                ) {
+                    stopAllCameraConnections(disconnectBle = false)
+                }
+                prevRemoteStatus = remote.status
                 val sdioLabel = remote.capabilities?.sdioProtocolVersion?.let {
                     if (it >= PtpConstants.SDIO_PROTOCOL_V3) "SDIO v3" else "SDIO v2"
                 }.orEmpty()
                 val props = remote.extProps
-                val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_MODE] ?: props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
+                val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
                 val modeCur = modeDesc?.currentValue
                 val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
                 val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
                     SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
                 val recState = props[PtpConstants.DPC_SONY_RECORDING_STATE]?.currentValue
                 val battery = props[PtpConstants.DPC_SONY_BATTERY_LEVEL]?.currentValue?.toInt()?.takeIf { it in 0..100 }
+                val focusInd = props[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
+                val apertureDesc = listOfNotNull(
+                    props[PtpConstants.DPC_SONY_F_NUMBER],
+                    props[PtpConstants.DPC_F_NUMBER],
+                ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+                val apertureItem = buildHudItem(apertureDesc, "F", SonyRemotePropCodec::formatAperture, modeCur)
+                val shutterItem = buildHudItem(props[PtpConstants.DPC_SONY_SHUTTER_SPEED], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
+                val isoItem = buildHudItem(props[PtpConstants.DPC_SONY_ISO], "ISO", SonyRemotePropCodec::formatIso, modeCur)
+                val evItem = buildHudItem(props[PtpConstants.DPC_SONY_EXPOSURE_COMP], "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+                val focusModeItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_MODE], "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+                val focusAreaItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_AREA], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
+                val wbItem = buildHudItem(props[PtpConstants.DPC_WHITE_BALANCE], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
+                val editablePropCodes = listOfNotNull(
+                    apertureItem,
+                    shutterItem,
+                    isoItem,
+                    evItem,
+                    focusModeItem,
+                    focusAreaItem,
+                    wbItem,
+                ).filter { it.isEditable }.map { it.propCode }.toSet()
 
                 _liveView.update { cur ->
                     val nextIsDisconnected = remote.status == SonyRemoteStatus.DISCONNECTED
+                    val nextPickerCode = cur.activePickerPropCode?.takeIf {
+                        !nextIsDisconnected && it in editablePropCodes
+                    }
+                    val nextFocusLocked = when {
+                        nextIsDisconnected || cur.touchFocusPoint == null -> null
+                        focusInd == 2L || focusInd == 5L || focusInd == 6L -> true
+                        focusInd == 1L -> false
+                        else -> cur.touchFocusLocked
+                    }
                     cur.copy(
                         status = remote.status,
                         isStreaming = remote.isLiveViewActive,
@@ -403,15 +460,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         modeLabel = modeCur?.let { SonyRemotePropCodec.formatExposureMode(it) }.orEmpty(),
                         isRecording = if (nextIsDisconnected) false else ((recState != null && recState != 0L) || (recState == null && cur.isRecording)),
                         batteryPercent = battery,
-                        aperture = buildHudItem(props[PtpConstants.DPC_SONY_F_NUMBER], "F", SonyRemotePropCodec::formatAperture),
-                        shutterSpeed = buildHudItem(props[PtpConstants.DPC_SONY_SHUTTER_SPEED], "SS", SonyRemotePropCodec::formatShutterSpeed),
-                        iso = buildHudItem(props[PtpConstants.DPC_SONY_ISO], "ISO", SonyRemotePropCodec::formatIso),
-                        exposureComp = buildHudItem(props[PtpConstants.DPC_SONY_EXPOSURE_COMP], "EV", SonyRemotePropCodec::formatExposureComp),
-                        focusMode = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_MODE], "AF", SonyRemotePropCodec::formatFocusMode),
-                        focusArea = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_AREA], "AREA", SonyRemotePropCodec::formatFocusArea),
-                        whiteBalance = buildHudItem(props[PtpConstants.DPC_WHITE_BALANCE], "WB", SonyRemotePropCodec::formatWhiteBalance),
+                        aperture = apertureItem,
+                        shutterSpeed = shutterItem,
+                        iso = isoItem,
+                        exposureComp = evItem,
+                        focusMode = focusModeItem,
+                        focusArea = focusAreaItem,
+                        whiteBalance = wbItem,
                         touchFocusPoint = if (nextIsDisconnected) null else cur.touchFocusPoint,
-                        activePickerPropCode = if (nextIsDisconnected) null else cur.activePickerPropCode,
+                        touchFocusLocked = nextFocusLocked,
+                        activePickerPropCode = nextPickerCode,
                     )
                 }
             }
@@ -505,6 +563,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val settings = _transfer.value.settings
 
         viewModelScope.launch {
+            ensureRemoteSessionClosed()
             _connection.update { it.copy(wifiStatusText = "Turning off camera Wi-Fi…") }
             val completed = withTimeoutOrNull(2_000L) {
                 if (network != null) {
@@ -920,9 +979,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun ensureRemoteSessionClosed() {
+        liveViewConnectJob?.cancel()
+        liveViewConnectJob = null
+        if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+            runCatching { remoteSession.disconnect() }
+        }
+    }
+
     fun probeCreativeLookOverWifiForDiagnostics() {
         closeMediaSessionIfOpen()
         viewModelScope.launch {
+            ensureRemoteSessionClosed()
             appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
             val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
                 appendPtpLog("Wi-Fi probe error: ${err.message}")
@@ -936,6 +1004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun probeWifiContentsProtocolForDiagnostics() {
         closeMediaSessionIfOpen()
         viewModelScope.launch {
+            ensureRemoteSessionClosed()
             appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
             val config = runCatching { resolveWifiPtpConfig(_transfer.value.settings) }.getOrElse { err ->
                 val msg = "Wi-Fi SD probe error: ${err.message}"
@@ -965,6 +1034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            ensureRemoteSessionClosed()
             appendUsbLog("Probing USB SD card / PTP opcodes…", title = "Probe USB SD")
             val res = usbSession.probeContentsProtocol(sonyDev)
             val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
@@ -1624,6 +1694,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         scanMediaJob?.cancel()
         scanMediaJob = viewModelScope.launch {
+            ensureRemoteSessionClosed()
             _transfer.update {
                 it.copy(
                     activeMethod = TransferMethod.USB,
@@ -1687,6 +1758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateTransferSettings(settings)
         scanMediaJob?.cancel()
         scanMediaJob = viewModelScope.launch {
+            ensureRemoteSessionClosed()
             _transfer.update {
                 it.copy(
                     activeMethod = TransferMethod.WIFI,
@@ -1991,8 +2063,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     override fun onLost(network: Network) {
                         if (activeWifiNetwork == network) {
-                            activeWifiNetwork = null
-                            _connection.update { it.copy(activeWifiSsid = null) }
+                            stopAllCameraConnections()
                         }
                     }
 
@@ -2079,6 +2150,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectLiveViewOverWifi() {
+        liveViewManuallyPausedOnTab = false
         closeMediaSessionIfOpen()
         liveViewConnectJob?.cancel()
         liveViewConnectJob = viewModelScope.launch {
@@ -2119,6 +2191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectLiveViewOverUsb() {
+        liveViewManuallyPausedOnTab = false
         closeMediaSessionIfOpen()
         refreshUsbDeviceState()
         val sonyDev = usbProbe.findFirstSonyDevice()
@@ -2166,9 +2239,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectLiveView() {
+        liveViewManuallyPausedOnTab = true
         liveViewConnectJob?.cancel()
         viewModelScope.launch {
             remoteSession.disconnect()
+            if (activeWifiNetwork != null && !mediaActor.hasActiveSession) {
+                releaseWifiNetwork()
+            }
+        }
+    }
+
+    fun setLiveTabActive(active: Boolean) {
+        isLiveTabVisible = active
+        if (active) {
+            maybeAutoConnectLiveView()
+        } else {
+            liveViewManuallyPausedOnTab = false
+            liveViewConnectJob?.cancel()
+            liveViewConnectJob = null
+            viewModelScope.launch {
+                if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                    runCatching { remoteSession.disconnect() }
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        liveViewConnectJob?.cancel()
+        liveViewConnectJob = null
+        viewModelScope.launch {
+            if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                runCatching { remoteSession.disconnect() }
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        if (isLiveTabVisible) {
+            maybeAutoConnectLiveView()
+        }
+    }
+
+    private fun maybeAutoConnectLiveView() {
+        if (liveViewManuallyPausedOnTab) return
+        if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) return
+        if (_liveView.value.isBusy) return
+        val hasWifi = activeWifiNetwork != null || _connection.value.activeWifiSsid != null
+        when {
+            hasWifi -> connectLiveViewOverWifi()
+            _connection.value.isUsbCameraConnected -> {
+                val sonyDev = usbProbe.findFirstSonyDevice() ?: return
+                val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+                if (usbManager.hasPermission(sonyDev)) {
+                    connectLiveViewOverUsb()
+                }
+            }
+        }
+    }
+
+    private fun stopAllCameraConnections(disconnectBle: Boolean = false) {
+        liveViewConnectJob?.cancel()
+        liveViewConnectJob = null
+        scanMediaJob?.cancel()
+        scanMediaJob = null
+        closeMediaSessionIfOpen()
+        releaseWifiNetwork()
+        viewModelScope.launch {
+            if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                runCatching { remoteSession.disconnect() }
+            }
+        }
+        if (disconnectBle) {
+            bleConnector.disconnect()
+            LocationSyncService.stop(app)
         }
     }
 
@@ -2202,14 +2346,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPhotoVideoMode(toVideo: Boolean) {
         val props = remoteSession.state.value.extProps
-        val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_MODE] ?: props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
+        val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
         val target = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo)
         if (modeDesc != null && target != null) {
             setRemotePropValue(modeDesc.propCode, modeDesc.dataType, target)
         } else {
-            // Physical Still/Movie dial cameras (like a6700) may lock software mode switch;
-            // still allow toggling the primary action button between Shutter and Movie Rec!
-            _liveView.update { it.copy(isVideoMode = toVideo) }
+            _liveView.update {
+                it.copy(errorText = "Photo/Video mode is locked by the camera's physical dial.")
+            }
+        }
+    }
+
+    fun triggerHalfPressFocus() {
+        viewModelScope.launch {
+            _liveView.update { it.copy(errorText = null) }
+            remoteSession.triggerHalfPressFocus()
+                .onSuccess { rc ->
+                    if (rc != PtpConstants.RESP_OK) {
+                        _liveView.update {
+                            it.copy(errorText = "AF rejected (0x${rc.toString(16).uppercase()})")
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _liveView.update { it.copy(errorText = err.message ?: "AF failed") }
+                }
         }
     }
 
@@ -2241,11 +2402,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun tapToFocus(normalizedX: Float, normalizedY: Float) {
         val nx = normalizedX.coerceIn(0f, 1f)
         val ny = normalizedY.coerceIn(0f, 1f)
-        _liveView.update { it.copy(touchFocusPoint = nx to ny, errorText = null) }
+        touchFocusClearJob?.cancel()
+        _liveView.update { it.copy(touchFocusPoint = nx to ny, touchFocusLocked = false, errorText = null) }
         viewModelScope.launch {
-            remoteSession.sendTouchFocus(nx, ny).onFailure { err ->
-                _liveView.update { it.copy(errorText = err.message ?: "Touch focus failed") }
-            }
+            remoteSession.sendTouchFocus(nx, ny)
+                .onSuccess { rc ->
+                    if (rc != PtpConstants.RESP_OK) {
+                        _liveView.update {
+                            it.copy(
+                                touchFocusPoint = null,
+                                touchFocusLocked = null,
+                                errorText = "Touch AF rejected (0x${rc.toString(16).uppercase()}) — check Focus Area / dial mode",
+                            )
+                        }
+                    } else {
+                        touchFocusClearJob?.cancel()
+                        touchFocusClearJob = viewModelScope.launch {
+                            kotlinx.coroutines.delay(2_500L)
+                            _liveView.update { it.copy(touchFocusPoint = null, touchFocusLocked = null) }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _liveView.update {
+                        it.copy(
+                            touchFocusPoint = null,
+                            touchFocusLocked = null,
+                            errorText = err.message ?: "Touch focus failed",
+                        )
+                    }
+                }
         }
     }
 
@@ -2253,15 +2439,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         desc: SonyExtPropDesc?,
         label: String,
         formatter: (Long) -> String,
+        exposureModeRaw: Long? = null,
     ): RemotePropHudItem? {
         desc ?: return null
         val cur = desc.currentValue ?: return null
         val options = SonyRemotePropCodec.extractOptions(desc, formatter)
+        val modeAllowsEdit = SonyRemotePropCodec.isPropertyEditableForExposureMode(desc.propCode, exposureModeRaw)
         return RemotePropHudItem(
             propCode = desc.propCode,
             label = label,
             displayValue = formatter(cur),
-            isEditable = desc.getSet != 0 && desc.isEnabled != 0 && options.isNotEmpty(),
+            isEditable = desc.isWritable && modeAllowsEdit && options.size > 1,
             dataType = desc.dataType,
             currentValue = cur,
             options = options,
