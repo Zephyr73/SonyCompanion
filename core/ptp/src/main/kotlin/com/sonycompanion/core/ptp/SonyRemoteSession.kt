@@ -146,10 +146,18 @@ class SonyRemoteSession {
                     PtpConstants.DPC_SONY_EXPOSURE_COMP,
                     PtpConstants.DPC_SONY_FOCUS_MODE,
                     PtpConstants.DPC_SONY_FOCUS_AREA,
+                    PtpConstants.DPC_SONY_RECORDING_STATE,
                     PtpConstants.DPC_WHITE_BALANCE,
                 ).mapNotNull { code ->
                     props[code]?.let { d ->
-                        "0x%04X(gs=%d,en=%d,cur=%s,n=%d)".format(code, d.getSet, d.isEnabled, d.currentValue, d.enumCount)
+                        "0x%04X(gs=%d,en=%d,cur=%s,n=%d,enums=%s)".format(
+                            code,
+                            d.getSet,
+                            d.isEnabled,
+                            d.currentValue,
+                            d.enumCount,
+                            d.enumValues.take(4),
+                        )
                     }
                 }.joinToString(" ")
                 Log.i(TAG, "Connected 0x9209 key props: $summary")
@@ -227,7 +235,16 @@ class SonyRemoteSession {
             payload,
         )
         if (rc == PtpConstants.RESP_OK) {
-            Thread.sleep(50)
+            // Reflect the accepted value immediately in extProps so frame telemetry updates don't flash old values.
+            _state.update { cur ->
+                val existing = cur.extProps[propCode]
+                if (existing != null) {
+                    cur.copy(extProps = cur.extProps + (propCode to existing.copy(currentValue = value)))
+                } else {
+                    cur
+                }
+            }
+            Thread.sleep(120)
             runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
                 _state.update { it.copy(extProps = props) }
             }
@@ -337,10 +354,15 @@ class SonyRemoteSession {
             while (System.currentTimeMillis() < deadline) {
                 val updated = runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()
                 if (updated != null) {
-                    _state.update { it.copy(extProps = updated) }
-                    val focusInd = updated[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
-                    if (focusInd == 2L || focusInd == 5L || focusInd == 6L) {
-                        break
+                    // Only patch focus indication during S1 down; full extProps mid-S1 mark HUD controls DisplayOnly and would flicker the UI.
+                    val ind = updated[PtpConstants.DPC_SONY_FOCUS_INDICATION]
+                    if (ind != null) {
+                        _state.update { cur ->
+                            cur.copy(extProps = cur.extProps + (PtpConstants.DPC_SONY_FOCUS_INDICATION to ind))
+                        }
+                        if (ind.currentValue == 2L || ind.currentValue == 5L || ind.currentValue == 6L) {
+                            break
+                        }
                     }
                 }
                 Thread.sleep(110L)
@@ -533,7 +555,7 @@ class SonyRemoteSession {
         private const val TAG = "SonyRemoteSession"
         private const val MAX_CONSECUTIVE_ERRORS = 15
         private const val MAX_TRANSPORT_ERRORS = 2
-        private const val STREAM_PROP_SYNC_MS = 500L
-        private const val IDLE_PROP_SYNC_MS = 1_200L
+        private const val STREAM_PROP_SYNC_MS = 1_500L
+        private const val IDLE_PROP_SYNC_MS = 1_800L
     }
 }

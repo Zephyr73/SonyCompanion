@@ -23,8 +23,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Videocam
@@ -58,7 +56,6 @@ import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 @Composable
 internal fun ViewfinderCanvas(
@@ -246,38 +243,7 @@ internal fun ViewfinderCanvas(
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
                 }
-                if (state.isStreaming) {
-                    FpsBadge(state.fps, state.latencyMs)
-                }
                 GridToggleButton(showGrid = state.showGrid, onToggleGrid = onToggleGrid)
-            }
-        }
-
-        // Bottom-left protocol badge
-        if (isConnected) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = state.transportLabel,
-                    color = SonyAlphaPalette.TextPrimary,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-                if (state.sdioVersionLabel.isNotBlank()) {
-                    Text(
-                        text = state.sdioVersionLabel,
-                        color = SonyAlphaPalette.AlphaOrange,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
             }
         }
 
@@ -311,20 +277,6 @@ internal fun ModeBadge(label: String) {
             .background(SonyAlphaPalette.PanelDark)
             .border(1.dp, SonyAlphaPalette.HairlineBorder)
             .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
-}
-
-@Composable
-internal fun FpsBadge(fps: Float, latencyMs: Long) {
-    Text(
-        text = "${fps.roundToInt()} FPS · ${latencyMs}ms",
-        color = SonyAlphaPalette.AlphaOrange,
-        fontSize = 11.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = Modifier
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
-            .padding(horizontal = 7.dp, vertical = 4.dp),
     )
 }
 
@@ -470,29 +422,6 @@ internal fun PrimaryActionButton(
 }
 
 @Composable
-internal fun StreamToggleIconButton(
-    isStreaming: Boolean,
-    onClick: () -> Unit,
-    sizeDp: Int = 42,
-) {
-    Box(
-        modifier = Modifier
-            .size(sizeDp.dp)
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = if (isStreaming) Icons.Default.Pause else Icons.Default.PlayArrow,
-            contentDescription = if (isStreaming) "Pause Stream" else "Resume Stream",
-            tint = SonyAlphaPalette.TextPrimary,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
-@Composable
 internal fun DisconnectIconButton(
     onClick: () -> Unit,
     sizeDp: Int = 42,
@@ -510,30 +439,6 @@ internal fun DisconnectIconButton(
             contentDescription = "Disconnect",
             tint = SonyAlphaPalette.TextMuted,
             modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
-@Composable
-internal fun DialModeReadoutPill(
-    isVideoMode: Boolean,
-    modifier: Modifier = Modifier,
-    heightDp: Int = 42,
-) {
-    Box(
-        modifier = modifier
-            .height(heightDp.dp)
-            .background(SonyAlphaPalette.PanelElevated)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = if (isVideoMode) "MOVIE DIAL" else "STILL DIAL",
-            color = SonyAlphaPalette.TextMuted,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
         )
     }
 }

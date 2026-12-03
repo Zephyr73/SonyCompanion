@@ -90,25 +90,35 @@ internal fun PortraitLiveViewLayout(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.isStreaming) {
-                    FpsBadge(state.fps, state.latencyMs)
-                }
                 GridToggleButton(showGrid = state.showGrid, onToggleGrid = onToggleGrid)
             }
         }
 
-        // Interactive Viewfinder Canvas
-        ViewfinderCanvas(
-            state = state,
-            isConnected = isConnected,
-            readOnlySummary = readOnlySummary,
-            showFloatingStats = false,
-            onToggleGrid = onToggleGrid,
-            onTapToFocus = onTapToFocus,
+        // Interactive Viewfinder Canvas with overlaid transient status/error so AF never jumps layout
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-        )
+        ) {
+            ViewfinderCanvas(
+                state = state,
+                isConnected = isConnected,
+                readOnlySummary = readOnlySummary,
+                showFloatingStats = false,
+                onToggleGrid = onToggleGrid,
+                onTapToFocus = onTapToFocus,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (state.errorText != null) {
+                StatusNoticeBox(
+                    text = state.errorText,
+                    isError = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(8.dp),
+                )
+            }
+        }
 
         // Editable Exposure & AF HUD strip (only parameters writable in the current camera mode)
         if (isConnected && editableItems.isNotEmpty()) {
@@ -191,12 +201,8 @@ internal fun PortraitLiveViewLayout(
             }
         }
 
-        if (state.errorText != null || !isConnected) {
-            StatusNoticeBox(text = state.errorText ?: state.statusText, isError = state.errorText != null)
-        }
-
-        // Bottom control deck
         if (!isConnected) {
+            StatusNoticeBox(text = state.statusText, isError = false)
             ConnectActionRow(
                 isUsbAttached = isUsbAttached,
                 isBusy = state.isBusy,
@@ -226,8 +232,6 @@ internal fun PortraitLiveViewLayout(
                             onClick = { onSetPhotoVideoMode(true) },
                         )
                     }
-                } else {
-                    DialModeReadoutPill(isVideoMode = state.isVideoMode)
                 }
 
                 AfFocusButton(
@@ -243,7 +247,6 @@ internal fun PortraitLiveViewLayout(
                     modifier = Modifier.weight(1f),
                 )
 
-                StreamToggleIconButton(isStreaming = state.isStreaming, onClick = onToggleStream)
                 DisconnectIconButton(onClick = onDisconnect)
             }
         }

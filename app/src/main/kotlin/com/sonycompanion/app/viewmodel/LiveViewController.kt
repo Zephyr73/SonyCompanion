@@ -1,6 +1,7 @@
 package com.sonycompanion.app.viewmodel
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.usb.UsbManager
 import com.sonycompanion.app.LiveViewUiState
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Owns the persistent PC Remote Live View session, JPEG frame decoding, exposure/AF property gating,
@@ -35,6 +37,7 @@ internal class LiveViewController(
     private var touchFocusClearJob: Job? = null
     private var isLiveTabVisible: Boolean = false
     private var manuallyPausedOnTab: Boolean = false
+    private val optimisticOverrides = ConcurrentHashMap<Int, Pair<Long, Long>>()
 
     init {
         observeRemoteSession()
@@ -44,6 +47,7 @@ internal class LiveViewController(
     private fun observeRemoteSession() {
         host.scope.launch {
             var prevStatus = SonyRemoteStatus.DISCONNECTED
+            var prevRecValue: Long? = null
             remoteSession.state.collect { remote ->
                 if ((prevStatus == SonyRemoteStatus.CONNECTED || prevStatus == SonyRemoteStatus.STREAMING) &&
                     remote.status == SonyRemoteStatus.ERROR
@@ -61,7 +65,7 @@ internal class LiveViewController(
                 val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
                 val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
                     SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
-                val recState = props[PtpConstants.DPC_SONY_RECORDING_STATE]?.currentValue
+                val recDesc = props[PtpConstants.DPC_SONY_RECORDING_STATE]
                 val battery = props[PtpConstants.DPC_SONY_BATTERY_LEVEL]?.currentValue?.toInt()?.takeIf { it in 0..100 }
                 val focusInd = props[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
                 val apertureDesc = listOfNotNull(
@@ -69,13 +73,13 @@ internal class LiveViewController(
                     props[PtpConstants.DPC_F_NUMBER],
                 ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
 
-                val apertureItem = buildHudItem(apertureDesc, "F", SonyRemotePropCodec::formatAperture, modeCur)
-                val shutterItem = buildHudItem(props[PtpConstants.DPC_SONY_SHUTTER_SPEED], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
-                val isoItem = buildHudItem(props[PtpConstants.DPC_SONY_ISO], "ISO", SonyRemotePropCodec::formatIso, modeCur)
-                val evItem = buildHudItem(props[PtpConstants.DPC_SONY_EXPOSURE_COMP], "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
-                val focusModeItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_MODE], "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
-                val focusAreaItem = buildHudItem(props[PtpConstants.DPC_SONY_FOCUS_AREA], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
-                val wbItem = buildHudItem(props[PtpConstants.DPC_WHITE_BALANCE], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
+                val apertureItem = buildHudItem(applyOptimistic(apertureDesc), "F", SonyRemotePropCodec::formatAperture, modeCur)
+                val shutterItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_SHUTTER_SPEED]), "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
+                val isoItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_ISO]), "ISO", SonyRemotePropCodec::formatIso, modeCur)
+                val evItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_EXPOSURE_COMP]), "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+                val focusModeItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_MODE]), "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+                val focusAreaItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_AREA]), "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
+                val wbItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_WHITE_BALANCE]), "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
 
                 val editablePropCodes = listOfNotNull(
                     apertureItem,
@@ -89,6 +93,27 @@ internal class LiveViewController(
 
                 _state.update { cur ->
                     val nextIsDisconnected = remote.status == SonyRemoteStatus.DISCONNECTED
+                    val nextRecVal = recDesc?.currentValue
+                    val nextIsRecording = when {
+                        nextIsDisconnected -> {
+                            prevRecValue = null
+                            false
+                        }
+                        nextRecVal != null && prevRecValue != null && nextRecVal != prevRecValue -> {
+                            prevRecValue = nextRecVal
+                            resolveIsRecording(recDesc, !cur.isRecording)
+                        }
+                        nextRecVal != null && prevRecValue == null -> {
+                            prevRecValue = nextRecVal
+                            // Only trust initial 0xD21F if camera explicitly uses [0, 1] Not_Recording/Recording enum.
+                            if (0L in recDesc.enumValues && 1L in recDesc.enumValues) {
+                                nextRecVal == 1L
+                            } else {
+                                cur.isRecording
+                            }
+                        }
+                        else -> cur.isRecording
+                    }
                     val nextPickerCode = cur.activePickerPropCode?.takeIf {
                         !nextIsDisconnected && it in editablePropCodes
                     }
@@ -113,7 +138,7 @@ internal class LiveViewController(
                         isVideoMode = if (nextIsDisconnected) false else (cameraVideoMode ?: cur.isVideoMode),
                         canSwitchMode = canSwitch,
                         modeLabel = modeCur?.let { SonyRemotePropCodec.formatExposureMode(it) }.orEmpty(),
-                        isRecording = if (nextIsDisconnected) false else ((recState != null && recState != 0L) || (recState == null && cur.isRecording)),
+                        isRecording = nextIsRecording,
                         batteryPercent = battery,
                         aperture = apertureItem,
                         shutterSpeed = shutterItem,
@@ -133,11 +158,33 @@ internal class LiveViewController(
 
     private fun observeLiveViewFrames() {
         host.scope.launch(Dispatchers.Default) {
+            val bitmapPool = arrayOfNulls<Bitmap>(2)
+            var slot = 0
             remoteSession.liveViewFrames.collect { frame ->
                 if (frame == null) return@collect
-                val bmp = runCatching {
-                    BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size)
-                }.getOrNull() ?: return@collect
+                val candidate = bitmapPool[slot]?.takeIf { !it.isRecycled }
+                val opts = BitmapFactory.Options().apply {
+                    inMutable = true
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    if (candidate != null) {
+                        inBitmap = candidate
+                    }
+                }
+                val bmp = try {
+                    BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size, opts)
+                } catch (_: IllegalArgumentException) {
+                    BitmapFactory.decodeByteArray(
+                        frame.jpegBytes,
+                        0,
+                        frame.jpegBytes.size,
+                        BitmapFactory.Options().apply {
+                            inMutable = true
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        },
+                    )
+                } ?: return@collect
+                bitmapPool[slot] = bmp
+                slot = (slot + 1) and 1
                 _state.update {
                     it.copy(
                         currentFrame = bmp,
@@ -322,21 +369,70 @@ internal class LiveViewController(
     }
 
     fun setPropValue(propCode: Int, dataType: Int, value: Long) {
+        val previousSnapshot = _state.value
+        optimisticOverrides[propCode] = value to (System.currentTimeMillis() + 3_000L)
+        _state.update { cur -> cur.withOptimisticPropValue(propCode, value).copy(errorText = null) }
         host.scope.launch {
-            _state.update { it.copy(isActionBusy = true, errorText = null) }
             remoteSession.setProperty(propCode, dataType, value)
                 .onSuccess { rc ->
                     if (rc != PtpConstants.RESP_OK) {
+                        optimisticOverrides.remove(propCode)
                         _state.update {
-                            it.copy(errorText = "Camera rejected setting (0x%04X)".format(rc))
+                            previousSnapshot.copy(
+                                currentFrame = it.currentFrame,
+                                frameSequence = it.frameSequence,
+                                errorText = "Camera rejected setting (0x%04X)".format(rc),
+                            )
                         }
                     }
                 }
                 .onFailure { err ->
-                    _state.update { it.copy(errorText = err.message ?: "Failed to update setting") }
+                    optimisticOverrides.remove(propCode)
+                    _state.update {
+                        previousSnapshot.copy(
+                            currentFrame = it.currentFrame,
+                            frameSequence = it.frameSequence,
+                            errorText = err.message ?: "Failed to update setting",
+                        )
+                    }
                 }
-            _state.update { it.copy(isActionBusy = false) }
         }
+    }
+
+    private fun applyOptimistic(desc: SonyExtPropDesc?): SonyExtPropDesc? {
+        desc ?: return null
+        val entry = optimisticOverrides[desc.propCode] ?: return desc
+        val (targetVal, expiresAt) = entry
+        val now = System.currentTimeMillis()
+        if (desc.currentValue == targetVal || now >= expiresAt) {
+            optimisticOverrides.remove(desc.propCode, entry)
+            return desc
+        }
+        return desc.copy(currentValue = targetVal)
+    }
+
+    private fun LiveViewUiState.withOptimisticPropValue(propCode: Int, value: Long): LiveViewUiState {
+        fun RemotePropHudItem?.patch(): RemotePropHudItem? {
+            if (this == null || this.propCode != propCode) return this
+            val label = options.firstOrNull { it.rawValue == value }?.label ?: return this
+            return copy(currentValue = value, displayValue = label)
+        }
+        return copy(
+            aperture = aperture.patch(),
+            shutterSpeed = shutterSpeed.patch(),
+            iso = iso.patch(),
+            exposureComp = exposureComp.patch(),
+            focusMode = focusMode.patch(),
+            focusArea = focusArea.patch(),
+            whiteBalance = whiteBalance.patch(),
+        )
+    }
+
+    private fun resolveIsRecording(desc: SonyExtPropDesc?, fallback: Boolean): Boolean {
+        val cur = desc?.currentValue ?: return fallback
+        if (cur == 0L) return false
+        if (cur == 2L) return true
+        return 0L in desc.enumValues
     }
 
     fun setPhotoVideoMode(toVideo: Boolean) {
@@ -384,8 +480,10 @@ internal class LiveViewController(
             _state.update { it.copy(isActionBusy = true, errorText = null) }
             remoteSession.toggleMovieRecording()
                 .onSuccess { rc ->
-                    if (rc == PtpConstants.RESP_OK && remoteSession.state.value.extProps[PtpConstants.DPC_SONY_RECORDING_STATE] == null) {
+                    if (rc == PtpConstants.RESP_OK) {
                         _state.update { it.copy(isRecording = !it.isRecording) }
+                    } else {
+                        _state.update { it.copy(errorText = "Record toggle rejected (0x%04X)".format(rc)) }
                     }
                 }
                 .onFailure { err ->

@@ -212,7 +212,7 @@ internal fun LandscapeLiveViewLayout(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                // Rail header: camera model + stream/disconnect actions
+                // Rail header: camera model + disconnect action
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,20 +227,13 @@ internal fun LandscapeLiveViewLayout(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StreamToggleIconButton(
-                            isStreaming = state.isStreaming,
-                            onClick = onToggleStream,
-                            sizeDp = 30,
-                        )
-                        DisconnectIconButton(
-                            onClick = onDisconnect,
-                            sizeDp = 30,
-                        )
-                    }
+                    DisconnectIconButton(
+                        onClick = onDisconnect,
+                        sizeDp = 30,
+                    )
                 }
 
-                // Mode indicator / switcher
+                // Mode switcher (only when camera permits software Still/Movie switching)
                 if (state.canSwitchMode) {
                     Row(
                         modifier = Modifier
@@ -262,12 +255,6 @@ internal fun LandscapeLiveViewLayout(
                             heightDp = 30,
                         )
                     }
-                } else {
-                    DialModeReadoutPill(
-                        isVideoMode = state.isVideoMode,
-                        modifier = Modifier.fillMaxWidth(),
-                        heightDp = 28,
-                    )
                 }
 
                 // Scrollable editable exposure/focus tiles
