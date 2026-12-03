@@ -44,6 +44,12 @@ interface PtpEndpoint : AutoCloseable {
         expectDataOut: Boolean = false,
     ): PtpResult
 
+    fun sendCommandWithData(
+        opCode: Short,
+        params: IntArray,
+        payload: ByteArray,
+    ): Int
+
     fun streamData(
         opCode: Short,
         params: IntArray,

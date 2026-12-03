@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppTab(val label: String) {
     CAMERA("Camera"),
+    LIVE("Live"),
     TRANSFER("Transfer"),
     LOOKS("Looks"),
     SETTINGS("Settings"),
@@ -115,6 +117,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val transfer by vm.transfer.collectAsStateWithLifecycle()
     val looks by vm.looks.collectAsStateWithLifecycle()
+    val liveView by vm.liveView.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -156,6 +159,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     Text(
                         text = when (selectedTab) {
                             AppTab.CAMERA -> "SONY COMPANION"
+                            AppTab.LIVE -> "LIVE VIEW"
                             AppTab.TRANSFER -> "TRANSFER"
                             AppTab.LOOKS -> "CREATIVE LOOKS"
                             AppTab.SETTINGS -> "SETTINGS"
@@ -212,6 +216,23 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         onDisconnectWifi = vm::disconnectWifiDirect,
                         onConnectWifiQr = vm::connectWifiFromQr,
                         onOpenWifiSettings = { showWifiSettings = true },
+                    )
+
+                    AppTab.LIVE -> LiveViewScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        state = liveView,
+                        isUsbAttached = connection.isUsbCameraConnected,
+                        onConnectWifi = vm::connectLiveViewOverWifi,
+                        onConnectUsb = vm::connectLiveViewOverUsb,
+                        onToggleStream = vm::toggleLiveViewStream,
+                        onDisconnect = vm::disconnectLiveView,
+                        onToggleGrid = vm::toggleLiveViewGrid,
+                        onSelectPropPicker = vm::selectRemotePropPicker,
+                        onSetPropValue = vm::setRemotePropValue,
+                        onSetPhotoVideoMode = vm::setPhotoVideoMode,
+                        onTriggerShutter = vm::triggerShutter,
+                        onToggleMovieRec = vm::toggleMovieRecording,
+                        onTapToFocus = vm::tapToFocus,
                     )
 
                     AppTab.TRANSFER -> TransferScreen(
@@ -331,6 +352,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     val selected = selectedTab == tab
                     val icon = when (tab) {
                         AppTab.CAMERA -> Icons.Default.Bluetooth
+                        AppTab.LIVE -> Icons.Default.Videocam
                         AppTab.TRANSFER -> Icons.Default.PhotoLibrary
                         AppTab.LOOKS -> Icons.Default.Palette
                         AppTab.SETTINGS -> Icons.Default.Settings
