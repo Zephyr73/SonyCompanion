@@ -39,7 +39,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class AppTab(val label: String) {
-    CAMERA("Camera"),
+    CAMERA("Connect"),
     LIVE("Live"),
     TRANSFER("Transfer"),
     LOOKS("Looks"),
@@ -107,7 +107,7 @@ private enum class AppTab(val label: String) {
 }
 
 private fun tabIcon(tab: AppTab) = when (tab) {
-    AppTab.CAMERA -> Icons.Default.Bluetooth
+    AppTab.CAMERA -> Icons.Default.Link
     AppTab.LIVE -> Icons.Default.Videocam
     AppTab.TRANSFER -> Icons.Default.PhotoLibrary
     AppTab.LOOKS -> Icons.Default.Palette
