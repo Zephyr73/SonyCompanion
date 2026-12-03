@@ -3,23 +3,25 @@ name: Android APK & Release
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'README.md'
-      - 'AGENTS.md'
-      - 'CLAUDE.md'
-      - 'GEMINI.md'
-      - '.github/copilot-instructions.md'
-      - 'LICENSE'
-      - 'docs/**'
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/android-apk.yml'
   pull_request:
-    paths-ignore:
-      - 'README.md'
-      - 'AGENTS.md'
-      - 'CLAUDE.md'
-      - 'GEMINI.md'
-      - '.github/copilot-instructions.md'
-      - 'LICENSE'
-      - 'docs/**'
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
 permissions:
