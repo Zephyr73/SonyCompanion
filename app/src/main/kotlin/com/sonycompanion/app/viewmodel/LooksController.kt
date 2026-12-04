@@ -1,7 +1,6 @@
 package com.sonycompanion.app.viewmodel
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import com.sonycompanion.app.CreativeLooksUiState
@@ -13,6 +12,7 @@ import com.sonycompanion.core.database.StarterPresets
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.ptp.ApplyPresetResult
 import com.sonycompanion.core.ptp.WifiPtpConfig
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +29,6 @@ import java.util.UUID
 internal class LooksController(
     private val host: CameraSessionHost,
     private val lookDao: CreativeLookDao,
-    private val prefs: SharedPreferences,
 ) {
     val presets: StateFlow<List<CreativeLookPreset>> = lookDao.observeAll()
         .map { entities -> entities.map { it.toModel() } }
@@ -38,15 +37,17 @@ internal class LooksController(
     private val _state = MutableStateFlow(CreativeLooksUiState())
     val state: StateFlow<CreativeLooksUiState> = _state.asStateFlow()
 
+    private var lookJob: Job? = null
+
     fun seedStarterPresetsIfNeeded() {
         host.scope.launch {
             val existing = lookDao.getAll()
             val hasLegacyStarters = existing.any { it.id in StarterPresets.legacyStarterIds }
-            val starterVersion = prefs.getInt("starter_presets_version", 1)
+            val starterVersion = host.preferencesStore.getStarterPresetsVersion()
             if (existing.isEmpty() || hasLegacyStarters || starterVersion < 2) {
                 StarterPresets.legacyStarterIds.forEach { lookDao.deleteById(it) }
                 lookDao.upsertAll(StarterPresets.defaults().map { CreativeLookPresetEntity.fromModel(it) })
-                prefs.edit().putInt("starter_presets_version", 2).apply()
+                host.preferencesStore.setStarterPresetsVersion(2)
             }
         }
     }
@@ -101,8 +102,9 @@ internal class LooksController(
                 host.requestUsbPermission(usbManager, sonyDev) { probeCreativeLookOnCamera() }
                 return
             }
-            host.scope.launch {
-                host.ensureRemoteSessionClosed()
+            lookJob?.cancel()
+            lookJob = host.scope.launch {
+                host.prepareExclusivePtpSession()
                 _state.update { it.copy(isBusy = true, statusText = "Probing camera Creative Look properties over USB…") }
                 val res = host.usbSession.probeCreativeLookProperties(sonyDev)
                 _state.update {
@@ -114,10 +116,11 @@ internal class LooksController(
                 }
             }
         } else {
-            host.scope.launch {
-                host.ensureRemoteSessionClosed()
+            lookJob?.cancel()
+            lookJob = host.scope.launch {
+                host.prepareExclusivePtpSession()
                 _state.update { it.copy(isBusy = true, statusText = "Connecting over Wi-Fi to probe camera Creative Look properties…") }
-                val config = runCatching { host.resolveWifiPtpConfig(host.getTransferSettings()) }.getOrElse { err ->
+                val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                     _state.update { it.copy(isBusy = false, statusText = err.message ?: "Wi-Fi connection failed") }
                     return@launch
                 }
@@ -211,8 +214,9 @@ internal class LooksController(
                 host.requestUsbPermission(usbManager, sonyDev) { importCreativeLookFromCamera(onLoaded) }
                 return
             }
-            host.scope.launch {
-                host.ensureRemoteSessionClosed()
+            lookJob?.cancel()
+            lookJob = host.scope.launch {
+                host.prepareExclusivePtpSession()
                 _state.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over USB…") }
                 host.usbSession.readCurrentCreativeLook(sonyDev)
                     .onSuccess { imported ->
@@ -229,11 +233,12 @@ internal class LooksController(
                     }
             }
         } else {
-            host.scope.launch {
-                host.ensureRemoteSessionClosed()
+            lookJob?.cancel()
+            lookJob = host.scope.launch {
+                host.prepareExclusivePtpSession()
                 _state.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over Wi-Fi…") }
                 val config = runCatching {
-                    host.resolveWifiPtpConfig(host.getTransferSettings()) { step ->
+                    host.resolveWifiPtpConfig(host.awaitTransferSettings()) { step ->
                         _state.update { it.copy(statusText = step) }
                     }
                 }.getOrElse { err ->
@@ -296,8 +301,9 @@ internal class LooksController(
             }
             val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
             val runUsb = {
-                host.scope.launch {
-                    host.ensureRemoteSessionClosed()
+                lookJob?.cancel()
+                lookJob = host.scope.launch {
+                    host.prepareExclusivePtpSession()
                     _state.update { it.copy(isBusy = true, statusText = statusMessage) }
                     usbOp(sonyDev)
                         .onSuccess { onSuccess("USB", it) }
@@ -312,11 +318,12 @@ internal class LooksController(
             }
             runUsb()
         } else {
-            host.scope.launch {
-                host.ensureRemoteSessionClosed()
+            lookJob?.cancel()
+            lookJob = host.scope.launch {
+                host.prepareExclusivePtpSession()
                 _state.update { it.copy(isBusy = true, statusText = statusMessage) }
                 val config = runCatching {
-                    host.resolveWifiPtpConfig(host.getTransferSettings()) { step ->
+                    host.resolveWifiPtpConfig(host.awaitTransferSettings()) { step ->
                         _state.update { it.copy(statusText = step) }
                     }
                 }.getOrElse { err ->

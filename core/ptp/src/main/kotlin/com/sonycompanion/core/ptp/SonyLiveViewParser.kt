@@ -5,12 +5,16 @@ import java.nio.ByteOrder
 
 /**
  * Parsed Live View frame returned by Sony `GetObject(0xFFFFC002)`.
+ *
+ * Uses [jpegOffset] and [jpegLength] into [jpegBytes] to avoid copying ~100 KB per frame at 30fps.
  */
 data class SonyLiveViewFrame(
     val sequenceNumber: Long,
     val jpegBytes: ByteArray,
     val timestampMs: Long,
     val headerSize: Int = 0,
+    val jpegOffset: Int = 0,
+    val jpegLength: Int = jpegBytes.size,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -18,6 +22,8 @@ data class SonyLiveViewFrame(
         return sequenceNumber == other.sequenceNumber &&
             timestampMs == other.timestampMs &&
             headerSize == other.headerSize &&
+            jpegOffset == other.jpegOffset &&
+            jpegLength == other.jpegLength &&
             jpegBytes.contentEquals(other.jpegBytes)
     }
 
@@ -26,9 +32,18 @@ data class SonyLiveViewFrame(
         result = 31 * result + jpegBytes.contentHashCode()
         result = 31 * result + timestampMs.hashCode()
         result = 31 * result + headerSize
+        result = 31 * result + jpegOffset
+        result = 31 * result + jpegLength
         return result
     }
 }
+
+data class JpegSlice(
+    val buffer: ByteArray,
+    val offset: Int,
+    val length: Int,
+    val headerSize: Int,
+)
 
 /**
  * Parses Sony `0xFFFFC002` Live View payloads across BIONZ X (PTP v2) and BIONZ XR (PTP v3, e.g. a6700).
@@ -36,19 +51,14 @@ data class SonyLiveViewFrame(
 object SonyLiveViewParser {
 
     /**
-     * Extracts the JPEG payload from a Sony `GetObject(0xFFFFC002)` response buffer.
-     *
-     * Supports:
-     * 1. Sony's standard 8-byte+ header (`[uint32 jpegOffset][uint32 jpegSize][optional metadata][JPEG]`).
-     * 2. Raw JPEG payloads starting directly with `0xFF 0xD8`.
-     * 3. Fallback SOI (`0xFF 0xD8`) .. EOI (`0xFF 0xD9`) scan for unfamiliar header layouts.
+     * Zero-copy JPEG slice extraction from a Sony `GetObject(0xFFFFC002)` response buffer.
      */
-    fun extractJpeg(payload: ByteArray): Pair<ByteArray, Int>? {
+    fun extractJpegSlice(payload: ByteArray): JpegSlice? {
         if (payload.size < 4) return null
 
         // Case 1: Raw JPEG directly at offset 0.
         if (isJpegAt(payload, 0)) {
-            return payload to 0
+            return JpegSlice(payload, offset = 0, length = payload.size, headerSize = 0)
         }
 
         // Case 2: Standard Sony Live View header (uint32 LE jpegOffset, uint32 LE jpegSize).
@@ -60,8 +70,12 @@ object SonyLiveViewParser {
                 val offset = jpegOffsetLong.toInt()
                 val endLong = jpegOffsetLong + jpegSizeLong
                 if (endLong <= payload.size.toLong() && isJpegAt(payload, offset)) {
-                    val jpeg = payload.copyOfRange(offset, endLong.toInt())
-                    return jpeg to offset
+                    return JpegSlice(
+                        buffer = payload,
+                        offset = offset,
+                        length = jpegSizeLong.toInt(),
+                        headerSize = offset,
+                    )
                 }
             }
         }
@@ -72,11 +86,29 @@ object SonyLiveViewParser {
             val eoi = findJpegEoi(payload, soi + 2)
             val end = if (eoi >= 0) eoi + 2 else payload.size
             if (end - soi >= 4) {
-                return payload.copyOfRange(soi, end) to soi
+                return JpegSlice(
+                    buffer = payload,
+                    offset = soi,
+                    length = end - soi,
+                    headerSize = soi,
+                )
             }
         }
 
         return null
+    }
+
+    /**
+     * Extracts a copied JPEG [ByteArray] and header size (used by unit tests and callers needing an isolated array).
+     */
+    fun extractJpeg(payload: ByteArray): Pair<ByteArray, Int>? {
+        val slice = extractJpegSlice(payload) ?: return null
+        val copy = if (slice.offset == 0 && slice.length == slice.buffer.size) {
+            slice.buffer
+        } else {
+            slice.buffer.copyOfRange(slice.offset, slice.offset + slice.length)
+        }
+        return copy to slice.headerSize
     }
 
     private fun isJpegAt(data: ByteArray, offset: Int): Boolean {

@@ -25,30 +25,37 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module dependencies, `MainViewModel` + `viewmodel/*` controller architecture, `MediaSessionActor` concurrency, Room DB schema/migrations, and security model (`SecretPrefsCipher`, SSH TOFU, `allowBackup=false`). |
 | [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) | **Crucial before touching `:core:ble` or `:core:ptp`.** Documents exact Sony GATT UUIDs/payloads, Wi-Fi/SSH tunneling, `RemoteTransfer` vs `0x9212` binary formats, Creative Look/WB ordering, and **what we tried, what failed, and what works**. |
 | [`docs/BUILD_RELEASE_AND_UPDATES.md`](docs/BUILD_RELEASE_AND_UPDATES.md) | JDK/SDK toolchain, versioning formula, release keystore setup (local & GitHub Secrets), CI pipeline, and `AppUpdater` (`PackageInstaller` + pre-flight SHA-256 verification). |
-| [`docs/UI_AND_CONVENTIONS.md`](docs/UI_AND_CONVENTIONS.md) | `SonyAlphaPalette`, `SonyCompanionTheme` primitives, edge-to-edge dark bar rules, Compose state/permission patterns, and testing checklist. |
+| [`docs/UI_AND_CONVENTIONS.md`](docs/UI_AND_CONVENTIONS.md) | `SonyAlphaPalette`, `SonyCompanionTheme` primitives, bundled Inter + JetBrains Mono typography, custom `SonyIcons`, optical `ic_sony_alpha` alignment, Compose stability, and testing checklist. |
+| [`docs/TESTING_AND_DEBUGGING.md`](docs/TESTING_AND_DEBUGGING.md) | Running JVM unit tests with fakes, Android Lint, LeakCanary/StrictMode checks, Compose compiler reports, and Advanced Diagnostics. |
+
+### Where Do I Change X? (Quick Lookup for Contributors & AI Agents)
+
+| Task | Primary Files | Verify With |
+| :--- | :--- | :--- |
+| Add/edit Live View HUD control | `SonyRemotePropCodec.kt`, `LiveViewController.kt`, `LiveViewComponents.kt` | `SonyRemotePropCodecTest` |
+| Change Transfer grid/grouping/thumbs | `TransferCatalogPipeline.kt`, `TransferController.kt`, `MediaBitmapStore.kt`, `TransferScreen.kt` | `TransferCatalogPipelineTest` |
+| Modify BLE GATT / GPS / Wi-Fi wake | `SonyBleConnector.kt`, `SonyBleScanner.kt`, `SonyGpsPayloadEncoder.kt`, `LocationSyncService.kt` | `SonyBleProtocolTest`, `SonyGpsPayloadEncoderTest` |
+| Modify Wi-Fi PTP/IP or USB PTP | `PtpIpSession.kt`, `UsbPtpSession.kt`, `MediaSessionActor.kt`, `SonyRemoteSession.kt` | `MediaSessionActorLifecycleTest`, `SonyRemoteTransferParserTest` |
+| Modify Creative Looks / WB | `SonyCreativeLookApplier.kt`, `LooksController.kt`, `LooksScreen.kt` | `SonyCreativeLookApplierTest` |
+| Update Diagnostics / Redaction | `DiagnosticsModels.kt`, `DiagnosticsRecorder.kt`, `DiagnosticsController.kt`, `SettingsScreen.kt` | `DiagnosticsRecorderTest` |
+| Update App UI Theme / Icons / Logo | `SonyCompanionTheme.kt`, `ui/SonyIcons.kt`, `res/drawable/ic_sony_alpha.xml`, `res/font/` | `:app:lintDebug`, `:app:assembleDebug` |
 
 ---
 
 ## 3. Module & File Layout
 
-- **`:app`** — Compose UI, lifecycle services, security, and self-updater:
-  - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), USB attach `onNewIntent`, 5-tab root (`Connect`, `Live`, `Transfer`, `Looks`, `Settings`) with landscape navigation rail on `Live`.
-  - `UiStateModels.kt` — Shared immutable UI state models (`TransferUiState`, `LiveViewUiState`, `ConnectionUiState`, `CreativeLooksUiState`, `DiagnosticsUiState`, `AppUpdateUiState`).
-  - `MainViewModel.kt` + `viewmodel/` — Connection coordinator (`BLE`, Wi-Fi Direct/Shared Wi-Fi, USB-C OTG) delegating cleanly to `LiveViewController`, `TransferController`, `LooksController`, `DiagnosticsController`, and `UpdateController` via `CameraSessionHost`.
-  - `CameraScreen.kt` — Single centralized connection hub on the **Connect** tab (BLE pairing/link, GPS toggle, BLE Wi-Fi wake, QR Wi-Fi join, Shared Wi-Fi / Hotspot connect, Wi-Fi & Access Authen. settings).
-  - `LiveViewScreen.kt` + `liveview/` — Responsive Portrait (`LiveViewPortraitLayout`) and Landscape Monitor (`LiveViewLandscapeLayout`, side-drawer picker + thumb rail) Live View UI (`LiveViewComponents`).
-  - `TransferScreen.kt` — Google Photos–style grid (`Day` / `Month` / `Year`, Month/Year fast scrubber, multi-select, `HorizontalPager` viewer + EXIF metadata panel).
-  - `LooksScreen.kt` + `SonyLookColorPreview.kt` — Creative Look preset list, live 8-swatch dual comparison simulator, slider/WB editor, Undo snapshot, Reset to `ST (0)` + `AWB`.
-  - `SettingsScreen.kt` — Auto-connect, Forget Camera, JSON preset backup/restore, in-app GitHub Release updater, Setup Guide, and channel-filtered `Advanced Diagnostics` (`BLE`, `USB`, `Wi-Fi / PTP`, `All`).
-  - `LocationSyncService.kt` — Foreground service (`connectedDevice|location`) feeding phone GPS over BLE.
-  - `AppUpdater.kt` + `UpdateInstallReceiver.kt` — GitHub Releases checker, integrity/ZIP verifier, SHA-256 certificate pre-flight check, `PackageInstaller.Session` installer, and `Downloads` fallback.
-  - `SecretPrefsCipher.kt` — AES-256-GCM encryption via `AndroidKeyStore` for saved Wi-Fi & SSH passwords.
-  - `SonyQrParser.kt` — Parser for Sony `W01:` and standard `WIFI:` QR payloads.
-  - `SonyCompanionTheme.kt` — `SonyAlphaPalette`, `SonyFlatShapes`, and shared UI components.
-- **`:core:model`** — Pure Kotlin `@Serializable` domain models (`CameraModels`, `CreativeLookPreset`, `CreativeLookBase`, `CreativeLookSlot`, `WhiteBalanceMode`, `CreativeLookBackupBundle`).
-- **`:core:database`** — Room database v2 (`SonyCompanionDatabase`, `MIGRATION_1_2`, `CreativeLookDao`, `PairedCameraDao`, `StarterPresets`, `PresetBackupCodec`).
+- **`build-logic/`** — Gradle convention plugins (`sonycompanion.android.application`, `sonycompanion.android.library`, `sonycompanion.android.compose`, `sonycompanion.jvm.library`, `sonycompanion.android.room`) centralizing SDK 36, Java 21, Compose stability config (`app/compose_compiler_config.conf`), and Room schema export.
+- **`:app`** — Compose UI, DI (`AppContainer`, `CameraPreferencesStore`), lifecycle services, security, and self-updater:
+  - `di/` — `AppContainer.kt`, `CameraPreferencesStore.kt`.
+  - `diagnostics/` — `DiagnosticsRecorder.kt` (500-entry chronological ring buffer + PII redaction).
+  - `media/` — `MediaBitmapStore.kt` (off-main-thread sampled JPEG decoding + bounded RAM LRU).
+  - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography).
+  - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), optical `ic_sony_alpha` header alignment, 5-tab root (`Connect`, `Live`, `Transfer`, `Looks`, `Settings`) with landscape navigation rail on `Live`.
+  - `MainViewModel.kt` + `viewmodel/` — Connection coordinator (`BLE`, Wi-Fi Direct/Shared Wi-Fi, USB-C OTG) delegating cleanly to `LiveViewController`, `TransferController`, `TransferCatalogPipeline`, `LooksController`, `DiagnosticsController`, and `UpdateController` via `CameraSessionHost`.
+- **`:core:model`** — Pure JVM Kotlin (`org.jetbrains.kotlin.jvm`) `@Serializable` domain & diagnostics models (`CameraModels`, `CreativeLookPreset`, `DiagnosticsModels`).
+- **`:core:database`** — Room database v2 (`SonyCompanionDatabase` with exported schema JSONs under `schemas/`, `MIGRATION_1_2`, `CreativeLookDao`, `PairedCameraDao`, `StarterPresets`, `PresetBackupCodec`).
 - **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
-- **`:core:ptp`** — `MediaSessionActor` (single-threaded 3-tier priority coordinator), `SonyRemoteSession` (`0x9201` PC Remote Live View + `0xD2E4`/`0xD2DC` Touch AF + `S1`/`S2` shutter), `SonyLiveViewParser` (`0xFFFFC002`), `SonyRemotePropCodec` (dial/mode gating & property formatting), `MediaThumbnailCache` (24 MB RAM + 64 MB disk LRU), `PtpIpSession` (TCP `15740` + JSch SSH port `22`), `UsbPtpSession` / `UsbPtpProbe` (Android USB Host bulk PTP), `SonyRemoteTransferParser` (`0x923B`/`0x923C`), `PtpObjectParser`, `SonyExtPropParser` (`0x9209`), `SonyCreativeLookApplier` (`0x9205`), `MediaMetadataExtractor` (ExifInterface + truncated-ARW TIFF IFD fallback), and `MediaStoreSaver` (`Pictures/Imports`, `Movies/Imports`).
+- **`:core:ptp`** — `MediaSessionActor` (single-threaded 3-tier priority coordinator with `shutdown()`), `SonyRemoteSession` (`0x9201` PC Remote Live View + zero-copy `SonyLiveViewFrame` + 500ms telemetry throttle + `shutdown()`), `SonyLiveViewParser`, `SonyRemotePropCodec`, `MediaThumbnailCache`, `PtpIpSession`, `UsbPtpSession` / `UsbPtpProbe`, `SonyRemoteTransferParser`, `PtpObjectParser`, `SonyExtPropParser`, `SonyCreativeLookApplier`, `MediaMetadataExtractor`, and `MediaStoreSaver`.
 
 ---
 
@@ -80,8 +87,8 @@ Before modifying code, verify every change against these hard-won constraints:
 - **JDK**: Java **21** required (`compileSdk = 36`, `minSdk = 29`, `targetSdk = 36`).
 - **Debug APK**: `./gradlew :app:assembleDebug`
 - **Release APK** (uses `keystore.properties` or `SIGNING_*` env vars when present): `./gradlew :app:assembleRelease`
-- **All Unit Tests**: `./gradlew testDebugUnitTest`
-- **Android Lint**: `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug`
+- **All Unit Tests**: `./gradlew :core:model:test testDebugUnitTest --no-daemon`
+- **Android Lint**: `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon`
 
 ---
 

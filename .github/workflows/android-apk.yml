@@ -6,6 +6,7 @@ on:
     paths:
       - 'app/**'
       - 'core/**'
+      - 'build-logic/**'
       - 'gradle/**'
       - '*.gradle.kts'
       - 'gradle.properties'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'app/**'
       - 'core/**'
+      - 'build-logic/**'
       - 'gradle/**'
       - '*.gradle.kts'
       - 'gradle.properties'
@@ -68,6 +70,9 @@ jobs:
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --stacktrace --no-daemon
 
       - name: Configure release signing (if secrets are set)
         id: signing

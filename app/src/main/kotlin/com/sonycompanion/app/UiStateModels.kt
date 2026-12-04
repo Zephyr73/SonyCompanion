@@ -3,6 +3,7 @@ package com.sonycompanion.app
 import android.graphics.Bitmap
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.PtpConstants
@@ -37,12 +38,31 @@ data class TransferSettings(
     val sshPassword: String = "",
 )
 
+data class MediaSectionUi(
+    val title: String,
+    val items: List<CameraMediaItem>,
+    val handles: List<Int>,
+)
+
+data class SectionScrollAnchor(
+    val startIndex: Int,
+    val monthYearLabel: String,
+)
+
+data class LiveViewFrameBitmap(
+    val bitmap: Bitmap? = null,
+    val sequenceNumber: Long = 0L,
+)
+
 data class TransferUiState(
     val activeMethod: TransferMethod? = null,
     val isScanning: Boolean = false,
     val isDownloading: Boolean = false,
     val items: List<CameraMediaItem> = emptyList(),
-    val thumbnails: Map<Int, ByteArray> = emptyMap(),
+    val filteredItems: List<CameraMediaItem> = emptyList(),
+    val sections: List<MediaSectionUi> = emptyList(),
+    val scrollAnchors: List<SectionScrollAnchor> = emptyList(),
+    val totalGridItems: Int = 0,
     val selectedHandles: Set<Int> = emptySet(),
     val importedFilenames: Set<String> = emptySet(),
     val groupBy: MediaGroupBy = MediaGroupBy.DAY,
@@ -96,6 +116,8 @@ data class DiagnosticsUiState(
     val bleLog: String = "",
     val usbLog: String = "",
     val ptpLog: String = "",
+    val entries: List<DiagEntry> = emptyList(),
+    val thumbnailCacheBytes: Long = 0L,
     val statusBanner: String? = null,
 )
 
@@ -135,8 +157,6 @@ data class LiveViewUiState(
     val showGrid: Boolean = true,
     val statusText: String = "Connect via Wi-Fi or USB-C (PC Remote) to start Live View.",
     val errorText: String? = null,
-    val currentFrame: Bitmap? = null,
-    val frameSequence: Long = 0L,
     val isVideoMode: Boolean = false,
     val canSwitchMode: Boolean = false,
     val modeLabel: String = "",

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
@@ -49,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,8 +67,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.BleConnectionState
+import com.sonycompanion.core.model.DiagChannel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,8 +101,10 @@ fun SettingsAndDiagnosticsScreen(
     onProbeWifiSd: () -> Unit,
     onProbeUsbSd: () -> Unit,
     onWakeWifiViaBle: () -> Unit,
-    onBuildDiagnosticsReport: (DiagnosticsCategory) -> String,
+    onBuildDiagnosticsReport: (DiagnosticsCategory, Boolean) -> String,
     onClearDiagnostics: () -> Unit,
+    onClearThumbnailCache: () -> Unit,
+    onRefreshDiagCacheStats: () -> Unit,
     onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -138,13 +146,17 @@ fun SettingsAndDiagnosticsScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Unable to open selected JSON file")
-            }.onSuccess { raw ->
-                onImportPresetsJson(raw)
-            }.onFailure { err ->
-                onShowBanner("Import failed: ${err.message}")
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: error("Unable to open selected JSON file")
+                    }
+                }.onSuccess { raw ->
+                    onImportPresetsJson(raw)
+                }.onFailure { err ->
+                    onShowBanner("Import failed: ${err.message}")
+                }
             }
         }
     }
@@ -163,6 +175,7 @@ fun SettingsAndDiagnosticsScreen(
             AdvancedDiagnosticsView(
                 modifier = Modifier.fillMaxSize(),
                 bleConnection = bleConnection,
+                connection = connection,
                 diagnostics = diagnostics,
                 onBack = { inAdvancedDiagnostics = false },
                 onInspectUsb = onInspectUsb,
@@ -174,6 +187,8 @@ fun SettingsAndDiagnosticsScreen(
                 onWakeWifiViaBle = onWakeWifiViaBle,
                 onBuildDiagnosticsReport = onBuildDiagnosticsReport,
                 onClearDiagnostics = onClearDiagnostics,
+                onClearThumbnailCache = onClearThumbnailCache,
+                onRefreshDiagCacheStats = onRefreshDiagCacheStats,
                 onShowBanner = onShowBanner,
             )
         } else {
@@ -189,10 +204,7 @@ fun SettingsAndDiagnosticsScreen(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    SettingsSectionHeader(
-                        icon = Icons.Default.Bluetooth,
-                        title = "Camera & Connection",
-                    )
+                    AlphaSectionLabel("Camera & Connection")
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -228,7 +240,6 @@ fun SettingsAndDiagnosticsScreen(
                             }
                             AlphaTextLink(
                                 text = "Forget",
-                                icon = Icons.Default.DeleteOutline,
                                 onClick = { showForgetConfirm = true },
                             )
                         }
@@ -243,24 +254,24 @@ fun SettingsAndDiagnosticsScreen(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    SettingsSectionHeader(
-                        icon = Icons.Default.Palette,
-                        title = "Creative Looks Library",
-                    )
+                    AlphaSectionLabel("Creative Looks Library")
                     Text(
                         text = "$presetCount preset(s) saved locally on this device.",
                         fontSize = 13.sp,
                         color = SonyAlphaPalette.TextMuted,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         AlphaButton(
                             text = "Export JSON",
-                            icon = Icons.Default.UploadFile,
+                            modifier = Modifier.weight(1f),
                             onClick = { exportPresetsLauncher.launch("sonycompanion-looks-backup.json") },
                         )
                         AlphaButton(
                             text = "Import JSON",
-                            icon = Icons.Default.Download,
+                            modifier = Modifier.weight(1f),
                             onClick = { importPresetsLauncher.launch(arrayOf("application/json", "text/plain")) },
                         )
                     }
@@ -274,18 +285,15 @@ fun SettingsAndDiagnosticsScreen(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SettingsSectionHeader(
-                        icon = Icons.Default.SystemUpdate,
-                        title = "App & Updates",
-                    )
+                    AlphaSectionLabel("App & Updates")
                     Text(
                         text = "Version v${updateState.currentVersion}",
                         fontSize = 14.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = JetBrainsMonoFamily,
                         color = SonyAlphaPalette.TextPrimary,
                     )
                     Text(
-                        text = "Zero cloud servers or telemetry — everything stays between your phone and camera.",
+                        text = "Direct phone-to-camera operation. Credentials remain encrypted on this device.",
                         fontSize = 12.sp,
                         color = SonyAlphaPalette.TextMuted,
                     )
@@ -357,7 +365,6 @@ fun SettingsAndDiagnosticsScreen(
                     ) {
                         AlphaButton(
                             text = if (updateState.isChecking) "Checking…" else "Check for Updates",
-                            icon = Icons.Default.Refresh,
                             enabled = !updateState.isChecking && !updateState.isDownloading,
                             onClick = onCheckForUpdates,
                         )
@@ -389,27 +396,24 @@ fun SettingsAndDiagnosticsScreen(
                 }
                 AlphaDivider()
 
-                // Section 4: Advanced Diagnostics
-                Row(
+                // Section 4: Diagnostics
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { inAdvancedDiagnostics = true }
                         .padding(horizontal = 20.dp, vertical = 18.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    AlphaSectionLabel("Diagnostics")
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.BugReport,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = SonyAlphaPalette.AlphaOrange,
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
                                 "Advanced Diagnostics",
                                 fontSize = 15.sp,
@@ -417,17 +421,17 @@ fun SettingsAndDiagnosticsScreen(
                                 color = SonyAlphaPalette.TextPrimary,
                             )
                             Text(
-                                "Session logs by channel, protocol probes, and export",
+                                "Channel telemetry, protocol probes, and redacted logs",
                                 fontSize = 12.sp,
                                 color = SonyAlphaPalette.TextMuted,
                             )
                         }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open Advanced Diagnostics",
+                            tint = SonyAlphaPalette.TextMuted,
+                        )
                     }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open Advanced Diagnostics",
-                        tint = SonyAlphaPalette.TextMuted,
-                    )
                 }
                 AlphaDivider()
             }
@@ -491,6 +495,7 @@ private fun SettingsSectionHeader(
 private fun AdvancedDiagnosticsView(
     modifier: Modifier = Modifier,
     bleConnection: BleConnectionState,
+    connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
     onBack: () -> Unit,
     onInspectUsb: () -> Unit,
@@ -500,29 +505,41 @@ private fun AdvancedDiagnosticsView(
     onProbeWifiSd: () -> Unit,
     onProbeUsbSd: () -> Unit,
     onWakeWifiViaBle: () -> Unit,
-    onBuildDiagnosticsReport: (DiagnosticsCategory) -> String,
+    onBuildDiagnosticsReport: (DiagnosticsCategory, Boolean) -> String,
     onClearDiagnostics: () -> Unit,
+    onClearThumbnailCache: () -> Unit,
+    onRefreshDiagCacheStats: () -> Unit,
     onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedCategory by remember { mutableStateOf(DiagnosticsCategory.BLE) }
     var showGattServices by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var redactSensitive by remember { mutableStateOf(true) }
     var pendingExportCategory by remember { mutableStateOf(DiagnosticsCategory.ALL) }
+
+    LaunchedEffect(Unit) {
+        onRefreshDiagCacheStats()
+    }
 
     val exportDiagLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val report = onBuildDiagnosticsReport(pendingExportCategory)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(report.toByteArray(Charsets.UTF_8))
-                } ?: error("Unable to open destination file")
-            }.onSuccess {
-                onShowBanner("Exported ${pendingExportCategory.label} diagnostics log.")
-            }.onFailure { err ->
-                onShowBanner("Log export failed: ${err.message}")
+            scope.launch {
+                runCatching {
+                    val report = onBuildDiagnosticsReport(pendingExportCategory, redactSensitive)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(report.toByteArray(Charsets.UTF_8))
+                        } ?: error("Unable to open destination file")
+                    }
+                }.onSuccess {
+                    onShowBanner("Exported ${pendingExportCategory.label} diagnostics log.")
+                }.onFailure { err ->
+                    onShowBanner("Log export failed: ${err.message}")
+                }
             }
         }
     }
@@ -537,6 +554,15 @@ private fun AdvancedDiagnosticsView(
             DiagnosticsCategory.ALL -> "all"
         }
         exportDiagLauncher.launch("sonycompanion-$suffix-$stamp.txt")
+    }
+
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+    fun formatChronoEntries(filter: DiagChannel?): String {
+        val list = if (filter == null) diagnostics.entries else diagnostics.entries.filter { it.channel == filter }
+        if (list.isEmpty()) return ""
+        return list.joinToString("\n") { e ->
+            "[${timeFmt.format(Date(e.timestampMs))}] [${e.channel.name}/${e.severity.tag}] ${e.tag}: ${e.message}"
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -555,14 +581,26 @@ private fun AdvancedDiagnosticsView(
                 accent = true,
                 onClick = onBack,
             )
-            AlphaSectionLabel("Session Logs")
+            AlphaSectionLabel("Diagnostics")
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AlphaTextLink(
-                    text = "Clear",
+                AlphaIconButton(
+                    icon = Icons.Default.ContentCopy,
+                    contentDescription = "Copy Log",
+                    tint = SonyAlphaPalette.TextMuted,
+                    onClick = {
+                        val report = onBuildDiagnosticsReport(selectedCategory, redactSensitive)
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("SonyCompanion Diagnostics", report))
+                        onShowBanner("Copied ${selectedCategory.label} diagnostics (${if (redactSensitive) "redacted" else "raw"}).")
+                    },
+                )
+                AlphaIconButton(
                     icon = Icons.Default.DeleteOutline,
+                    contentDescription = "Clear Logs",
+                    tint = SonyAlphaPalette.TextMuted,
                     onClick = {
                         onClearDiagnostics()
                         onShowBanner("Session diagnostics logs cleared.")
@@ -577,7 +615,7 @@ private fun AdvancedDiagnosticsView(
         }
         AlphaDivider()
 
-        // Category selector so users see only the subsystem they want
+        // Category selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -600,17 +638,6 @@ private fun AdvancedDiagnosticsView(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
-            Text(
-                text = "Logs append continuously during this app session and reset only when the app restarts.",
-                fontSize = 11.sp,
-                color = SonyAlphaPalette.TextMuted,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SonyAlphaPalette.PanelDark)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            AlphaDivider()
-
             val showBle = selectedCategory == DiagnosticsCategory.BLE || selectedCategory == DiagnosticsCategory.ALL
             val showUsb = selectedCategory == DiagnosticsCategory.USB || selectedCategory == DiagnosticsCategory.ALL
             val showWifi = selectedCategory == DiagnosticsCategory.WIFI_PTP || selectedCategory == DiagnosticsCategory.ALL
@@ -624,60 +651,33 @@ private fun AdvancedDiagnosticsView(
                         icon = Icons.Default.Bluetooth,
                         title = "BLE & GATT",
                     )
-                    Text("Status: ${bleConnection.statusMessage}", fontSize = 12.sp, color = SonyAlphaPalette.TextPrimary)
-                    if (!bleConnection.cameraModel.isNullOrBlank() || !bleConnection.cameraFirmware.isNullOrBlank()) {
-                        Text(
-                            "Camera: ${bleConnection.cameraModel ?: "-"} | FW ${bleConnection.cameraFirmware ?: "-"}",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                    if (bleConnection.wifiModuleState != null) {
-                        Text(
-                            "CC09 Wi-Fi State: ${bleConnection.wifiModuleState} (0=Off, 1=Boot, 2=Ready)",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                    if (!bleConnection.lastCoordinatesText.isNullOrBlank()) {
-                        Text(
-                            "Last GPS: ${bleConnection.lastCoordinatesText}",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                    if (!bleConnection.wifiHotspotSsid.isNullOrBlank()) {
-                        Text(
-                            "Hotspot: ${bleConnection.wifiHotspotSsid} (${bleConnection.wifiHotspotBssid ?: "no BSSID"})",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
+                    DiagTelemetryGrid(
+                        rows = listOfNotNull(
+                            "Link" to if (bleConnection.isConnected) "Connected (Bonded=${bleConnection.isBonded})" else bleConnection.statusMessage,
+                            "Model / FW" to "${bleConnection.cameraModel ?: "-"} / ${bleConnection.cameraFirmware ?: "-"}",
+                            "MTU / GATT" to "${bleConnection.negotiatedMtu ?: "-"} B / ${bleConnection.lastGattStatus ?: "-"}",
+                            bleConnection.wifiModuleState?.let { "CC09 State" to "$it (0=Off 1=Boot 2=Ready)" },
+                            bleConnection.lastCoordinatesText?.let { "Last GPS" to "$it (#${bleConnection.gpsWriteCount})" },
+                            bleConnection.wifiHotspotSsid?.let { "Hotspot" to "$it (${bleConnection.wifiHotspotBssid ?: "-"})" },
+                        ),
+                    )
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AlphaButton(
-                            text = "Test BLE Wake",
+                            text = "Run BLE Wake Probe",
                             icon = Icons.Default.Bluetooth,
                             primary = true,
                             onClick = onWakeWifiViaBle,
                         )
                     }
 
-                    val combinedBleLog = remember(diagnostics.bleLog, bleConnection.wakeDiagLog) {
-                        listOf(diagnostics.bleLog, bleConnection.wakeDiagLog)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n")
-                    }
+                    val bleStream = remember(diagnostics.entries) { formatChronoEntries(DiagChannel.BLE) }
                     LogOutputCard(
-                        emptyText = "No BLE events recorded in this session yet.",
-                        logText = combinedBleLog,
+                        emptyText = "No BLE protocol events recorded in this session.",
+                        logText = bleStream,
                     )
 
                     if (bleConnection.discoveredServicesSummary.isNotBlank()) {
@@ -698,7 +698,7 @@ private fun AdvancedDiagnosticsView(
                                 Text(
                                     text = "Discovered GATT Services",
                                     fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = JetBrainsMonoFamily,
                                     color = SonyAlphaPalette.TextPrimary,
                                 )
                                 Icon(
@@ -716,7 +716,7 @@ private fun AdvancedDiagnosticsView(
                                     Text(
                                         text = bleConnection.discoveredServicesSummary,
                                         fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = JetBrainsMonoFamily,
                                         color = SonyAlphaPalette.TextMuted,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -740,6 +740,11 @@ private fun AdvancedDiagnosticsView(
                         icon = Icons.Default.Usb,
                         title = "USB & OTG Probes",
                     )
+                    DiagTelemetryGrid(
+                        rows = listOf(
+                            "USB Host" to if (connection.isUsbCameraConnected) (connection.usbCameraName ?: "Attached") else "Not attached",
+                        ),
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -749,22 +754,34 @@ private fun AdvancedDiagnosticsView(
                         AlphaButton(text = "Probe USB 0x9209", onClick = onProbePcRemote)
                         AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, onClick = onProbeUsbSd)
                     }
+                    val usbCombined = remember(diagnostics.entries, diagnostics.usbLog) {
+                        listOf(formatChronoEntries(DiagChannel.USB), diagnostics.usbLog)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                    }
                     LogOutputCard(
-                        emptyText = "No USB diagnostics recorded in this session yet.",
-                        logText = diagnostics.usbLog,
+                        emptyText = "No USB diagnostics recorded in this session.",
+                        logText = usbCombined,
                     )
                 }
                 AlphaDivider()
             }
 
             if (showWifi) {
+                val cacheMb = diagnostics.thumbnailCacheBytes / (1024.0 * 1024.0)
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SettingsSectionHeader(
                         icon = Icons.Default.Wifi,
-                        title = "Wi-Fi & PTP/IP Probes",
+                        title = "Wi-Fi, PTP/IP & Cache",
+                    )
+                    DiagTelemetryGrid(
+                        rows = listOf(
+                            "Active Wi-Fi" to (connection.activeWifiSsid ?: "Disconnected"),
+                            "Thumb Cache" to "%.1f / 64.0 MB".format(Locale.US, cacheMb),
+                        ),
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -772,10 +789,21 @@ private fun AdvancedDiagnosticsView(
                     ) {
                         AlphaButton(text = "Probe Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
                         AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, onClick = onProbeWifiSd)
+                        AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = onClearThumbnailCache)
+                    }
+                    val ptpCombined = remember(diagnostics.entries, diagnostics.ptpLog) {
+                        val events = diagnostics.entries
+                            .filter { it.channel == DiagChannel.PTP_IP || it.channel == DiagChannel.MEDIA || it.channel == DiagChannel.LIVE }
+                            .joinToString("\n") { e ->
+                                "[${timeFmt.format(Date(e.timestampMs))}] [${e.channel.name}/${e.severity.tag}] ${e.tag}: ${e.message}"
+                            }
+                        listOf(events, diagnostics.ptpLog)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
                     }
                     LogOutputCard(
-                        emptyText = "No Wi-Fi / PTP diagnostics recorded in this session yet.",
-                        logText = diagnostics.ptpLog,
+                        emptyText = "No Wi-Fi / PTP / Live / Media diagnostics recorded in this session.",
+                        logText = ptpCombined,
                     )
                 }
                 AlphaDivider()
@@ -795,13 +823,32 @@ private fun AdvancedDiagnosticsView(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Choose which session logs to save to a text file:",
-                    fontSize = 13.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Redact sensitive data",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SonyAlphaPalette.TextPrimary,
+                        )
+                        Text(
+                            text = "Masks MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs.",
+                            fontSize = 11.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                        )
+                    }
+                    SonyToggleSwitch(
+                        checked = redactSensitive,
+                        onCheckedChange = { redactSensitive = it },
+                    )
+                }
+                AlphaDivider()
                 if (selectedCategory != DiagnosticsCategory.ALL) {
                     AlphaButton(
                         text = "Export ${selectedCategory.label} Log Only",
@@ -829,6 +876,37 @@ private fun AdvancedDiagnosticsView(
 }
 
 @Composable
+private fun DiagTelemetryGrid(rows: List<Pair<String, String>>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SonyAlphaPalette.PanelDark)
+            .border(1.dp, SonyAlphaPalette.SubtleDivider)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { (k, v) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = k,
+                    fontSize = 11.sp,
+                    color = SonyAlphaPalette.TextMuted,
+                )
+                Text(
+                    text = v,
+                    fontSize = 11.sp,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = SonyAlphaPalette.TextPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LogOutputCard(
     emptyText: String,
     logText: String,
@@ -837,7 +915,7 @@ private fun LogOutputCard(
         Text(
             text = logText.ifBlank { emptyText },
             fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = JetBrainsMonoFamily,
             color = if (logText.isBlank()) SonyAlphaPalette.TextMuted.copy(alpha = 0.7f) else SonyAlphaPalette.TextMuted,
             modifier = Modifier
                 .fillMaxWidth()

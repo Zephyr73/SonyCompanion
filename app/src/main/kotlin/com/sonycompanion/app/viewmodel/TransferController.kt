@@ -1,11 +1,8 @@
 package com.sonycompanion.app.viewmodel
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.hardware.usb.UsbManager
-import com.sonycompanion.app.ImportFormatPreference
 import com.sonycompanion.app.MediaGroupBy
-import com.sonycompanion.app.SecretPrefsCipher
 import com.sonycompanion.app.TransferMethod
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.TransferUiState
@@ -13,37 +10,89 @@ import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaSessionActor
 import com.sonycompanion.core.ptp.MediaStoreSaver
-import com.sonycompanion.core.ptp.MediaThumbnailCache
-import com.sonycompanion.core.ptp.PtpConstants
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Owns SD-card media browsing, thumbnails, viewer previews/EXIF, MediaStore imports, and Transfer settings.
+ * Owns SD-card media browsing, off-thread catalog grouping, bounded viewer previews/EXIF,
+ * MediaStore imports, and Transfer settings.
  */
 internal class TransferController(
     private val host: CameraSessionHost,
-    private val prefs: SharedPreferences,
 ) {
-    private val thumbnailCache = MediaThumbnailCache(host.app)
-    private val mediaActor = MediaSessionActor(thumbnailCache)
+    private val mediaActor = MediaSessionActor(host.bitmapStore.thumbnailCache, host.diagnosticsRecorder)
 
-    private val _state = MutableStateFlow(TransferUiState(settings = loadTransferSettings()))
+    private val _state = MutableStateFlow(TransferUiState())
     val state: StateFlow<TransferUiState> = _state.asStateFlow()
+
+    @Volatile
+    private var itemsByHandle: Map<Int, CameraMediaItem> = emptyMap()
+
+    @Volatile
+    private var settingsModifiedByCaller = false
 
     private var scanMediaJob: Job? = null
     private var viewerLoadJob: Job? = null
+    private var downloadJob: Job? = null
 
     val hasActiveSession: Boolean
         get() = mediaActor.hasActiveSession
 
+    private val initialSettingsJob: Job
+
+    init {
+        initialSettingsJob = host.scope.launch {
+            val loaded = host.preferencesStore.loadTransferSettings()
+            _state.update { cur ->
+                if (!settingsModifiedByCaller) cur.copy(settings = loaded) else cur
+            }
+        }
+
+        // Recompute filtered/sorted/grouped sections and fast-scrollbar anchors off the main thread.
+        host.scope.launch {
+            _state
+                .map { CatalogInputs(it.items, it.settings, it.groupBy, it.sortDescending) }
+                .distinctUntilChanged()
+                .map { (items, settings, groupBy, sortDesc) ->
+                    itemsByHandle = items.associateBy { it.objectHandle }
+                    TransferCatalogPipeline.compute(items, settings, groupBy, sortDesc)
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { computed ->
+                    _state.update { cur ->
+                        cur.copy(
+                            filteredItems = computed.filteredItems,
+                            sections = computed.sections,
+                            scrollAnchors = computed.scrollAnchors,
+                            totalGridItems = computed.totalGridItems,
+                        )
+                    }
+                }
+        }
+    }
+
+    private data class CatalogInputs(
+        val items: List<CameraMediaItem>,
+        val settings: TransferSettings,
+        val groupBy: MediaGroupBy,
+        val sortDescending: Boolean,
+    )
+
     fun closeSession() {
         scanMediaJob?.cancel()
         scanMediaJob = null
+        viewerLoadJob?.cancel()
+        viewerLoadJob = null
+        downloadJob?.cancel()
+        downloadJob = null
         mediaActor.closeSession()
     }
 
@@ -53,9 +102,26 @@ internal class TransferController(
         }
     }
 
+    suspend fun closeSessionAndWait() {
+        scanMediaJob?.cancel()
+        scanMediaJob = null
+        viewerLoadJob?.cancel()
+        viewerLoadJob = null
+        downloadJob?.cancel()
+        downloadJob = null
+        if (mediaActor.hasActiveSession) {
+            mediaActor.closeSessionAndWait()
+        }
+    }
+
+    fun shutdown() {
+        closeSession()
+        mediaActor.shutdown()
+    }
+
     fun onUsbDetached() {
         if (host.usbProbe.findFirstSonyDevice() == null && _state.value.activeMethod == TransferMethod.USB) {
-            mediaActor.closeSession()
+            closeSession()
             _state.update {
                 if (it.isScanning || it.isDownloading) {
                     it.copy(
@@ -82,19 +148,33 @@ internal class TransferController(
         _state.update { it.copy(groupBy = mode) }
     }
 
+    suspend fun awaitLoadedSettings(): TransferSettings {
+        initialSettingsJob.join()
+        return _state.value.settings
+    }
+
     fun updateSettings(updated: TransferSettings) {
-        saveTransferSettings(updated)
+        settingsModifiedByCaller = true
+        host.scope.launch { host.preferencesStore.saveTransferSettings(updated) }
         _state.update { it.copy(settings = updated, selectedHandles = emptySet()) }
     }
 
     fun updateSettingsPreservingSelection(transform: (TransferSettings) -> TransferSettings) {
-        _state.update { current ->
-            val updated = transform(current.settings)
-            if (updated != current.settings) {
-                saveTransferSettings(updated)
-                current.copy(settings = updated)
-            } else {
-                current
+        host.scope.launch {
+            initialSettingsJob.join()
+            var changedSettings: TransferSettings? = null
+            _state.update { current ->
+                val updated = transform(current.settings)
+                if (updated != current.settings) {
+                    settingsModifiedByCaller = true
+                    changedSettings = updated
+                    current.copy(settings = updated)
+                } else {
+                    current
+                }
+            }
+            changedSettings?.let { updated ->
+                host.preferencesStore.saveTransferSettings(updated)
             }
         }
     }
@@ -123,7 +203,6 @@ internal class TransferController(
                     activeMethod = TransferMethod.USB,
                     isScanning = true,
                     items = emptyList(),
-                    thumbnails = emptyMap(),
                     selectedHandles = emptySet(),
                     viewerHandle = null,
                     viewerPreviews = emptyMap(),
@@ -163,10 +242,8 @@ internal class TransferController(
                             it.copy(isScanning = false, statusText = "USB scan failed: ${err.message}")
                         }
                     },
-                    onThumbnailLoaded = { handle, bytes ->
-                        _state.update {
-                            it.copy(thumbnails = it.thumbnails + (handle to bytes))
-                        }
+                    onThumbnailLoaded = { handle, _ ->
+                        host.bitmapStore.notifyHandleUpdated(handle)
                     },
                 )
             }.onFailure { err ->
@@ -187,7 +264,6 @@ internal class TransferController(
                     activeMethod = TransferMethod.WIFI,
                     isScanning = true,
                     items = emptyList(),
-                    thumbnails = emptyMap(),
                     selectedHandles = emptySet(),
                     viewerHandle = null,
                     viewerPreviews = emptyMap(),
@@ -250,10 +326,8 @@ internal class TransferController(
                             )
                         }
                     },
-                    onThumbnailLoaded = { handle, bytes ->
-                        _state.update {
-                            it.copy(thumbnails = it.thumbnails + (handle to bytes))
-                        }
+                    onThumbnailLoaded = { handle, _ ->
+                        host.bitmapStore.notifyHandleUpdated(handle)
                     },
                 )
             }.onFailure { err ->
@@ -300,10 +374,9 @@ internal class TransferController(
 
     fun onVisibleMediaHandlesChanged(visibleHandles: List<Int>) {
         if (visibleHandles.isEmpty()) return
-        val items = _state.value.items
-        if (items.isEmpty()) return
-        val byHandle = items.associateBy { it.objectHandle }
-        val visibleItems = visibleHandles.mapNotNull { byHandle[it] }
+        val map = itemsByHandle
+        if (map.isEmpty()) return
+        val visibleItems = visibleHandles.mapNotNull { map[it] }
         if (visibleItems.isNotEmpty()) {
             mediaActor.updateVisibleItems(visibleItems)
         }
@@ -316,12 +389,12 @@ internal class TransferController(
 
     fun closeMediaViewer() {
         viewerLoadJob?.cancel()
-        _state.update { it.copy(viewerHandle = null, isViewerLoading = false, viewerError = null) }
+        _state.update { it.copy(viewerHandle = null, viewerPreviews = emptyMap(), isViewerLoading = false, viewerError = null) }
     }
 
     fun loadViewerDetails(handle: Int) {
         val snapshot = _state.value
-        val item = snapshot.items.firstOrNull { it.objectHandle == handle } ?: return
+        val item = itemsByHandle[handle] ?: snapshot.items.firstOrNull { it.objectHandle == handle } ?: return
         if (handle in snapshot.viewerMetadata && (item.kind != CameraMediaKind.JPEG || handle in snapshot.viewerPreviews)) {
             _state.update { it.copy(viewerError = null) }
             return
@@ -344,14 +417,14 @@ internal class TransferController(
                 fetchFullJpeg = true,
                 onQuickPreview = { quickBytes ->
                     _state.update { cur ->
-                        cur.copy(viewerPreviews = cur.viewerPreviews + (handle to quickBytes))
+                        cur.copy(viewerPreviews = putBoundedPreview(cur.viewerPreviews, handle, quickBytes))
                     }
                 },
             )
             res.onSuccess { (previewBytes, meta) ->
                 _state.update { cur ->
                     val updatedPreviews = if (previewBytes != null) {
-                        cur.viewerPreviews + (handle to previewBytes)
+                        putBoundedPreview(cur.viewerPreviews, handle, previewBytes)
                     } else {
                         cur.viewerPreviews
                     }
@@ -373,6 +446,21 @@ internal class TransferController(
         }
     }
 
+    private fun putBoundedPreview(
+        existing: Map<Int, ByteArray>,
+        handle: Int,
+        bytes: ByteArray,
+    ): Map<Int, ByteArray> {
+        val next = LinkedHashMap<Int, ByteArray>(existing)
+        next.remove(handle)
+        next[handle] = bytes
+        while (next.size > MAX_VIEWER_PREVIEW_ENTRIES) {
+            val eldestKey = next.keys.firstOrNull() ?: break
+            next.remove(eldestKey)
+        }
+        return next
+    }
+
     fun downloadSingleItem(item: CameraMediaItem) {
         downloadItems(listOf(item), clearSelectionAfter = false)
     }
@@ -387,7 +475,8 @@ internal class TransferController(
         val snapshot = _state.value
         if (snapshot.activeMethod == null || toDownload.isEmpty() || snapshot.isDownloading) return
 
-        host.scope.launch {
+        downloadJob?.cancel()
+        downloadJob = host.scope.launch {
             _state.update { it.copy(isDownloading = true, downloadProgressText = "Starting transfer…") }
 
             if (!ensureMediaSessionReady()) {
@@ -438,6 +527,8 @@ internal class TransferController(
     private suspend fun ensureMediaSessionReady(): Boolean {
         if (mediaActor.hasActiveSession) return true
         val method = _state.value.activeMethod ?: return false
+        host.ensureRemoteSessionClosed()
+        val loadedSettings = awaitLoadedSettings()
         return runCatching {
             when (method) {
                 TransferMethod.USB -> {
@@ -448,7 +539,7 @@ internal class TransferController(
                     mediaActor.reattachEndpoint { host.usbSession.openMediaEndpoint(sonyDev) }
                 }
                 TransferMethod.WIFI -> {
-                    val cfg = host.resolveWifiPtpConfig(_state.value.settings)
+                    val cfg = host.resolveWifiPtpConfig(loadedSettings)
                     mediaActor.reattachEndpoint { host.ptpIpSession.openMediaEndpoint(cfg) }
                 }
             }
@@ -463,46 +554,7 @@ internal class TransferController(
         return "$prefix: Found ${list.size} file(s) ($jpg JPG, $raw RAW, $vid Video)."
     }
 
-    private fun loadTransferSettings(): TransferSettings {
-        val formatName = prefs.getString("import_format", ImportFormatPreference.JPEG_AND_RAW.name)
-        val format = ImportFormatPreference.entries.firstOrNull { it.name == formatName }
-            ?: ImportFormatPreference.JPEG_AND_RAW
-        val rawWifiPw = prefs.getString("wifi_password", "") ?: ""
-        val rawSshPw = prefs.getString("ssh_password", "") ?: ""
-        val wifiPw = SecretPrefsCipher.decrypt(rawWifiPw)
-        val sshPw = SecretPrefsCipher.decrypt(rawSshPw)
-        // Upgrade any legacy plaintext passwords to encrypted storage immediately.
-        if ((rawWifiPw.isNotEmpty() && !rawWifiPw.startsWith("v1:")) ||
-            (rawSshPw.isNotEmpty() && !rawSshPw.startsWith("v1:"))
-        ) {
-            prefs.edit()
-                .putString("wifi_password", SecretPrefsCipher.encrypt(wifiPw))
-                .putString("ssh_password", SecretPrefsCipher.encrypt(sshPw))
-                .apply()
-        }
-        return TransferSettings(
-            importFormat = format,
-            includeVideos = prefs.getBoolean("include_videos", true),
-            wifiSsid = prefs.getString("wifi_ssid", "") ?: "",
-            wifiPassword = wifiPw,
-            wifiHostIp = prefs.getString("wifi_host_ip", PtpConstants.DEFAULT_CAMERA_DIRECT_IP)
-                ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
-            useAccessAuthenSsh = prefs.getBoolean("use_access_authen", true),
-            sshUsername = prefs.getString("ssh_username", "") ?: "",
-            sshPassword = sshPw,
-        )
-    }
-
-    private fun saveTransferSettings(s: TransferSettings) {
-        prefs.edit()
-            .putString("import_format", s.importFormat.name)
-            .putBoolean("include_videos", s.includeVideos)
-            .putString("wifi_ssid", s.wifiSsid)
-            .putString("wifi_password", SecretPrefsCipher.encrypt(s.wifiPassword))
-            .putString("wifi_host_ip", s.wifiHostIp)
-            .putBoolean("use_access_authen", s.useAccessAuthenSsh)
-            .putString("ssh_username", s.sshUsername)
-            .putString("ssh_password", SecretPrefsCipher.encrypt(s.sshPassword))
-            .apply()
+    companion object {
+        private const val MAX_VIEWER_PREVIEW_ENTRIES = 5
     }
 }

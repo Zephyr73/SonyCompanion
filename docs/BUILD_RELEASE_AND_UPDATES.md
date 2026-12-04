@@ -5,6 +5,7 @@
 ## 1. Toolchain & Versioning
 
 - **JDK**: **Java 21** (Gradle 8.11.1 & AGP 8.10.1 are incompatible with Java 25+).
+- **Build System**: `build-logic/` composite build (`sonycompanion.android.application`, `sonycompanion.android.library`, `sonycompanion.android.compose`, `sonycompanion.jvm.library`, `sonycompanion.android.room`) with Gradle configuration cache (`org.gradle.configuration-cache=true`), R8 shrinking/optimization (`isMinifyEnabled = true`, `isShrinkResources = true` in `release`), and `app/src/main/baseline-prof.txt` (`androidx.profileinstaller`).
 - **Android SDK**: `minSdk = 29` (Android 10), `compileSdk = 36`, `targetSdk = 36`.
 - **Versioning (`gradle.properties` + `app/build.gradle.kts`)**:
   - `VERSION_MAJOR` and `VERSION_MINOR` live in `gradle.properties`.

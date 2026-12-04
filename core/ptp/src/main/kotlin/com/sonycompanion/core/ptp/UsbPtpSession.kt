@@ -8,6 +8,9 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
+import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -45,7 +48,10 @@ data class CameraMediaItem(
  * Automatically handles both 'Image Transfer (MTP)' and 'PC Remote' USB modes,
  * multi-packet responses, single-session batch downloads, and direct streaming to MediaStore.
  */
-class UsbPtpSession(private val context: Context) {
+class UsbPtpSession(
+    private val context: Context,
+    private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+) {
 
     private val txCounter = AtomicInteger(1)
 
@@ -109,6 +115,15 @@ class UsbPtpSession(private val context: Context) {
             ensureSessionOpen(usb)
             val devInfo = fetchDeviceInfo(usb)
             val supportsRemoteTransfer = devInfo?.supportsRemoteTransfer == true
+            diagnosticsSink.record(
+                DiagChannel.USB,
+                DiagSeverity.INFO,
+                "MediaOpen",
+                "VID=0x%04X PID=0x%04X model=${devInfo?.model ?: "?"} remoteTransfer=$supportsRemoteTransfer".format(
+                    device.vendorId,
+                    device.productId,
+                ),
+            )
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
                 runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
@@ -566,6 +581,7 @@ class UsbPtpSession(private val context: Context) {
         val respBuf = ByteArray(512)
         var respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
         if (respLen == 0) {
+            diagnosticsSink.record(DiagChannel.USB, DiagSeverity.PROTO, "BulkIN", "0-byte ZLP received; retrying trailing response")
             respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
         }
         if (respLen < 12) error("Missing trailing PTP Response container ($respLen)")

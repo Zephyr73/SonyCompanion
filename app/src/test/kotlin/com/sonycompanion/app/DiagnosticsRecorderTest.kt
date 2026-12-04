@@ -1,0 +1,41 @@
+package com.sonycompanion.app
+
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiagnosticsRecorderTest {
+
+    @Test
+    fun `ring buffer enforces maxEntries and preserves chronological order`() {
+        val recorder = DiagnosticsRecorder(maxEntries = 3)
+        recorder.record(DiagChannel.BLE, DiagSeverity.INFO, "T1", "msg1")
+        recorder.record(DiagChannel.USB, DiagSeverity.INFO, "T2", "msg2")
+        recorder.record(DiagChannel.PTP_IP, DiagSeverity.WARN, "T3", "msg3")
+        recorder.record(DiagChannel.MEDIA, DiagSeverity.ERROR, "T4", "msg4")
+
+        val all = recorder.snapshot()
+        assertEquals(3, all.size)
+        assertEquals(listOf("msg2", "msg3", "msg4"), all.map { it.message })
+        assertEquals(1, recorder.snapshot(DiagChannel.USB).size)
+    }
+
+    @Test
+    fun `redact masks MAC, GPS coords, Direct SSID, and LAN host tail while keeping camera AP IP`() {
+        val raw = "Connected to AA:BB:CC:DD:EE:FF on DIRECT-kJU1:ILCE-6700 at 37.77492, -122.41942 " +
+            "(LAN 192.168.43.88, Direct 192.168.122.1, Loopback 127.0.0.1)"
+        val redacted = DiagnosticsRecorder.redact(raw)
+
+        assertFalse(redacted.contains("AA:BB:CC:DD:EE:FF"))
+        assertFalse(redacted.contains("DIRECT-kJU1:ILCE-6700"))
+        assertFalse(redacted.contains("37.77492"))
+        assertFalse(redacted.contains("192.168.43.88"))
+        assertTrue(redacted.contains("192.168.43.xxx"))
+        assertTrue(redacted.contains("192.168.122.1"))
+        assertTrue(redacted.contains("127.0.0.1"))
+    }
+}

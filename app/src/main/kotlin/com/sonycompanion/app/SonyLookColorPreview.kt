@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -20,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -234,6 +238,8 @@ fun LookPaletteComparisonStrip(
     }
     val swatchHeight = if (compact) 14.dp else 22.dp
 
+    val labelWidth = if (compact) 42.dp else 68.dp
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
@@ -243,18 +249,19 @@ fun LookPaletteComparisonStrip(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Box(modifier = Modifier.weight(0.18f))
+                Spacer(modifier = Modifier.width(labelWidth))
                 swatches.forEach { spec ->
                     Box(
-                        modifier = Modifier.weight(0.10f),
+                        modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = spec.label,
                             fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                             color = SonyAlphaPalette.TextMuted,
                             maxLines = 1,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                         )
                     }
                 }
@@ -268,18 +275,19 @@ fun LookPaletteComparisonStrip(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = if (compact) "STD" else "STANDARD",
-                modifier = Modifier.weight(0.18f),
-                fontSize = if (compact) 9.sp else 10.sp,
-                fontFamily = FontFamily.Monospace,
+                text = if (compact) "ST" else "STANDARD",
+                modifier = Modifier.width(labelWidth),
+                fontSize = if (compact) 10.sp else 10.sp,
+                fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.Medium,
                 color = SonyAlphaPalette.TextMuted,
                 maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
             swatches.forEach { spec ->
                 Box(
                     modifier = Modifier
-                        .weight(0.10f)
+                        .weight(1f)
                         .height(swatchHeight)
                         .background(spec.baseColor),
                 )
@@ -294,17 +302,18 @@ fun LookPaletteComparisonStrip(
         ) {
             Text(
                 text = preset.baseLook.code,
-                modifier = Modifier.weight(0.18f),
+                modifier = Modifier.width(labelWidth),
                 fontSize = if (compact) 10.sp else 11.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.Bold,
                 color = SonyAlphaPalette.AlphaOrange,
                 maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
             styledColors.forEach { styled ->
                 Box(
                     modifier = Modifier
-                        .weight(0.10f)
+                        .weight(1f)
                         .height(swatchHeight)
                         .background(styled),
                 )
@@ -316,13 +325,13 @@ fun LookPaletteComparisonStrip(
             val gmTag = signedPreview(preset.wbShiftGreenMagenta)
             val wbTag = when (val wb = preset.effectiveWbMode) {
                 WhiteBalanceMode.KEEP_CAMERA -> "WB Keep"
-                WhiteBalanceMode.KELVIN -> "WB ${preset.whiteBalanceKelvin}K A$abTag G$gmTag"
-                else -> "WB ${wb.shortLabel} A$abTag G$gmTag"
+                WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K A$abTag G$gmTag"
+                else -> "${wb.shortLabel} A$abTag G$gmTag"
             }
             Text(
-                text = "C${signedPreview(preset.contrast)}  H${signedPreview(preset.highlights)}  S${signedPreview(preset.shadows)}  F+${preset.fade}  Sat${signedPreview(preset.saturation)}  Clr+${preset.clarity}  •  $wbTag",
+                text = "Contrast ${signedPreview(preset.contrast)}  Highlights ${signedPreview(preset.highlights)}  Shadows ${signedPreview(preset.shadows)}  Fade +${preset.fade}  Sat ${signedPreview(preset.saturation)}  Clarity +${preset.clarity}  |  $wbTag",
                 style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
             )
         }

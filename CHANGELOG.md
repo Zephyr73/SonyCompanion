@@ -5,6 +5,31 @@ All notable changes to **SonyCompanion** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Modern Android Architecture & Build Pipeline**: Added `build-logic/` Gradle convention plugins, converted `:core:model` to a pure-JVM library (`org.jetbrains.kotlin.jvm`), enabled Room schema export (`core/database/schemas/2.json`), added `AppContainer` + `CameraPreferencesStore` DI, added `app/compose_compiler_config.conf` + `baseline-prof.txt` (`profileinstaller`), added `LeakCanary` + `StrictMode` in debug builds, and added Android Lint to GitHub Actions CI.
+- **High-Signal Advanced Diagnostics**: Added `DiagnosticsRecorder` chronological ring buffer wired directly into `:core:ble` and `:core:ptp` (BLE GATT/MTU, USB ZLP, SSH Port 22 TOFU, PTP/IP discovery, `MediaSessionActor`, and `SonyRemoteSession`), live subsystem telemetry cards, clipboard **Copy**, **Clear Thumb Cache** (`MB / 64.0 MB`), and default **Redact sensitive data** masking for MACs, GPS coordinates, Direct SSIDs, and LAN host IPs.
+- **New Unit Tests**: Added `DiagnosticsRecorderTest`, `TransferCatalogPipelineTest`, and `MediaSessionActorLifecycleTest`.
+
+### Changed
+- **Performance & Smoothness**:
+  - Added off-main-thread `MediaBitmapStore` with sampled JPEG decoding and bounded RAM LRUs for Transfer thumbnails and full-screen viewer previews.
+  - Offloaded Transfer filtering, sorting, `Day`/`Month`/`Year` date grouping, and `scrollAnchors` computation to `Dispatchers.Default` via `TransferCatalogPipeline`.
+  - Isolated 30fps Live View frame updates into a separate `liveViewFrame` `StateFlow` with zero-copy JPEG slicing (`extractJpegSlice`), a 3-slot `inBitmap` pool, 500ms telemetry throttling, and memoized HUD items.
+  - Enabled R8 minification & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) for release builds with audited ProGuard rules, and added early-exit cancellation to `/24` LAN subnet discovery.
+- **Sony Alpha UI & Brand Craft**:
+  - Replaced the `"α"` text glyph and concentric-lens launcher icon with the authentic calligraphic Sony Alpha (`α`) vector mark (`ic_sony_alpha`, `ic_launcher_foreground`, `ic_launcher_monochrome`) optically aligned against the wordmark.
+  - Bundled **Inter** (UI) and **JetBrains Mono** (`tnum` tabular numerals for telemetry/logs), redesigned `SonyToggleSwitch` as a rectangular hardware detent switch, added `AlphaStatusBadge` status indicators, and replaced generic Material icons (`Palette`, `Link`, `PhotoLibrary`, `Videocam`, `BugReport`) with custom 24dp camera-native vectors in `SonyIcons`.
+
+### Fixed
+- **Leaks, Loops & Concurrency**:
+  - Added `shutdown()` to `MediaSessionActor` and `SonyRemoteSession` to cleanly close daemon executors/sockets, and removed `runBlocking` from `MainViewModel.onCleared()`.
+  - Fixed `LocationSyncService` duplicate `LocationListener` registrations, `collectLatest` churn, idle 5-second CPU wakeups when GPS sync is paused, and replaced the legacy notification icon with `ic_stat_sony_gps`.
+  - Fixed `ConnectivityManager.NetworkCallback.onLost` off-thread state mutation and cancellation reference leaks, `SonyBleConnector` `@Volatile`/job-tracked GATT state and early bond-watch exit, `PtpIpSession` `sessionMutex` coverage, `UpdateController` collection of `AppUpdater.installOutcomes`, `LiveViewScreen` composition-time state mutation, and stale USB snapshot checks in `TransferScreen` / `LooksScreen`.
+  - Fixed `LiveViewController` field initialization order (`optimisticVersion` before `init`) and retained the last non-empty `cachedHud` while connected so transient `0x9209` property dips never flicker the Live View HUD strip.
+  - Fixed delayed Direct Wi-Fi disconnect when turning off the camera by releasing Wi-Fi immediately on `!isConnected` in `MainViewModel` and skipping BLE reconnect retries on `status=19` (`GATT_CONN_TERMINATE_PEER_USER`) in `SonyBleConnector`.
+  - Added `MediaSessionActor.closeSessionAndWait()` and wired `prepareExclusivePtpSession()` / `closeMediaSessionAndWait()` across `LiveViewController`, `LooksController`, `TransferController`, and `DiagnosticsController` to eliminate Transfer ↔ Live/Looks/Diagnostics PTP/IP session races.
+  - Eliminated the Transfer thumbnail `produceState` cancellation storm via per-handle `MediaBitmapStore.awaitAndLoadGridThumbnail()` events and eliminated the `TransferController` initial settings load race (`awaitLoadedSettings()`).
+
+### Added (Previous)
 - **Live View & Remote Shooting**: Added a new **Live** tab with real-time viewfinder streaming (`0xFFFFC002`) over both Wi-Fi PTP/IP and USB-C (PC Remote), complete with FPS/latency telemetry, SDIO v2/v3 capability negotiation, and a toggleable rule-of-thirds grid overlay.
 - **Interactive Exposure & AF HUD**: Added live camera-driven controls for Aperture, Shutter Speed, ISO, Exposure Compensation, AF Mode, Focus Area, and White Balance populated dynamically from `0x9209` extended properties, with automatic periodic sync when physical camera dials are turned.
 - **Touch AF, Photo/Video Mode & Shutter Controls**: Added tap-to-focus on the Live View viewfinder with a focus reticle, a Photo/Video mode toggle, and remote Shutter Release (`S1`/`S2`) and Movie Record Start/Stop controls.

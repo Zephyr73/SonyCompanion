@@ -1,9 +1,8 @@
 import java.util.Properties
 
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.sonycompanion.android.application)
+    alias(libs.plugins.sonycompanion.android.compose)
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -50,12 +49,9 @@ val hasReleaseSigning = releaseStoreFile != null &&
 
 android {
     namespace = "com.sonycompanion.app"
-    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sonycompanion.app"
-        minSdk = 29
-        targetSdk = 36
         versionCode = versionMajor * 1_000_000 + versionMinor * 10_000 + versionPatch
         versionName = "$versionMajor.$versionMinor.$versionPatch"
         buildConfigField("String", "GITHUB_OWNER_REPO", "\"$githubRepo\"")
@@ -83,7 +79,8 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -92,15 +89,6 @@ android {
                 "proguard-rules.pro",
             )
         }
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
-
-    kotlinOptions {
-        jvmTarget = "21"
     }
 
     buildFeatures {
@@ -138,8 +126,12 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.play.services.code.scanner)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.profileinstaller)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.turbine)
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.ui.tooling)
+    debugImplementation(libs.leakcanary.android)
 }

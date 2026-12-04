@@ -1,11 +1,15 @@
 package com.sonycompanion.core.ptp
 
 import android.util.Log
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
+import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -70,12 +74,15 @@ interface PtpEndpoint : AutoCloseable {
  */
 class MediaSessionActor(
     private val thumbnailCache: MediaThumbnailCache,
+    private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
 ) {
-    private val dispatcher = Executors.newSingleThreadExecutor { r ->
+    private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SonyMediaActor").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    }
+    private val dispatcher = executor.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
+    private val shutdownRequested = AtomicBoolean(false)
 
     private sealed interface ImmediateTask {
         val done: CompletableDeferred<Any?>
@@ -372,7 +379,7 @@ class MediaSessionActor(
     }
 
     private suspend fun runActorLoop() {
-        while (true) {
+        while (!shutdownRequested.get()) {
             if (closeRequested.getAndSet(false)) {
                 closeActiveEndpoint()
             }
@@ -513,9 +520,7 @@ class MediaSessionActor(
             }
 
             if (gen == sessionGeneration.get()) {
-                val sorted = scannedItems.sortedByDescending {
-                    it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) }
-                }
+                val sorted = scannedItems.sortedWith(DESC_CAPTURE_COMPARATOR)
                 if (visibleItemsRef.get().isEmpty() && sorted.isNotEmpty()) {
                     visibleItemsRef.set(sorted.take(24))
                 }
@@ -544,6 +549,7 @@ class MediaSessionActor(
         } catch (t: Throwable) {
             if (gen == sessionGeneration.get()) {
                 Log.e(TAG, "RemoteTransfer catalog failed", t)
+                diagnosticsSink.record(DiagChannel.MEDIA, DiagSeverity.ERROR, "0x923C", t.message ?: "RemoteTransfer failed")
                 onCatalogErrorCb?.invoke(t)
                 remoteSlotIdx = remoteSlots.size
             }
@@ -589,9 +595,8 @@ class MediaSessionActor(
         remoteWindowIdx = 0
         remoteAfterMs = 0L
         if (remoteSlotIdx >= remoteSlots.size && gen == sessionGeneration.get()) {
-            val finalSorted = scannedItems.sortedByDescending {
-                it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) }
-            }
+            val finalSorted = scannedItems.sortedWith(DESC_CAPTURE_COMPARATOR)
+            diagnosticsSink.record(DiagChannel.MEDIA, DiagSeverity.INFO, "Catalog", "RemoteTransfer scan complete: ${finalSorted.size} items")
             onCatalogCompleteCb?.invoke(finalSorted)
         }
     }
@@ -615,9 +620,7 @@ class MediaSessionActor(
                 added++
             }
             if (gen == sessionGeneration.get()) {
-                val sorted = scannedItems.sortedByDescending {
-                    it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) }
-                }
+                val sorted = scannedItems.sortedWith(DESC_CAPTURE_COMPARATOR)
                 if (visibleItemsRef.get().isEmpty() && sorted.isNotEmpty()) {
                     visibleItemsRef.set(sorted.take(24))
                 }
@@ -811,6 +814,41 @@ class MediaSessionActor(
         wakeup.trySend(Unit)
     }
 
+    /**
+     * Requests session close and suspends until the actor thread has sent `OP_CLOSE_SESSION`
+     * and closed the underlying transport socket (preventing concurrent PTP/IP collisions).
+     */
+    suspend fun closeSessionAndWait(timeoutMs: Long = 1_500L) {
+        closeSession()
+        if (shutdownRequested.get()) return
+        val deferred = CompletableDeferred<Any?>()
+        val task = CustomSessionTask(
+            block = {
+                closeActiveEndpoint()
+                Unit
+            },
+            done = deferred,
+        )
+        immediateQueue.add(task)
+        wakeup.trySend(Unit)
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            deferred.await()
+        }
+    }
+
+    fun shutdown() {
+        if (!shutdownRequested.compareAndSet(false, true)) return
+        sessionGeneration.incrementAndGet()
+        sessionOpenFlag.set(false)
+        visibleItemsRef.set(emptyList())
+        closeRequested.set(true)
+        wakeup.close()
+        runCatching { closeActiveEndpoint() }
+        scope.cancel()
+        runCatching { dispatcher.close() }
+        runCatching { executor.shutdownNow() }
+    }
+
     companion object {
         private const val TAG = "SonyMediaActor"
         private const val CATALOG_CHUNK_SIZE = 24
@@ -818,6 +856,20 @@ class MediaSessionActor(
         private const val REMOTE_WINDOW_DATES = 8
         private const val DAY_MS = 86_400_000L
         private const val REMOTE_CHUNK_BYTES = 4L * 1024 * 1024
+
+        private val DESC_CAPTURE_COMPARATOR = Comparator<CameraMediaItem> { a, b ->
+            val aDate = a.captureDateRaw
+            val bDate = b.captureDateRaw
+            when {
+                aDate.isNotEmpty() && bDate.isNotEmpty() -> {
+                    val cmp = bDate.compareTo(aDate)
+                    if (cmp != 0) cmp else b.objectHandle.compareTo(a.objectHandle)
+                }
+                aDate.isNotEmpty() -> -1
+                bDate.isNotEmpty() -> 1
+                else -> b.objectHandle.compareTo(a.objectHandle)
+            }
+        }
 
         private fun streamRemoteTransferRange(
             endpoint: PtpEndpoint,

@@ -51,15 +51,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonycompanion.app.AlphaButton
+import com.sonycompanion.app.JetBrainsMonoFamily
+import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.min
 
 @Composable
 internal fun ViewfinderCanvas(
     state: LiveViewUiState,
+    frameFlow: StateFlow<LiveViewFrameBitmap>,
     isConnected: Boolean,
     readOnlySummary: String,
     showFloatingStats: Boolean,
@@ -67,8 +72,9 @@ internal fun ViewfinderCanvas(
     onTapToFocus: (normalizedX: Float, normalizedY: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val frameState by frameFlow.collectAsStateWithLifecycle()
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    val latestBitmap by rememberUpdatedState(state.currentFrame)
+    val latestBitmap by rememberUpdatedState(frameState.bitmap)
     val latestViewport by rememberUpdatedState(viewportSize)
     val latestOnTap by rememberUpdatedState(onTapToFocus)
 
@@ -104,9 +110,9 @@ internal fun ViewfinderCanvas(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val bitmap = state.currentFrame
+        val bitmap = frameState.bitmap
         if (bitmap != null) {
-            val imageBitmap = remember(bitmap, state.frameSequence) { bitmap.asImageBitmap() }
+            val imageBitmap = remember(bitmap, frameState.sequenceNumber) { bitmap.asImageBitmap() }
             Image(
                 bitmap = imageBitmap,
                 contentDescription = "Camera Live View",
@@ -213,7 +219,7 @@ internal fun ViewfinderCanvas(
                     text = "REC",
                     color = SonyAlphaPalette.AlertRed,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -236,7 +242,7 @@ internal fun ViewfinderCanvas(
                         text = "$batt%",
                         color = SonyAlphaPalette.TextPrimary,
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = JetBrainsMonoFamily,
                         modifier = Modifier
                             .background(Color.Black.copy(alpha = 0.7f))
                             .border(1.dp, SonyAlphaPalette.HairlineBorder)
@@ -253,7 +259,7 @@ internal fun ViewfinderCanvas(
                 text = readOnlySummary,
                 color = SonyAlphaPalette.TextMuted,
                 fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
@@ -271,7 +277,7 @@ internal fun ModeBadge(label: String) {
         text = label,
         color = SonyAlphaPalette.AlphaOrange,
         fontSize = 11.sp,
-        fontFamily = FontFamily.Monospace,
+        fontFamily = JetBrainsMonoFamily,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
             .background(SonyAlphaPalette.PanelDark)
@@ -368,7 +374,7 @@ internal fun AfFocusButton(
             text = "AF",
             color = SonyAlphaPalette.AlphaOrange,
             fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = JetBrainsMonoFamily,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -463,7 +469,7 @@ internal fun ModeTogglePill(
             text = label,
             color = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
             fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = JetBrainsMonoFamily,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         )
     }

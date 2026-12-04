@@ -36,13 +36,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
+import com.sonycompanion.app.JetBrainsMonoFamily
+import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.RemotePropHudItem
 import com.sonycompanion.app.SonyAlphaPalette
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 internal fun LandscapeLiveViewLayout(
     state: LiveViewUiState,
+    frameFlow: StateFlow<LiveViewFrameBitmap>,
     isConnected: Boolean,
     isUsbAttached: Boolean,
     editableItems: List<RemotePropHudItem>,
@@ -75,6 +79,7 @@ internal fun LandscapeLiveViewLayout(
         ) {
             ViewfinderCanvas(
                 state = state,
+                frameFlow = frameFlow,
                 isConnected = isConnected,
                 readOnlySummary = readOnlySummary,
                 showFloatingStats = true,
@@ -122,7 +127,7 @@ internal fun LandscapeLiveViewLayout(
                         text = activePickerItem.label,
                         color = SonyAlphaPalette.AlphaOrange,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
                     )
                     Icon(
@@ -160,7 +165,7 @@ internal fun LandscapeLiveViewLayout(
                                 text = opt.label,
                                 color = if (isCur) Color.White else SonyAlphaPalette.TextPrimary,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -186,7 +191,7 @@ internal fun LandscapeLiveViewLayout(
                     text = "LIVE VIEW",
                     color = SonyAlphaPalette.AlphaOrange,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
@@ -284,13 +289,13 @@ internal fun LandscapeLiveViewLayout(
                                 text = item.label,
                                 color = SonyAlphaPalette.TextMuted,
                                 fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                             )
                             Text(
                                 text = item.displayValue,
                                 color = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextPrimary,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }

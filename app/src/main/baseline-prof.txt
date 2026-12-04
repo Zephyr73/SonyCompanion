@@ -1,0 +1,12 @@
+HSPLcom/sonycompanion/app/SonyCompanionApp;->onCreate()V
+HSPLcom/sonycompanion/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/sonycompanion/app/MainActivityKt;->SonyCompanionRoot(Lcom/sonycompanion/app/MainViewModel;Landroidx/compose/runtime/Composer;II)V
+HSPLcom/sonycompanion/app/MainViewModel;-><init>(Landroid/app/Application;)V
+HSPLcom/sonycompanion/app/CameraScreenKt;->CameraHomeScreen(**)V
+HSPLcom/sonycompanion/app/TransferScreenKt;->TransferScreen(**)V
+HSPLcom/sonycompanion/app/LooksScreenKt;->CreativeLooksScreen(**)V
+HSPLcom/sonycompanion/app/LiveViewScreenKt;->LiveViewScreen(**)V
+HSPLcom/sonycompanion/app/SettingsScreenKt;->SettingsAndDiagnosticsScreen(**)V
+HSPLcom/sonycompanion/app/SonyCompanionThemeKt;->SonyCompanionTheme(**)V
+HSPLcom/sonycompanion/core/ptp/MediaSessionActor;->runActorLoop(**)V
+HSPLcom/sonycompanion/core/ptp/SonyRemoteSession;->runActorLoop(**)V

@@ -6,6 +6,9 @@ import android.net.Network
 import com.sonycompanion.app.ConnectionUiState
 import com.sonycompanion.app.SonyCompanionApp
 import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.app.di.CameraPreferencesStore
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
+import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.core.ble.SonyBleConnector
 import com.sonycompanion.core.ptp.PtpIpSession
 import com.sonycompanion.core.ptp.UsbPtpProbe
@@ -20,6 +23,9 @@ import kotlinx.coroutines.CoroutineScope
 internal interface CameraSessionHost {
     val app: SonyCompanionApp
     val scope: CoroutineScope
+    val preferencesStore: CameraPreferencesStore
+    val diagnosticsRecorder: DiagnosticsRecorder
+    val bitmapStore: MediaBitmapStore
     val bleConnector: SonyBleConnector
     val usbProbe: UsbPtpProbe
     val usbSession: UsbPtpSession
@@ -31,9 +37,10 @@ internal interface CameraSessionHost {
     val hasActiveMediaSession: Boolean
 
     fun closeMediaSessionIfOpen()
+    suspend fun closeMediaSessionAndWait()
     suspend fun ensureRemoteSessionClosed()
     suspend fun prepareExclusivePtpSession() {
-        closeMediaSessionIfOpen()
+        closeMediaSessionAndWait()
         ensureRemoteSessionClosed()
     }
 
@@ -43,6 +50,7 @@ internal interface CameraSessionHost {
     fun invalidateResolvedWifiHost()
 
     fun getTransferSettings(): TransferSettings
+    suspend fun awaitTransferSettings(): TransferSettings
     fun updateTransferSettings(updated: TransferSettings)
     fun getConnectionSnapshot(): ConnectionUiState
 

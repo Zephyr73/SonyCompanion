@@ -21,7 +21,11 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sonycompanion.app.di.AppContainer
+import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.viewmodel.CameraSessionHost
 import com.sonycompanion.app.viewmodel.DiagnosticsController
 import com.sonycompanion.app.viewmodel.LiveViewController
@@ -30,18 +34,13 @@ import com.sonycompanion.app.viewmodel.TransferController
 import com.sonycompanion.app.viewmodel.UpdateController
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
-import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.ble.WifiHotspotCredentials
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.PtpConstants
-import com.sonycompanion.core.ptp.PtpIpSession
-import com.sonycompanion.core.ptp.UsbPtpProbe
-import com.sonycompanion.core.ptp.UsbPtpSession
 import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,22 +61,26 @@ import kotlin.coroutines.resume
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appInstance = application as SonyCompanionApp
-    private val prefs = application.getSharedPreferences("sony_companion_prefs", Context.MODE_PRIVATE)
+    private val container: AppContainer = appInstance.container
+    private val preferencesStore = container.preferencesStore
     private val sshKnownHostsFile = File(application.filesDir, "ssh_known_hosts")
-    private val lookDao = appInstance.database.creativeLookDao()
-    private val bleScanner = SonyBleScanner(application)
-    private val bleConnector = appInstance.bleConnector
-    private val usbProbe = UsbPtpProbe(application)
-    private val usbSession = UsbPtpSession(application)
-    private val ptpIpSession = PtpIpSession()
+    private val lookDao = container.database.creativeLookDao()
+    private val bleScanner = container.bleScanner
+    private val bleConnector = container.bleConnector
+    private val usbProbe = container.usbProbe
+    private val usbSession = container.usbSession
+    private val ptpIpSession = container.ptpIpSession
+
+    val bitmapStore: MediaBitmapStore = container.bitmapStore
 
     private var pendingUsbAction: (() -> Unit)? = null
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
     private var activeWifiNetwork: Network? = null
     private var lastResolvedWifiHost: String? = null
     private var lastWifiDirectCreds: Pair<String, String>? = null
 
-    private val _connection = MutableStateFlow(loadConnectionState())
+    private val _connection = MutableStateFlow(preferencesStore.loadConnectionState())
     val connection: StateFlow<ConnectionUiState> = _connection.asStateFlow()
 
     val bleConnection: StateFlow<BleConnectionState> = bleConnector.state
@@ -85,6 +88,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val host: CameraSessionHost = object : CameraSessionHost {
         override val app: SonyCompanionApp get() = appInstance
         override val scope: CoroutineScope get() = viewModelScope
+        override val preferencesStore get() = this@MainViewModel.preferencesStore
+        override val diagnosticsRecorder get() = container.diagnosticsRecorder
+        override val bitmapStore get() = this@MainViewModel.bitmapStore
         override val bleConnector get() = this@MainViewModel.bleConnector
         override val usbProbe get() = this@MainViewModel.usbProbe
         override val usbSession get() = this@MainViewModel.usbSession
@@ -97,6 +103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override val hasActiveMediaSession: Boolean get() = transferController.hasActiveSession
 
         override fun closeMediaSessionIfOpen() = transferController.closeSessionIfOpen()
+        override suspend fun closeMediaSessionAndWait() = transferController.closeSessionAndWait()
         override suspend fun ensureRemoteSessionClosed() = liveViewController.ensureSessionClosed()
         override fun refreshUsbDeviceState() = this@MainViewModel.refreshUsbDeviceState()
         override fun requestUsbPermission(usbManager: UsbManager, device: UsbDevice, onGranted: (() -> Unit)?) =
@@ -110,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun getTransferSettings(): TransferSettings = transferController.state.value.settings
+        override suspend fun awaitTransferSettings(): TransferSettings = transferController.awaitLoadedSettings()
         override fun updateTransferSettings(updated: TransferSettings) = transferController.updateSettings(updated)
         override fun getConnectionSnapshot(): ConnectionUiState = _connection.value
         override fun releaseWifiNetwork() = this@MainViewModel.releaseWifiNetwork()
@@ -124,8 +132,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val diagnosticsController = DiagnosticsController(host, bleScanner)
     private val updateController = UpdateController(host)
-    private val looksController = LooksController(host, lookDao, prefs)
-    private val transferController = TransferController(host, prefs)
+    private val looksController = LooksController(host, lookDao)
+    private val transferController = TransferController(host)
     private val liveViewController = LiveViewController(host)
 
     val presets: StateFlow<List<CreativeLookPreset>> = looksController.presets
@@ -134,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val diagnostics: StateFlow<DiagnosticsUiState> = diagnosticsController.state
     val updateState: StateFlow<AppUpdateUiState> = updateController.state
     val liveView: StateFlow<LiveViewUiState> = liveViewController.state
+    val liveViewFrame: StateFlow<LiveViewFrameBitmap> = liveViewController.liveViewFrame
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -163,18 +172,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         looksController.seedStarterPresetsIfNeeded()
 
-        // Stop all Wi-Fi / Live View / Transfer sessions if BLE disconnects (e.g., camera powered off).
+        // Stop all Wi-Fi / Live View / Transfer sessions immediately when BLE drops (e.g., camera powered off).
         viewModelScope.launch {
             var wasBleConnected = false
             bleConnector.state
-                .map { it.isConnected || it.connectedAddress != null }
+                .map { it.isConnected }
                 .distinctUntilChanged()
-                .collect { active ->
-                    if (active) {
+                .collect { connected ->
+                    if (connected) {
                         wasBleConnected = true
                     } else if (wasBleConnected) {
                         wasBleConnected = false
-                        stopAllCameraConnections(disconnectBle = true)
+                        stopAllCameraConnections(disconnectBle = false)
                     }
                 }
         }
@@ -221,13 +230,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        transferController.closeSession()
-        kotlinx.coroutines.runBlocking(NonCancellable) {
-            liveViewController.disconnectImmediate()
-        }
-        super.onCleared()
+        ptpIpSession.abortActiveSession()
+        transferController.shutdown()
+        liveViewController.shutdown()
         releaseWifiNetwork()
         runCatching { getApplication<Application>().unregisterReceiver(usbPermissionReceiver) }
+        super.onCleared()
     }
 
     // --- USB & Connection Management ---
@@ -265,15 +273,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectWifiDirect() {
-        transferController.closeSessionIfOpen()
         val network = activeWifiNetwork
-        val targetHost = lastResolvedWifiHost ?: transferController.state.value.settings.wifiHostIp.trim()
-            .takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) }
-            ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP
-        val settings = transferController.state.value.settings
 
         viewModelScope.launch {
-            liveViewController.ensureSessionClosed()
+            host.prepareExclusivePtpSession()
+            val settings = transferController.awaitLoadedSettings()
+            val targetHost = lastResolvedWifiHost ?: settings.wifiHostIp.trim()
+                .takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) }
+                ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP
             _connection.update { it.copy(wifiStatusText = "Turning off camera Wi-Fi…") }
             val completed = withTimeoutOrNull(2_000L) {
                 if (network != null) {
@@ -307,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setGpsSyncEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("gps_sync_enabled", enabled).apply()
+        preferencesStore.setGpsSyncEnabled(enabled)
         _connection.update { it.copy(gpsSyncEnabled = enabled) }
         if (bleConnector.state.value.connectedAddress != null) {
             LocationSyncService.setGpsEnabled(appInstance, enabled)
@@ -315,7 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAutoConnectEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("auto_connect_ble", enabled).apply()
+        preferencesStore.setAutoConnectEnabled(enabled)
         _connection.update { it.copy(autoConnectEnabled = enabled) }
         if (enabled && bleConnector.state.value.connectedAddress == null) {
             tryAutoConnectKnownCamera()
@@ -325,10 +332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun forgetSavedCamera() {
         disconnectBle()
         runCatching { sshKnownHostsFile.delete() }
-        prefs.edit()
-            .remove("saved_camera_address")
-            .remove("saved_camera_name")
-            .apply()
+        preferencesStore.clearSavedCamera()
         _connection.update { it.copy(savedCameraAddress = null, savedCameraName = null) }
     }
 
@@ -611,13 +615,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             suspendCancellableCoroutine { cont ->
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        activeWifiNetwork = network
-                        if (cont.isActive) cont.resume(network)
+                        if (cont.isActive) {
+                            activeWifiNetwork = network
+                            cont.resume(network)
+                        }
                     }
 
                     override fun onLost(network: Network) {
-                        if (activeWifiNetwork == network) {
-                            stopAllCameraConnections()
+                        viewModelScope.launch {
+                            if (activeWifiNetwork === network) {
+                                stopAllCameraConnections()
+                            }
                         }
                     }
 
@@ -628,6 +636,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeWifiCallback = callback
                 cm.requestNetwork(request, callback)
                 cont.invokeOnCancellation {
+                    if (activeWifiCallback === callback) {
+                        activeWifiCallback = null
+                        activeWifiNetwork = null
+                    }
                     runCatching { cm.unregisterNetworkCallback(callback) }
                 }
             }
@@ -646,8 +658,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @SuppressLint("MissingPermission")
     private fun resolveSavedOrBondedCamera(): Pair<String, String>? {
-        val savedAddr = prefs.getString("saved_camera_address", null)
-        val savedName = prefs.getString("saved_camera_name", null)
+        val snapshot = preferencesStore.loadConnectionState()
+        val savedAddr = snapshot.savedCameraAddress
+        val savedName = snapshot.savedCameraName
         if (!savedAddr.isNullOrBlank()) {
             return savedAddr to (savedName ?: "Sony Camera")
         }
@@ -665,10 +678,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun saveKnownCamera(address: String, name: String) {
-        prefs.edit()
-            .putString("saved_camera_address", address)
-            .putString("saved_camera_name", name)
-            .apply()
+        preferencesStore.saveKnownCamera(address, name)
         _connection.update { it.copy(savedCameraAddress = address, savedCameraName = name) }
     }
 
@@ -680,13 +690,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             true
         }
     }
-
-    private fun loadConnectionState(): ConnectionUiState = ConnectionUiState(
-        savedCameraAddress = prefs.getString("saved_camera_address", null),
-        savedCameraName = prefs.getString("saved_camera_name", null),
-        autoConnectEnabled = prefs.getBoolean("auto_connect_ble", true),
-        gpsSyncEnabled = prefs.getBoolean("gps_sync_enabled", true),
-    )
 
     private fun requestUsbPermission(
         usbManager: UsbManager,
@@ -704,8 +707,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearDiagnosticsLogs() = diagnosticsController.clearDiagnosticsLogs()
     fun showStatusBanner(message: String) = diagnosticsController.showStatusBanner(message)
     fun clearBanner() = diagnosticsController.clearBanner()
-    fun buildDiagnosticsReport(category: DiagnosticsCategory = DiagnosticsCategory.ALL): String =
-        diagnosticsController.buildDiagnosticsReport(category)
+    fun clearThumbnailCache() = diagnosticsController.clearThumbnailCache()
+    fun refreshDiagnosticsCacheStats() = diagnosticsController.refreshCacheStats()
+    fun buildDiagnosticsReport(
+        category: DiagnosticsCategory = DiagnosticsCategory.ALL,
+        redactSensitive: Boolean = true,
+    ): String = diagnosticsController.buildDiagnosticsReport(category, redactSensitive)
     fun startBleScan() = diagnosticsController.startBleScan()
     fun stopBleScan() = diagnosticsController.stopBleScan()
     fun inspectUsb() = diagnosticsController.inspectUsb()
@@ -769,5 +776,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.sonycompanion.app.USB_PERMISSION"
+
+        fun factory(application: SonyCompanionApp): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(application) as T
+            }
     }
 }

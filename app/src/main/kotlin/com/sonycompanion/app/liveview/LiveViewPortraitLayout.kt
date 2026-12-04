@@ -26,13 +26,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sonycompanion.app.JetBrainsMonoFamily
+import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.RemotePropHudItem
 import com.sonycompanion.app.SonyAlphaPalette
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 internal fun PortraitLiveViewLayout(
     state: LiveViewUiState,
+    frameFlow: StateFlow<LiveViewFrameBitmap>,
     isConnected: Boolean,
     isUsbAttached: Boolean,
     editableItems: List<RemotePropHudItem>,
@@ -81,7 +85,7 @@ internal fun PortraitLiveViewLayout(
                         text = "$batt%",
                         color = SonyAlphaPalette.TextMuted,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = JetBrainsMonoFamily,
                     )
                 }
             }
@@ -102,6 +106,7 @@ internal fun PortraitLiveViewLayout(
         ) {
             ViewfinderCanvas(
                 state = state,
+                frameFlow = frameFlow,
                 isConnected = isConnected,
                 readOnlySummary = readOnlySummary,
                 showFloatingStats = false,
@@ -145,13 +150,13 @@ internal fun PortraitLiveViewLayout(
                             text = item.label,
                             color = SonyAlphaPalette.TextMuted,
                             fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                         )
                         Text(
                             text = item.displayValue,
                             color = SonyAlphaPalette.TextPrimary,
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -193,7 +198,7 @@ internal fun PortraitLiveViewLayout(
                             text = opt.label,
                             color = if (isCur) Color.White else SonyAlphaPalette.TextPrimary,
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
                         )
                     }

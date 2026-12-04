@@ -14,6 +14,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.util.Log
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
+import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +64,8 @@ data class BleConnectionState(
     val wakeStatusText: String = "",
     val wakeDiagLog: String = "",
     val discoveredServicesSummary: String = "",
+    val negotiatedMtu: Int? = null,
+    val lastGattStatus: String? = null,
     val statusMessage: String = "Idle",
 ) {
     val isBonded: Boolean get() = bondState == BluetoothDevice.BOND_BONDED
@@ -69,17 +74,24 @@ data class BleConnectionState(
 /**
  * Handles Sony Alpha BLE pairing, 8000DD00 GPS Linkage, and 8000CC00 Wi-Fi Hotspot Wake/Handover.
  */
-class SonyBleConnector(private val context: Context) {
+class SonyBleConnector(
+    private val context: Context,
+    private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+) {
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter = bluetoothManager?.adapter
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gattMutex = Mutex()
 
+    @Volatile
     private var activeGatt: BluetoothGatt? = null
     private var bondWatchJob: Job? = null
     private var reconnectJob: Job? = null
+    private var mtuTimeoutJob: Job? = null
+    @Volatile
     private var bondConfirmedForSession = false
+    @Volatile
     private var requireTimezoneAndDst: Boolean = true
     private val isGpsWriteInFlight = AtomicBoolean(false)
     private val sessionLogLines = mutableListOf<String>()
@@ -152,6 +164,7 @@ class SonyBleConnector(private val context: Context) {
     fun release() {
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
+        mtuTimeoutJob?.cancel()
         runCatching { context.unregisterReceiver(bondReceiver) }
         disconnect()
         scope.cancel()
@@ -240,15 +253,23 @@ class SonyBleConnector(private val context: Context) {
     private fun startBondWatch(device: BluetoothDevice) {
         bondWatchJob?.cancel()
         bondWatchJob = scope.launch {
+            var sawBonding = device.bondState == BluetoothDevice.BOND_BONDING
             repeat(120) {
                 delay(400L)
                 if (!isActive || _state.value.connectedAddress != device.address) return@launch
                 val currentBond = runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+                if (currentBond == BluetoothDevice.BOND_BONDING) {
+                    sawBonding = true
+                }
                 if (currentBond != _state.value.bondState) {
                     _state.update { it.copy(bondState = currentBond) }
                 }
                 if (currentBond == BluetoothDevice.BOND_BONDED) {
                     onBondConfirmed(device)
+                    return@launch
+                }
+                if (sawBonding && currentBond == BluetoothDevice.BOND_NONE) {
+                    appendWakeLog("Bonding cancelled or rejected")
                     return@launch
                 }
             }
@@ -307,6 +328,7 @@ class SonyBleConnector(private val context: Context) {
         scope.launch {
             try {
                 val status = writeCharacteristicAwait(gatt, writeChar, payload)
+                if (activeGatt !== gatt || _state.value.connectedAddress == null) return@launch
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     _state.update {
                         it.copy(
@@ -317,7 +339,10 @@ class SonyBleConnector(private val context: Context) {
                     }
                 } else if (status != null) {
                     _state.update {
-                        it.copy(statusMessage = "GPS write failed (GATT 0x${status.toString(16)})")
+                        it.copy(
+                            lastGattStatus = formatGattStatus(status),
+                            statusMessage = "GPS write failed (GATT 0x${status.toString(16)})",
+                        )
                     }
                 }
             } finally {
@@ -499,6 +524,7 @@ class SonyBleConnector(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun connectGattInternal(device: BluetoothDevice, autoConnect: Boolean) {
+        mtuTimeoutJob?.cancel()
         failInFlightOp(BluetoothGatt.GATT_FAILURE)
         activeGatt?.close()
         var servicesDiscoveryStarted = false
@@ -521,6 +547,7 @@ class SonyBleConnector(private val context: Context) {
                                 isConnected = true,
                                 bondState = currentBond,
                                 isLocationReady = false,
+                                lastGattStatus = formatGattStatus(status),
                                 statusMessage = "GATT connected. Negotiating MTU…",
                             )
                         }
@@ -528,7 +555,8 @@ class SonyBleConnector(private val context: Context) {
                         if (!mtuRequested) {
                             ensureDiscoverServices(gatt)
                         } else {
-                            scope.launch {
+                            mtuTimeoutJob?.cancel()
+                            mtuTimeoutJob = scope.launch {
                                 delay(1_500L)
                                 if (activeGatt === gatt && !servicesDiscoveryStarted) {
                                     appendWakeLog("MTU timeout; starting service discovery")
@@ -538,30 +566,40 @@ class SonyBleConnector(private val context: Context) {
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         if (gatt !== activeGatt) return
+                        mtuTimeoutJob?.cancel()
                         failInFlightOp(status)
                         val disconnectedDevice = gatt.device
                         val addr = _state.value.connectedAddress
                         val wasBonded = _state.value.isBonded
                         runCatching { gatt.close() }
                         activeGatt = null
-                        appendWakeLog("GATT disconnected (status=$status)")
+                        appendWakeLog("GATT disconnected (status=$status)", severity = if (status == 0) DiagSeverity.INFO else DiagSeverity.WARN)
+                        val terminatedByCamera = status == 19 // GATT_CONN_TERMINATE_PEER_USER (camera powered off)
                         _state.update {
                             it.copy(
                                 isConnected = false,
+                                connectedAddress = if (terminatedByCamera) null else it.connectedAddress,
                                 isLocationReady = false,
                                 wifiModuleState = null,
                                 isWakingWifi = false,
-                                statusMessage = "Disconnected (status=$status)",
+                                lastGattStatus = formatGattStatus(status),
+                                statusMessage = if (terminatedByCamera) {
+                                    "Camera disconnected (powered off / link closed)"
+                                } else {
+                                    "Disconnected (status=$status)"
+                                },
                             )
                         }
-                        if (addr == disconnectedDevice.address && wasBonded && reconnectJob?.isActive != true) {
+                        if (!terminatedByCamera && addr == disconnectedDevice.address && wasBonded && reconnectJob?.isActive != true) {
                             startBoundedReconnect(disconnectedDevice)
                         }
                     }
                 }
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                    mtuTimeoutJob?.cancel()
                     appendWakeLog("MTU changed: mtu=$mtu status=${formatGattStatus(status)}")
+                    _state.update { it.copy(negotiatedMtu = mtu, lastGattStatus = formatGattStatus(status)) }
                     ensureDiscoverServices(gatt)
                 }
 
@@ -928,30 +966,33 @@ class SonyBleConnector(private val context: Context) {
         _state.update { it.copy(wakeDiagLog = "") }
     }
 
-    private fun appendWakeLog(line: String) {
+    private fun appendWakeLog(line: String, severity: DiagSeverity = DiagSeverity.PROTO) {
         Log.d("SonyBleConnector", line)
+        diagnosticsSink.record(DiagChannel.BLE, severity, "GATT", line)
         val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
         val entry = "[$ts] $line"
+        val joined: String
         synchronized(sessionLogLines) {
             sessionLogLines.add(entry)
             while (sessionLogLines.size > MAX_LOG_LINES) {
                 sessionLogLines.removeAt(0)
             }
-            val joined = sessionLogLines.joinToString("\n")
-            _state.update { it.copy(wakeDiagLog = joined) }
+            joined = sessionLogLines.joinToString("\n")
         }
+        _state.update { it.copy(wakeDiagLog = joined) }
     }
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
+        mtuTimeoutJob?.cancel()
         bondConfirmedForSession = false
         failInFlightOp(BluetoothGatt.GATT_FAILURE)
         activeGatt?.disconnect()
         activeGatt?.close()
         activeGatt = null
-        appendWakeLog("BLE disconnected by user/app")
+        appendWakeLog("BLE disconnected by user/app", severity = DiagSeverity.INFO)
         _state.update {
             BleConnectionState(
                 statusMessage = "Disconnected",

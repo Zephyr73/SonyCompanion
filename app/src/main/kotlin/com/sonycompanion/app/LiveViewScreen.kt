@@ -4,18 +4,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.sonycompanion.app.liveview.LandscapeLiveViewLayout
 import com.sonycompanion.app.liveview.PortraitLiveViewLayout
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun LiveViewScreen(
     state: LiveViewUiState,
+    frameFlow: StateFlow<LiveViewFrameBitmap>,
     isUsbAttached: Boolean,
     onConnectWifi: () -> Unit,
     onConnectUsb: () -> Unit,
@@ -52,24 +51,8 @@ fun LiveViewScreen(
             state.whiteBalance,
         )
     }
-    val rawEditableItems = remember(hudItems) { hudItems.filter { it.isEditable } }
-    var stableEditableItems by remember { mutableStateOf<List<RemotePropHudItem>>(emptyList()) }
-    var stableReadOnlySummary by remember { mutableStateOf("") }
-    if (!isConnected) {
-        stableEditableItems = emptyList()
-        stableReadOnlySummary = ""
-    } else if (rawEditableItems.isNotEmpty()) {
-        stableEditableItems = rawEditableItems
-        stableReadOnlySummary = hudItems
-            .filter { !it.isEditable }
-            .joinToString(" · ") { "${it.label} ${it.displayValue}" }
-    }
-    val editableItems = if (rawEditableItems.isNotEmpty()) rawEditableItems else stableEditableItems
-    val readOnlySummary = if (rawEditableItems.isNotEmpty()) {
-        stableReadOnlySummary
-    } else if (stableEditableItems.isNotEmpty()) {
-        stableReadOnlySummary
-    } else {
+    val editableItems = remember(hudItems) { hudItems.filter { it.isEditable } }
+    val readOnlySummary = remember(hudItems) {
         hudItems
             .filter { !it.isEditable }
             .joinToString(" · ") { "${it.label} ${it.displayValue}" }
@@ -87,6 +70,7 @@ fun LiveViewScreen(
         if (isLandscape) {
             LandscapeLiveViewLayout(
                 state = state,
+                frameFlow = frameFlow,
                 isConnected = isConnected,
                 isUsbAttached = isUsbAttached,
                 editableItems = editableItems,
@@ -108,6 +92,7 @@ fun LiveViewScreen(
         } else {
             PortraitLiveViewLayout(
                 state = state,
+                frameFlow = frameFlow,
                 isConnected = isConnected,
                 isUsbAttached = isUsbAttached,
                 editableItems = editableItems,

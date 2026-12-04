@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -176,11 +177,6 @@ fun CameraHomeScreen(
             PackageManager.PERMISSION_GRANTED
 
     val isBleActive = bleConnection.connectedAddress != null
-    val btDotColor = when {
-        bleConnection.isConnected && bleConnection.isBonded -> SonyAlphaPalette.ReadyGreen
-        isBleActive || isScanningBle -> SonyAlphaPalette.BusyAmber
-        else -> SonyAlphaPalette.TextMuted
-    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -194,25 +190,20 @@ fun CameraHomeScreen(
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val (badgeLabel, badgeColor) = when {
+                    bleConnection.isConnected && bleConnection.isBonded -> "CONNECTED" to SonyAlphaPalette.ReadyGreen
+                    bleConnection.isConnected -> "PAIRING" to SonyAlphaPalette.BusyAmber
+                    isBleActive -> "LINKING" to SonyAlphaPalette.BusyAmber
+                    isScanningBle -> "SCANNING" to SonyAlphaPalette.BusyAmber
+                    else -> "STANDBY" to SonyAlphaPalette.TextMuted
+                }
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (bleConnection.isConnected && bleConnection.isBonded) {
-                            Icons.Default.BluetoothConnected
-                        } else {
-                            Icons.Default.Bluetooth
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (bleConnection.isConnected && bleConnection.isBonded) {
-                            SonyAlphaPalette.ReadyGreen
-                        } else {
-                            SonyAlphaPalette.TextMuted
-                        },
-                    )
                     AlphaSectionLabel("Bluetooth")
+                    AlphaStatusBadge(text = badgeLabel, accentColor = badgeColor)
                 }
 
                 Row(
@@ -222,7 +213,7 @@ fun CameraHomeScreen(
                 ) {
                     Column(
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
                             text = bleConnection.connectedName
@@ -232,51 +223,38 @@ fun CameraHomeScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = SonyAlphaPalette.TextPrimary,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(btDotColor),
-                            )
-                            Text(
-                                text = when {
-                                    bleConnection.isConnected && bleConnection.isBonded -> "Connected"
-                                    bleConnection.isConnected -> "Confirm pairing on camera…"
-                                    isBleActive && !bleConnection.isBonded -> "Pairing… confirm on camera"
-                                    isBleActive -> bleConnection.statusMessage.ifBlank { "Connecting…" }
-                                    isScanningBle -> "Scanning nearby…"
-                                    connection.savedCameraAddress != null &&
-                                        bleConnection.statusMessage.equals("Camera offline", ignoreCase = true) ->
-                                        "Camera offline — turn camera on & tap Connect"
-                                    connection.savedCameraAddress != null -> "Saved device"
-                                    else -> "Not paired"
-                                },
-                                fontSize = 12.sp,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                        }
+                        Text(
+                            text = when {
+                                bleConnection.isConnected && bleConnection.isBonded -> "BLE active"
+                                bleConnection.isConnected -> "Confirm pairing on camera…"
+                                isBleActive && !bleConnection.isBonded -> "Confirm on camera"
+                                isBleActive -> bleConnection.statusMessage.ifBlank { "Connecting…" }
+                                isScanningBle -> "Searching nearby…"
+                                connection.savedCameraAddress != null &&
+                                    bleConnection.statusMessage.equals("Camera offline", ignoreCase = true) ->
+                                    "Camera offline. Turn camera on and tap Connect."
+                                connection.savedCameraAddress != null -> "Saved device"
+                                else -> "Not paired"
+                            },
+                            fontSize = 12.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                        )
                     }
 
                     if (isBleActive) {
                         AlphaButton(
                             text = "Disconnect",
-                            icon = Icons.Default.LinkOff,
                             onClick = onDisconnectBle,
                         )
                     } else if (connection.savedCameraAddress != null) {
                         AlphaButton(
                             text = "Connect",
-                            icon = Icons.Default.Bluetooth,
                             primary = true,
                             onClick = { runWithBleConnectPerm(onReconnectSaved) },
                         )
                     } else {
                         AlphaButton(
                             text = if (isScanningBle) "Stop Scan" else "Pair Camera",
-                            icon = if (isScanningBle) Icons.Default.Stop else Icons.AutoMirrored.Filled.BluetoothSearching,
                             primary = !isScanningBle,
                             onClick = { if (isScanningBle) onStopBleScan() else launchBleScanWithPerms() },
                         )
@@ -307,8 +285,8 @@ fun CameraHomeScreen(
                 if (!isBleActive && connection.savedCameraAddress != null) {
                     AlphaTextLink(
                         text = if (isScanningBle) "Stop scanning" else "Scan for another camera",
-                        icon = if (isScanningBle) Icons.Default.Stop else Icons.AutoMirrored.Filled.BluetoothSearching,
                         onClick = { if (isScanningBle) onStopBleScan() else launchBleScanWithPerms() },
+                        modifier = Modifier.offset(x = (-8).dp),
                     )
                 }
 
@@ -342,7 +320,7 @@ fun CameraHomeScreen(
                                     Text(
                                         sub,
                                         fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = JetBrainsMonoFamily,
                                         color = SonyAlphaPalette.TextMuted,
                                     )
                                 }
@@ -360,62 +338,70 @@ fun CameraHomeScreen(
 
         // Section 2: Location Sync
         item {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MyLocation,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (connection.gpsSyncEnabled && bleConnection.isLocationReady) {
-                                SonyAlphaPalette.ReadyGreen
-                            } else {
-                                SonyAlphaPalette.TextMuted
-                            },
-                        )
-                        AlphaSectionLabel("Location")
-                    }
-                    Text(
-                        text = "Send GPS to Camera",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SonyAlphaPalette.TextPrimary,
-                    )
-                    Text(
+                    AlphaSectionLabel("Location Sync")
+                    AlphaStatusBadge(
                         text = when {
-                            !connection.gpsSyncEnabled -> "Paused — phone GPS will not be sent"
-                            bleConnection.isLocationReady && bleConnection.gpsWriteCount > 0 ->
-                                "Syncing live (${bleConnection.gpsWriteCount} updates)"
-                            bleConnection.isLocationReady -> "Waiting for phone GPS fix…"
-                            bleConnection.isConnected -> "Preparing location channel…"
-                            else -> "Starts automatically on connect"
+                            !connection.gpsSyncEnabled -> "PAUSED"
+                            bleConnection.isLocationReady -> "SYNCING"
+                            else -> "STANDBY"
                         },
-                        fontSize = 12.sp,
-                        color = SonyAlphaPalette.TextMuted,
+                        accentColor = if (connection.gpsSyncEnabled && bleConnection.isLocationReady) {
+                            SonyAlphaPalette.ReadyGreen
+                        } else {
+                            SonyAlphaPalette.TextMuted
+                        },
                     )
                 }
-                SonyToggleSwitch(
-                    checked = connection.gpsSyncEnabled,
-                    onCheckedChange = { enable ->
-                        if (enable && !hasFineLocationPermission()) {
-                            gpsPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                        } else {
-                            onToggleGpsSync(enable)
-                        }
-                    },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "Send GPS to Camera",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SonyAlphaPalette.TextPrimary,
+                        )
+                        Text(
+                            text = when {
+                                !connection.gpsSyncEnabled -> "Paused — phone GPS will not be sent"
+                                bleConnection.isLocationReady && bleConnection.gpsWriteCount > 0 ->
+                                    "${bleConnection.gpsWriteCount} location updates sent"
+                                bleConnection.isLocationReady -> "Waiting for phone GPS fix…"
+                                bleConnection.isConnected -> "Preparing location channel…"
+                                else -> "Starts automatically on connect"
+                            },
+                            fontSize = 12.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                        )
+                    }
+                    SonyToggleSwitch(
+                        checked = connection.gpsSyncEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable && !hasFineLocationPermission()) {
+                                gpsPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            } else {
+                                onToggleGpsSync(enable)
+                            }
+                        },
+                    )
+                }
             }
             AlphaDivider()
         }
@@ -433,27 +419,10 @@ fun CameraHomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (connection.activeWifiSsid != null) {
-                                SonyAlphaPalette.ReadyGreen
-                            } else {
-                                SonyAlphaPalette.TextMuted
-                            },
-                        )
-                        AlphaSectionLabel("Wi-Fi Direct & Remote")
-                    }
-                    AlphaIconButton(
-                        icon = Icons.Default.Tune,
-                        contentDescription = "Wi-Fi & Access Settings",
-                        onClick = onOpenWifiSettings,
-                        tint = SonyAlphaPalette.TextMuted,
+                    AlphaSectionLabel("Wi-Fi Direct & Remote")
+                    AlphaStatusBadge(
+                        text = if (connection.activeWifiSsid != null) "ACTIVE" else "IDLE",
+                        accentColor = if (connection.activeWifiSsid != null) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
                     )
                 }
 
@@ -464,7 +433,7 @@ fun CameraHomeScreen(
                 ) {
                     Column(
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
                             text = when {
@@ -488,12 +457,11 @@ fun CameraHomeScreen(
                             color = if (connection.activeWifiSsid != null) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(
-                                if (connection.activeWifiSsid != null) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
-                            ),
+                    AlphaIconButton(
+                        icon = Icons.Default.Tune,
+                        contentDescription = "Wi-Fi & Access Settings",
+                        onClick = onOpenWifiSettings,
+                        tint = SonyAlphaPalette.TextMuted,
                     )
                 }
 
@@ -504,23 +472,23 @@ fun CameraHomeScreen(
                 val canBleWake = connection.savedCameraAddress != null || (bleConnection.isConnected && bleConnection.isBonded)
                 val isSharedAuto = transferSettings.wifiHostIp.equals("auto", ignoreCase = true) &&
                     transferSettings.wifiSsid.isBlank()
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (connection.activeWifiSsid != null) {
                         AlphaButton(
-                            text = "Disconnect",
-                            icon = Icons.Default.WifiOff,
+                            text = "Disconnect Wi-Fi",
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = onDisconnectWifi,
                         )
                     } else {
                         if (canBleWake) {
                             AlphaButton(
-                                text = if (connection.isWakingWifi) "Waking…" else "Wake via Bluetooth",
-                                icon = Icons.Default.Bluetooth,
+                                text = if (connection.isWakingWifi) "Waking Camera Wi-Fi…" else "Wake via Bluetooth",
                                 primary = true,
                                 enabled = !connection.isWakingWifi,
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     qrFeedback = null
                                     runWithBleConnectPerm(onWakeWifiViaBle)
@@ -528,43 +496,51 @@ fun CameraHomeScreen(
                             )
                         }
 
-                        AlphaButton(
-                            text = "Scan QR",
-                            icon = Icons.Default.QrCodeScanner,
-                            enabled = !connection.isWakingWifi,
-                            onClick = {
-                                val options = GmsBarcodeScannerOptions.Builder()
-                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                                    .enableAutoZoom()
-                                    .build()
-                                GmsBarcodeScanning.getClient(context, options)
-                                    .startScan()
-                                    .addOnSuccessListener { barcode ->
-                                        val parsed = SonyQrParser.parse(barcode.rawValue)
-                                        if (parsed != null) {
-                                            qrFeedback = "Connecting to ${parsed.ssid}…"
-                                            onConnectWifiQr(parsed)
-                                        } else {
-                                            qrFeedback = "Unsupported QR code. Open Wi-Fi Direct Info on camera."
-                                        }
+                        val launchQrScan = {
+                            val options = GmsBarcodeScannerOptions.Builder()
+                                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                                .enableAutoZoom()
+                                .build()
+                            GmsBarcodeScanning.getClient(context, options)
+                                .startScan()
+                                .addOnSuccessListener { barcode ->
+                                    val parsed = SonyQrParser.parse(barcode.rawValue)
+                                    if (parsed != null) {
+                                        qrFeedback = "Connecting to ${parsed.ssid}…"
+                                        onConnectWifiQr(parsed)
+                                    } else {
+                                        qrFeedback = "Unsupported QR code. Open Wi-Fi Direct Info on camera."
                                     }
-                                    .addOnFailureListener { e ->
-                                        qrFeedback = "QR scan failed: ${e.message}"
-                                    }
-                            },
-                        )
+                                }
+                                .addOnFailureListener { e ->
+                                    qrFeedback = "QR scan failed: ${e.message}"
+                                }
+                        }
 
-                        if (isSharedAuto || transferSettings.wifiSsid.isNotBlank() || !canBleWake) {
+                        val showConnectBtn = isSharedAuto || transferSettings.wifiSsid.isNotBlank() || !canBleWake
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             AlphaButton(
-                                text = if (isSharedAuto) "Connect Shared Wi-Fi" else "Connect Wi-Fi",
-                                icon = Icons.Default.Wifi,
-                                primary = !canBleWake,
+                                text = "Scan QR",
+                                icon = Icons.Default.QrCodeScanner,
                                 enabled = !connection.isWakingWifi,
-                                onClick = {
-                                    qrFeedback = null
-                                    onConnectConfiguredWifi()
-                                },
+                                modifier = Modifier.weight(1f),
+                                onClick = { launchQrScan() },
                             )
+                            if (showConnectBtn) {
+                                AlphaButton(
+                                    text = if (isSharedAuto) "Shared Wi-Fi" else "Connect Wi-Fi",
+                                    primary = !canBleWake,
+                                    enabled = !connection.isWakingWifi,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        qrFeedback = null
+                                        onConnectConfiguredWifi()
+                                    },
+                                )
+                            }
                         }
                     }
                 }

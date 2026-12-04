@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,18 +37,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import com.sonycompanion.app.ui.SonyIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,11 +107,11 @@ private enum class AppTab(val label: String) {
 }
 
 private fun tabIcon(tab: AppTab) = when (tab) {
-    AppTab.CAMERA -> Icons.Default.Link
-    AppTab.LIVE -> Icons.Default.Videocam
-    AppTab.TRANSFER -> Icons.Default.PhotoLibrary
-    AppTab.LOOKS -> Icons.Default.Palette
-    AppTab.SETTINGS -> Icons.Default.Settings
+    AppTab.CAMERA -> SonyIcons.CameraLink
+    AppTab.LIVE -> SonyIcons.EvfViewfinder
+    AppTab.TRANSFER -> SonyIcons.SdTransfer
+    AppTab.LOOKS -> SonyIcons.CreativePrism
+    AppTab.SETTINGS -> SonyIcons.HardwareDial
 }
 
 private enum class EditorApplyWarning {
@@ -178,13 +178,12 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "α",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = SonyAlphaPalette.AlphaOrange,
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_sony_alpha),
+                        contentDescription = "Sony Alpha",
+                        modifier = Modifier.size(width = 21.dp, height = 15.dp),
                     )
                     Text(
                         text = when (selectedTab) {
@@ -194,11 +193,12 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                             AppTab.LOOKS -> "CREATIVE LOOKS"
                             AppTab.SETTINGS -> "SETTINGS"
                         },
+                        fontFamily = InterFontFamily,
                         fontSize = 14.sp,
-                        fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
+                        letterSpacing = 1.0.sp,
                         color = SonyAlphaPalette.TextPrimary,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                     )
                 }
                 if (selectedTab == AppTab.CAMERA) {
@@ -248,6 +248,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     AppTab.LIVE -> LiveViewScreen(
                         modifier = Modifier.fillMaxSize(),
                         state = liveView,
+                        frameFlow = vm.liveViewFrame,
                         isUsbAttached = connection.isUsbCameraConnected,
                         onConnectWifi = vm::connectLiveViewOverWifi,
                         onConnectUsb = vm::connectLiveViewOverUsb,
@@ -267,6 +268,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         modifier = Modifier.fillMaxSize(),
                         state = transfer,
                         connection = connection,
+                        bitmapStore = vm.bitmapStore,
                         onNavigateToCamera = { selectedTab = AppTab.CAMERA },
                         onRefreshUsb = vm::refreshUsbDeviceState,
                         onScanViaUsb = vm::scanSdCardViaUsb,
@@ -332,6 +334,8 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
                         onBuildDiagnosticsReport = vm::buildDiagnosticsReport,
                         onClearDiagnostics = vm::clearDiagnosticsLogs,
+                        onClearThumbnailCache = vm::clearThumbnailCache,
+                        onRefreshDiagCacheStats = vm::refreshDiagnosticsCacheStats,
                         onShowBanner = vm::showStatusBanner,
                     )
                 }
@@ -345,18 +349,28 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     .align(Alignment.BottomEnd)
                     .padding(16.dp),
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
+                        .height(44.dp)
                         .background(SonyAlphaPalette.AlphaOrange)
-                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                        .clickable { editingPreset = CreativeLookPreset(name = "New Look") },
-                    contentAlignment = Alignment.Center,
+                        .border(1.dp, Color(0xFFFF8659))
+                        .clickable { editingPreset = CreativeLookPreset(name = "New Look") }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "New Creative Look",
+                        modifier = Modifier.size(18.dp),
                         tint = Color.White,
+                    )
+                    Text(
+                        text = "New Look",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
                     )
                 }
             }
@@ -494,7 +508,9 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                                 Text(
                                     text = tab.label.uppercase(),
                                     fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    letterSpacing = 0.4.sp,
                                     color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
                                 )
                             }

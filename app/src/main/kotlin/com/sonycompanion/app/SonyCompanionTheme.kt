@@ -1,6 +1,7 @@
 package com.sonycompanion.app
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -49,8 +52,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -108,14 +116,88 @@ private val SonyFlatShapes = Shapes(
     extraLarge = RoundedCornerShape(0.dp),
 )
 
+@OptIn(ExperimentalTextApi::class)
+val InterFontFamily = FontFamily(
+    Font(
+        resId = R.font.inter_regular,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.inter_regular,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.inter_regular,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    Font(
+        resId = R.font.inter_regular,
+        weight = FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    ),
+)
+
+val JetBrainsMonoFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
+)
+
+val SonyTelemetryStyle = TextStyle(
+    fontFamily = JetBrainsMonoFamily,
+    fontFeatureSettings = "tnum",
+)
+
 private val SonyTypography = Typography(
-    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-    titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.3.sp),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp),
+    titleLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
+    titleMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
+    titleSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.1.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.3.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    ),
 )
 
 @Composable
@@ -141,12 +223,44 @@ fun AlphaSectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
         modifier = modifier,
+        fontFamily = InterFontFamily,
         fontSize = 11.sp,
-        fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.sp,
+        letterSpacing = 1.1.sp,
         color = SonyAlphaPalette.TextMuted,
+        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
     )
+}
+
+@Composable
+fun AlphaStatusBadge(
+    text: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .background(SonyAlphaPalette.PanelDark)
+            .border(1.dp, accentColor.copy(alpha = 0.45f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .background(accentColor),
+        )
+        Text(
+            text = text.uppercase(),
+            fontFamily = InterFontFamily,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
+            color = accentColor,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        )
+    }
 }
 
 @Composable
@@ -175,7 +289,7 @@ fun AlphaButton(
     }
     Box(
         modifier = modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 40.dp)
             .background(bg)
             .border(1.dp, borderColor)
             .clickable(enabled = enabled, onClick = onClick)
@@ -196,10 +310,12 @@ fun AlphaButton(
             }
             Text(
                 text = text,
+                fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = fg,
                 maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
         }
     }
@@ -275,10 +391,12 @@ fun AlphaTextLink(
             }
             Text(
                 text = text,
+                fontFamily = InterFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = color,
                 maxLines = 1,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
         }
     }
@@ -293,21 +411,24 @@ fun AlphaTabUnderline(
 ) {
     Column(
         modifier = modifier
+            .width(IntrinsicSize.Max)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = label,
+            fontFamily = InterFontFamily,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
             maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Box(
             modifier = Modifier
-                .width(18.dp)
+                .fillMaxWidth()
                 .height(2.dp)
                 .background(if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent),
         )
@@ -332,15 +453,17 @@ fun AlphaSegmentedToggle(
                 modifier = Modifier
                     .background(if (active) SonyAlphaPalette.AlphaOrange else Color.Transparent)
                     .clickable { onSelect(idx) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
+                    fontFamily = InterFontFamily,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.4.sp,
                     color = if (active) Color.White else SonyAlphaPalette.TextMuted,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                 )
             }
         }
@@ -348,7 +471,7 @@ fun AlphaSegmentedToggle(
 }
 
 /**
- * Rectangular Sony camera menu toggle (`OFF | ON`).
+ * Precision Sony Alpha hardware detent switch (`44.dp × 24.dp`) with sharp rectangular thumb.
  */
 @Composable
 fun SonyToggleSwitch(
@@ -356,56 +479,45 @@ fun SonyToggleSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.PanelDark,
+        animationSpec = tween(150),
+        label = "switchTrack",
+    )
     val borderColor by animateColorAsState(
         targetValue = if (checked) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
         animationSpec = tween(150),
-        label = "toggleBorder",
+        label = "switchBorder",
     )
-    val offBg by animateColorAsState(
-        targetValue = if (!checked) SonyAlphaPalette.PanelHighest else Color.Transparent,
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
         animationSpec = tween(150),
-        label = "toggleOffBg",
+        label = "switchThumb",
     )
-    val onBg by animateColorAsState(
-        targetValue = if (checked) SonyAlphaPalette.AlphaOrange else Color.Transparent,
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) Color.White else SonyAlphaPalette.TextMuted,
         animationSpec = tween(150),
-        label = "toggleOnBg",
+        label = "switchThumbColor",
     )
-    Surface(
-        modifier = modifier.clickable { onCheckedChange(!checked) },
-        color = SonyAlphaPalette.ObsidianBg,
-        border = BorderStroke(width = 1.dp, color = borderColor),
+
+    Box(
+        modifier = modifier
+            .size(width = 44.dp, height = 24.dp)
+            .background(trackColor)
+            .border(1.dp, borderColor)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Row(modifier = Modifier.padding(2.dp)) {
-            Box(
-                modifier = Modifier
-                    .background(offBg)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "OFF",
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (!checked) FontWeight.Bold else FontWeight.Normal,
-                    color = if (!checked) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .background(onBg)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "ON",
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
-                    color = if (checked) Color.White else SonyAlphaPalette.TextMuted,
-                )
-            }
-        }
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(width = 18.dp, height = 18.dp)
+                .background(thumbColor),
+        )
     }
 }
 
@@ -443,7 +555,7 @@ fun AlphaSlider(
             Text(
                 text = displayText,
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 color = if (value != 0 && range.first <= 0) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
             )
         }
@@ -536,7 +648,7 @@ fun AlphaInputField(
         Text(
             text = label,
             fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = JetBrainsMonoFamily,
             color = SonyAlphaPalette.TextMuted,
         )
         BasicTextField(
@@ -637,7 +749,7 @@ fun AlphaModal(
                         Text(
                             text = title.uppercase(),
                             fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.8.sp,
                             color = SonyAlphaPalette.AlphaOrange,

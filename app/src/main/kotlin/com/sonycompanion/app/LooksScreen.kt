@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,14 +30,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,8 +41,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.core.model.CreativeLookBase
@@ -110,11 +109,7 @@ fun CreativeLooksScreen(
             }
             LookApplyTarget.USB -> {
                 onRefreshUsb()
-                if (!connection.isUsbCameraConnected) {
-                    connectionWarning = LookConnectionWarning.USB_NOT_CONNECTED
-                } else {
-                    action()
-                }
+                action()
             }
         }
     }
@@ -125,7 +120,7 @@ fun CreativeLooksScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AlphaSegmentedToggle(
@@ -140,14 +135,12 @@ fun CreativeLooksScreen(
                 Spacer(modifier = Modifier.weight(1f))
                 AlphaTextLink(
                     text = "Import",
-                    icon = Icons.Default.Download,
                     enabled = !looksState.isBusy,
                     onClick = { runWithConnectionCheck(onImportFromCamera) },
                 )
                 looksState.baselineCameraLook?.let { baseline ->
                     AlphaTextLink(
                         text = "Undo (${baseline.baseLook.code})",
-                        icon = Icons.AutoMirrored.Filled.Undo,
                         enabled = !looksState.isBusy,
                         accent = true,
                         onClick = { runWithConnectionCheck(onRevert) },
@@ -155,7 +148,6 @@ fun CreativeLooksScreen(
                 }
                 AlphaTextLink(
                     text = "Reset",
-                    icon = Icons.Default.RestartAlt,
                     enabled = !looksState.isBusy,
                     onClick = { runWithConnectionCheck { showResetConfirm = true } },
                 )
@@ -202,7 +194,7 @@ fun CreativeLooksScreen(
         ) {
             item(key = "filters") {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item {
@@ -417,6 +409,7 @@ fun CreativeLooksScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LookPresetRow(
     preset: CreativeLookPreset,
@@ -430,13 +423,31 @@ private fun LookPresetRow(
 ) {
     val activeAdjustments = remember(preset) {
         buildList {
-            if (preset.contrast != 0) add("C${signed(preset.contrast)}")
-            if (preset.highlights != 0) add("H${signed(preset.highlights)}")
-            if (preset.shadows != 0) add("S${signed(preset.shadows)}")
-            if (preset.fade != 0) add("Fade+${preset.fade}")
-            if (preset.saturation != 0) add("Sat${signed(preset.saturation)}")
-            if (preset.sharpness != 0 && preset.sharpness != 3) add("Shp${preset.sharpness}")
-            if (preset.clarity != 0) add("Clr+${preset.clarity}")
+            if (preset.contrast != 0) add("Contrast" to signed(preset.contrast))
+            if (preset.highlights != 0) add("Highlights" to signed(preset.highlights))
+            if (preset.shadows != 0) add("Shadows" to signed(preset.shadows))
+            if (preset.fade != 0) add("Fade" to "+${preset.fade}")
+            if (preset.saturation != 0) add("Sat" to signed(preset.saturation))
+            if (preset.sharpness != 0 && preset.sharpness != 3) add("Sharp" to preset.sharpness.toString())
+            if (preset.clarity != 0) add("Clarity" to "+${preset.clarity}")
+        }
+    }
+
+    val wbSpec = remember(preset) {
+        val ab = preset.wbShiftAmberBlue
+        val gm = preset.wbShiftGreenMagenta
+        val shift = if (ab != 0 || gm != 0) " A${signed(ab)} G${signed(gm)}" else ""
+        when (val wb = preset.effectiveWbMode) {
+            WhiteBalanceMode.KEEP_CAMERA -> "Keep Camera"
+            WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K$shift"
+            else -> "${wb.shortLabel}$shift"
+        }
+    }
+
+    val slotSpec = remember(preset) {
+        when (preset.targetSlot) {
+            CreativeLookSlot.ACTIVE -> "Active Look"
+            else -> preset.targetSlot.label
         }
     }
 
@@ -457,36 +468,32 @@ private fun LookPresetRow(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 17.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Row 1: Preset Title + Applied badge + Favorite
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = preset.name,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = SonyAlphaPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                     )
-                    val meta = buildList {
-                        add("${preset.baseLook.code} • ${preset.baseLook.label}")
-                        if (preset.targetSlot != CreativeLookSlot.ACTIVE) add(preset.targetSlot.label)
-                        when (val wb = preset.effectiveWbMode) {
-                            WhiteBalanceMode.KEEP_CAMERA -> Unit
-                            WhiteBalanceMode.KELVIN -> add("${preset.whiteBalanceKelvin}K")
-                            else -> add(wb.shortLabel)
-                        }
-                    }.joinToString("  ·  ")
-                    Text(
-                        text = meta,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
-                    )
+                    if (isApplied) {
+                        AlphaStatusBadge(text = "APPLIED", accentColor = SonyAlphaPalette.AlphaOrange)
+                    }
                 }
                 AlphaIconButton(
                     icon = if (preset.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -496,48 +503,137 @@ private fun LookPresetRow(
                 )
             }
 
+            // Row 2: Unambiguous Camera Target Spec Grid (Look / Slot / White Balance)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SonyAlphaPalette.PanelDark)
+                    .border(1.dp, SonyAlphaPalette.SubtleDivider)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LookSpecCell(
+                    label = "BASE LOOK",
+                    value = "${preset.baseLook.code} (${preset.baseLook.label})",
+                    highlighted = true,
+                    modifier = Modifier.weight(1.1f),
+                )
+                LookSpecCell(
+                    label = "SLOT",
+                    value = slotSpec,
+                    highlighted = false,
+                    modifier = Modifier.weight(0.8f),
+                )
+                LookSpecCell(
+                    label = "WHITE BAL",
+                    value = wbSpec,
+                    highlighted = false,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Row 3: Dual Reference vs Styled Color Bar
             LookPaletteComparisonStrip(preset = preset, compact = true)
 
+            // Row 4: Full-width readable Tone & Color Recipe
+            if (activeAdjustments.isEmpty()) {
+                Text(
+                    text = "Tone & Color: Camera neutral defaults (0)",
+                    fontSize = 12.sp,
+                    color = SonyAlphaPalette.TextMuted,
+                )
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    activeAdjustments.forEach { (param, valText) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = param,
+                                fontSize = 11.sp,
+                                color = SonyAlphaPalette.TextMuted,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            )
+                            Text(
+                                text = valText,
+                                fontSize = 11.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Medium,
+                                color = SonyAlphaPalette.TextPrimary,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 5: Clean Action Footer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.offset(x = (-8).dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (activeAdjustments.isNotEmpty()) {
-                        Text(
-                            text = activeAdjustments.joinToString(" "),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = SonyAlphaPalette.TextMuted,
-                            modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
-                        )
-                    }
-                    AlphaIconButton(
-                        icon = Icons.Default.ContentCopy,
-                        contentDescription = "Duplicate preset",
-                        tint = SonyAlphaPalette.TextMuted,
-                        onClick = onDuplicate,
-                    )
-                    AlphaIconButton(
-                        icon = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete preset",
-                        tint = SonyAlphaPalette.TextMuted,
-                        onClick = onDelete,
-                    )
+                    AlphaTextLink(text = "Duplicate", onClick = onDuplicate)
+                    AlphaTextLink(text = "Delete", onClick = onDelete)
                 }
                 AlphaButton(
-                    text = if (isApplied) "Applied" else "Apply",
-                    primary = !isApplied,
+                    text = if (isApplied) "Reapply" else "Apply",
+                    primary = true,
                     enabled = !isBusy,
                     onClick = onApply,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LookSpecCell(
+    label: String,
+    value: String,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.7.sp,
+            color = SonyAlphaPalette.TextMuted,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        )
+        Text(
+            text = value,
+            fontSize = 11.sp,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (highlighted) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextPrimary.copy(alpha = 0.9f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                fontFeatureSettings = "tnum",
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
     }
 }
 

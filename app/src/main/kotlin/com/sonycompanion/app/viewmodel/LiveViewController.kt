@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.usb.UsbManager
+import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.RemotePropHudItem
 import com.sonycompanion.core.ptp.PtpConstants
@@ -28,16 +29,20 @@ import java.util.concurrent.ConcurrentHashMap
 internal class LiveViewController(
     private val host: CameraSessionHost,
 ) {
-    private val remoteSession = SonyRemoteSession()
+    private val remoteSession = SonyRemoteSession(host.diagnosticsRecorder)
 
     private val _state = MutableStateFlow(LiveViewUiState())
     val state: StateFlow<LiveViewUiState> = _state.asStateFlow()
+
+    private val _liveViewFrame = MutableStateFlow(LiveViewFrameBitmap())
+    val liveViewFrame: StateFlow<LiveViewFrameBitmap> = _liveViewFrame.asStateFlow()
 
     private var connectJob: Job? = null
     private var touchFocusClearJob: Job? = null
     private var isLiveTabVisible: Boolean = false
     private var manuallyPausedOnTab: Boolean = false
     private val optimisticOverrides = ConcurrentHashMap<Int, Pair<Long, Long>>()
+    private val optimisticVersion = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         observeRemoteSession()
@@ -48,6 +53,10 @@ internal class LiveViewController(
         host.scope.launch {
             var prevStatus = SonyRemoteStatus.DISCONNECTED
             var prevRecValue: Long? = null
+            var lastPropsRef: Map<Int, SonyExtPropDesc>? = null
+            var lastOptimisticVersion = -1L
+            var cachedHud: CachedHudItems? = null
+
             remoteSession.state.collect { remote ->
                 if ((prevStatus == SonyRemoteStatus.CONNECTED || prevStatus == SonyRemoteStatus.STREAMING) &&
                     remote.status == SonyRemoteStatus.ERROR
@@ -60,36 +69,67 @@ internal class LiveViewController(
                     if (it >= PtpConstants.SDIO_PROTOCOL_V3) "SDIO v3" else "SDIO v2"
                 }.orEmpty()
                 val props = remote.extProps
-                val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
-                val modeCur = modeDesc?.currentValue
-                val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
-                val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
-                    SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
+                val optVersion = optimisticVersion.get()
+                val isRemoteConnected = remote.status == SonyRemoteStatus.CONNECTED || remote.status == SonyRemoteStatus.STREAMING
+                if (props !== lastPropsRef || optVersion != lastOptimisticVersion || cachedHud == null) {
+                    lastPropsRef = props
+                    lastOptimisticVersion = optVersion
+                    val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
+                    val modeCur = modeDesc?.currentValue
+                    val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
+                    val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
+                        SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
+                    val apertureDesc = listOfNotNull(
+                        props[PtpConstants.DPC_SONY_F_NUMBER],
+                        props[PtpConstants.DPC_F_NUMBER],
+                    ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+
+                    val apertureItem = buildHudItem(applyOptimistic(apertureDesc), "F", SonyRemotePropCodec::formatAperture, modeCur)
+                    val shutterItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_SHUTTER_SPEED]), "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
+                    val isoItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_ISO]), "ISO", SonyRemotePropCodec::formatIso, modeCur)
+                    val evItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_EXPOSURE_COMP]), "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+                    val focusModeItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_MODE]), "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+                    val focusAreaItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_AREA]), "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
+                    val wbItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_WHITE_BALANCE]), "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
+
+                    val editablePropCodes = listOfNotNull(
+                        apertureItem,
+                        shutterItem,
+                        isoItem,
+                        evItem,
+                        focusModeItem,
+                        focusAreaItem,
+                        wbItem,
+                    ).filter { it.isEditable }.map { it.propCode }.toSet()
+
+                    val candidateHud = CachedHudItems(
+                        modeCur = modeCur,
+                        cameraVideoMode = cameraVideoMode,
+                        canSwitch = canSwitch,
+                        aperture = apertureItem,
+                        shutterSpeed = shutterItem,
+                        iso = isoItem,
+                        exposureComp = evItem,
+                        focusMode = focusModeItem,
+                        focusArea = focusAreaItem,
+                        whiteBalance = wbItem,
+                        editablePropCodes = editablePropCodes,
+                    )
+                    // Keep the last non-empty HUD while connected so transient 0x9209 dips (e.g. during S1/AF) never flicker the HUD strip.
+                    val prevHud = cachedHud
+                    if (!isRemoteConnected || editablePropCodes.isNotEmpty() || prevHud == null || prevHud.editablePropCodes.isEmpty()) {
+                        cachedHud = candidateHud
+                    }
+                }
+
+                val hud = checkNotNull(cachedHud)
                 val recDesc = props[PtpConstants.DPC_SONY_RECORDING_STATE]
                 val battery = props[PtpConstants.DPC_SONY_BATTERY_LEVEL]?.currentValue?.toInt()?.takeIf { it in 0..100 }
                 val focusInd = props[PtpConstants.DPC_SONY_FOCUS_INDICATION]?.currentValue
-                val apertureDesc = listOfNotNull(
-                    props[PtpConstants.DPC_SONY_F_NUMBER],
-                    props[PtpConstants.DPC_F_NUMBER],
-                ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
 
-                val apertureItem = buildHudItem(applyOptimistic(apertureDesc), "F", SonyRemotePropCodec::formatAperture, modeCur)
-                val shutterItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_SHUTTER_SPEED]), "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
-                val isoItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_ISO]), "ISO", SonyRemotePropCodec::formatIso, modeCur)
-                val evItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_EXPOSURE_COMP]), "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
-                val focusModeItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_MODE]), "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
-                val focusAreaItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_AREA]), "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
-                val wbItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_WHITE_BALANCE]), "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
-
-                val editablePropCodes = listOfNotNull(
-                    apertureItem,
-                    shutterItem,
-                    isoItem,
-                    evItem,
-                    focusModeItem,
-                    focusAreaItem,
-                    wbItem,
-                ).filter { it.isEditable }.map { it.propCode }.toSet()
+                if (remote.status == SonyRemoteStatus.DISCONNECTED) {
+                    _liveViewFrame.value = LiveViewFrameBitmap()
+                }
 
                 _state.update { cur ->
                     val nextIsDisconnected = remote.status == SonyRemoteStatus.DISCONNECTED
@@ -115,7 +155,7 @@ internal class LiveViewController(
                         else -> cur.isRecording
                     }
                     val nextPickerCode = cur.activePickerPropCode?.takeIf {
-                        !nextIsDisconnected && it in editablePropCodes
+                        !nextIsDisconnected && it in hud.editablePropCodes
                     }
                     val nextFocusLocked = when {
                         nextIsDisconnected || cur.touchFocusPoint == null -> null
@@ -134,19 +174,18 @@ internal class LiveViewController(
                         propCount = props.size,
                         statusText = remote.statusMessage,
                         errorText = remote.lastError,
-                        currentFrame = if (nextIsDisconnected) null else cur.currentFrame,
-                        isVideoMode = if (nextIsDisconnected) false else (cameraVideoMode ?: cur.isVideoMode),
-                        canSwitchMode = canSwitch,
-                        modeLabel = modeCur?.let { SonyRemotePropCodec.formatExposureMode(it) }.orEmpty(),
+                        isVideoMode = if (nextIsDisconnected) false else (hud.cameraVideoMode ?: cur.isVideoMode),
+                        canSwitchMode = hud.canSwitch,
+                        modeLabel = hud.modeCur?.let { SonyRemotePropCodec.formatExposureMode(it) }.orEmpty(),
                         isRecording = nextIsRecording,
                         batteryPercent = battery,
-                        aperture = apertureItem,
-                        shutterSpeed = shutterItem,
-                        iso = isoItem,
-                        exposureComp = evItem,
-                        focusMode = focusModeItem,
-                        focusArea = focusAreaItem,
-                        whiteBalance = wbItem,
+                        aperture = hud.aperture,
+                        shutterSpeed = hud.shutterSpeed,
+                        iso = hud.iso,
+                        exposureComp = hud.exposureComp,
+                        focusMode = hud.focusMode,
+                        focusArea = hud.focusArea,
+                        whiteBalance = hud.whiteBalance,
                         touchFocusPoint = if (nextIsDisconnected) null else cur.touchFocusPoint,
                         touchFocusLocked = nextFocusLocked,
                         activePickerPropCode = nextPickerCode,
@@ -156,12 +195,30 @@ internal class LiveViewController(
         }
     }
 
+    private data class CachedHudItems(
+        val modeCur: Long?,
+        val cameraVideoMode: Boolean?,
+        val canSwitch: Boolean,
+        val aperture: RemotePropHudItem?,
+        val shutterSpeed: RemotePropHudItem?,
+        val iso: RemotePropHudItem?,
+        val exposureComp: RemotePropHudItem?,
+        val focusMode: RemotePropHudItem?,
+        val focusArea: RemotePropHudItem?,
+        val whiteBalance: RemotePropHudItem?,
+        val editablePropCodes: Set<Int>,
+    )
+
     private fun observeLiveViewFrames() {
         host.scope.launch(Dispatchers.Default) {
-            val bitmapPool = arrayOfNulls<Bitmap>(2)
+            // 3-slot ring buffer prevents RenderThread from reading a Bitmap while BitmapFactory decodes into it.
+            val bitmapPool = arrayOfNulls<Bitmap>(3)
             var slot = 0
             remoteSession.liveViewFrames.collect { frame ->
-                if (frame == null) return@collect
+                if (frame == null) {
+                    _liveViewFrame.value = LiveViewFrameBitmap()
+                    return@collect
+                }
                 val candidate = bitmapPool[slot]?.takeIf { !it.isRecycled }
                 val opts = BitmapFactory.Options().apply {
                     inMutable = true
@@ -171,12 +228,12 @@ internal class LiveViewController(
                     }
                 }
                 val bmp = try {
-                    BitmapFactory.decodeByteArray(frame.jpegBytes, 0, frame.jpegBytes.size, opts)
+                    BitmapFactory.decodeByteArray(frame.jpegBytes, frame.jpegOffset, frame.jpegLength, opts)
                 } catch (_: IllegalArgumentException) {
                     BitmapFactory.decodeByteArray(
                         frame.jpegBytes,
-                        0,
-                        frame.jpegBytes.size,
+                        frame.jpegOffset,
+                        frame.jpegLength,
                         BitmapFactory.Options().apply {
                             inMutable = true
                             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -184,13 +241,11 @@ internal class LiveViewController(
                     )
                 } ?: return@collect
                 bitmapPool[slot] = bmp
-                slot = (slot + 1) and 1
-                _state.update {
-                    it.copy(
-                        currentFrame = bmp,
-                        frameSequence = frame.sequenceNumber,
-                    )
-                }
+                slot = (slot + 1) % 3
+                _liveViewFrame.value = LiveViewFrameBitmap(
+                    bitmap = bmp,
+                    sequenceNumber = frame.sequenceNumber,
+                )
             }
         }
     }
@@ -207,16 +262,18 @@ internal class LiveViewController(
         }
     }
 
-    suspend fun disconnectImmediate() {
-        runCatching { remoteSession.disconnect() }
+    fun shutdown() {
+        cancelJobs()
+        touchFocusClearJob?.cancel()
+        remoteSession.shutdown()
     }
 
     fun connectOverWifi() {
         manuallyPausedOnTab = false
-        host.closeMediaSessionIfOpen()
         connectJob?.cancel()
         connectJob = host.scope.launch {
-            val settings = host.getTransferSettings()
+            host.closeMediaSessionAndWait()
+            val settings = host.awaitTransferSettings()
             _state.update {
                 it.copy(
                     isBusy = true,
@@ -275,6 +332,7 @@ internal class LiveViewController(
 
         connectJob?.cancel()
         connectJob = host.scope.launch {
+            host.closeMediaSessionAndWait()
             _state.update {
                 it.copy(
                     isBusy = true,
@@ -371,16 +429,16 @@ internal class LiveViewController(
     fun setPropValue(propCode: Int, dataType: Int, value: Long) {
         val previousSnapshot = _state.value
         optimisticOverrides[propCode] = value to (System.currentTimeMillis() + 3_000L)
+        optimisticVersion.incrementAndGet()
         _state.update { cur -> cur.withOptimisticPropValue(propCode, value).copy(errorText = null) }
         host.scope.launch {
             remoteSession.setProperty(propCode, dataType, value)
                 .onSuccess { rc ->
                     if (rc != PtpConstants.RESP_OK) {
                         optimisticOverrides.remove(propCode)
+                        optimisticVersion.incrementAndGet()
                         _state.update {
                             previousSnapshot.copy(
-                                currentFrame = it.currentFrame,
-                                frameSequence = it.frameSequence,
                                 errorText = "Camera rejected setting (0x%04X)".format(rc),
                             )
                         }
@@ -388,10 +446,9 @@ internal class LiveViewController(
                 }
                 .onFailure { err ->
                     optimisticOverrides.remove(propCode)
+                    optimisticVersion.incrementAndGet()
                     _state.update {
                         previousSnapshot.copy(
-                            currentFrame = it.currentFrame,
-                            frameSequence = it.frameSequence,
                             errorText = err.message ?: "Failed to update setting",
                         )
                     }

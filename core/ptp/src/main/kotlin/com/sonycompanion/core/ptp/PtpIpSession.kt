@@ -5,10 +5,15 @@ import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
+import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
@@ -46,7 +51,9 @@ data class WifiPtpConfig(
  * Pure Kotlin PTP/IP client (ISO 15740 / CIPA DC-X005) over Wi-Fi/LAN on TCP port 15740,
  * with optional SSH port-forwarding (port 22) when Sony Access Authentication is enabled.
  */
-class PtpIpSession {
+class PtpIpSession(
+    private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+) {
 
     private val txCounter = AtomicInteger(1)
     private val sessionMutex = Mutex()
@@ -103,21 +110,28 @@ class PtpIpSession {
         socketFactory: SocketFactory? = null,
         timeoutMs: Int = 2_000,
     ): String? = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
         val directPorts = probePtpPorts(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, socketFactory, timeoutMs = 450)
         if (directPorts.isNotEmpty()) {
+            diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Discovery", "Direct AP 192.168.122.1 ports=$directPorts (${System.currentTimeMillis() - t0}ms)")
             return@withContext PtpConstants.DEFAULT_CAMERA_DIRECT_IP
         }
 
         val ssdpHost = probeSsdp(timeoutMs = minOf(timeoutMs, 1_500))
         if (ssdpHost != null && probePtpPorts(ssdpHost, socketFactory, timeoutMs = 500).isNotEmpty()) {
+            diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Discovery", "SSDP hit $ssdpHost (${System.currentTimeMillis() - t0}ms)")
             return@withContext ssdpHost
         }
 
         val prefixes = localWifiSubnetPrefixes()
         for (prefix in prefixes) {
             val found = scanSubnetForCamera(prefix, socketFactory)
-            if (found != null) return@withContext found
+            if (found != null) {
+                diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Discovery", "Subnet sweep found $found (${System.currentTimeMillis() - t0}ms)")
+                return@withContext found
+            }
         }
+        diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.WARN, "Discovery", "No camera host found (${System.currentTimeMillis() - t0}ms)")
         ssdpHost
     }
 
@@ -134,6 +148,7 @@ class PtpIpSession {
      * Prefers non-blocking Sony RemoteTransfer (0x923B-0x923E) so the camera body stays unlocked for shooting.
      */
     fun openMediaEndpoint(config: WifiPtpConfig): Pair<PtpEndpoint, MediaSessionSource> {
+        abortActiveSession()
         val ip = openPtpIpWithRetry(config)
         activeConnection = ip
         try {
@@ -142,6 +157,12 @@ class PtpIpSession {
                 executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
             }.getOrNull()
             val supportsRemoteTransfer = devInfo?.supportsRemoteTransfer == true
+            diagnosticsSink.record(
+                DiagChannel.PTP_IP,
+                DiagSeverity.INFO,
+                "MediaOpen",
+                "host=${config.host} ssh=${config.useAccessAuthenSsh} model=${devInfo?.model ?: "?"} remoteTransfer=$supportsRemoteTransfer",
+            )
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
                 trySonySdioHandshake(ip)
@@ -198,6 +219,7 @@ class PtpIpSession {
      * Opens a long-lived Sony Remote Control / Live View endpoint over Wi-Fi PTP/IP.
      */
     fun openRemoteEndpoint(config: WifiPtpConfig): Pair<PtpEndpoint, SonyRemoteCapabilities> {
+        abortActiveSession()
         val ip = openPtpIpWithRetry(config)
         activeConnection = ip
         try {
@@ -302,9 +324,12 @@ class PtpIpSession {
     }
 
     suspend fun probeCreativeLookProperties(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            openPtpIp(config).use { ip ->
-                SonyCreativeLookApplier.probe(ipTransport(ip))
+        sessionMutex.withLock {
+            runCatching {
+                abortActiveSession()
+                openPtpIp(config).use { ip ->
+                    SonyCreativeLookApplier.probe(ipTransport(ip))
+                }
             }
         }
     }
@@ -314,27 +339,36 @@ class PtpIpSession {
         preset: CreativeLookPreset,
         capturePrevious: Boolean = true,
     ): Result<ApplyPresetResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            openPtpIp(config).use { ip ->
-                SonyCreativeLookApplier.applyPreset(ipTransport(ip), preset, capturePrevious)
+        sessionMutex.withLock {
+            runCatching {
+                abortActiveSession()
+                openPtpIp(config).use { ip ->
+                    SonyCreativeLookApplier.applyPreset(ipTransport(ip), preset, capturePrevious)
+                }
             }
         }
     }
 
     suspend fun resetCreativeLookToDefaults(config: WifiPtpConfig): Result<ApplyPresetResult> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                openPtpIp(config).use { ip ->
-                    SonyCreativeLookApplier.resetActiveLookToDefaults(ipTransport(ip))
+            sessionMutex.withLock {
+                runCatching {
+                    abortActiveSession()
+                    openPtpIp(config).use { ip ->
+                        SonyCreativeLookApplier.resetActiveLookToDefaults(ipTransport(ip))
+                    }
                 }
             }
         }
 
     suspend fun readCurrentCreativeLook(config: WifiPtpConfig): Result<CreativeLookPreset> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                openPtpIp(config).use { ip ->
-                    SonyCreativeLookApplier.readCurrentLook(ipTransport(ip))
+            sessionMutex.withLock {
+                runCatching {
+                    abortActiveSession()
+                    openPtpIp(config).use { ip ->
+                        SonyCreativeLookApplier.readCurrentLook(ipTransport(ip))
+                    }
                 }
             }
         }
@@ -345,8 +379,10 @@ class PtpIpSession {
      */
     suspend fun turnOffCameraWifi(config: WifiPtpConfig): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                openPtpIp(config).use { ip ->
+            sessionMutex.withLock {
+                runCatching {
+                    abortActiveSession()
+                    openPtpIp(config).use { ip ->
                     ensureSessionOpen(ip)
                     trySonySdioHandshake(ip)
                     val pressPayload = byteArrayOf(0x01, 0x00)
@@ -362,8 +398,9 @@ class PtpIpSession {
                         intArrayOf(PtpConstants.CTRL_SONY_WIFI_POWER_OFF),
                         pressPayload,
                     )
-                    runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
-                    Unit
+                        runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+                        Unit
+                    }
                 }
             }
         }
@@ -547,8 +584,10 @@ class PtpIpSession {
             }
             try {
                 session.connect(8_000)
+                diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "SSH", "Port 22 tunnel established to ${config.host} (TOFU verified)")
             } catch (e: JSchException) {
                 val msg = e.message.orEmpty()
+                diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.ERROR, "SSH", "Port 22 failed for ${config.host}: $msg")
                 if (msg.contains("HostKey has been changed", ignoreCase = true) ||
                     msg.contains("Remote host identification has changed", ignoreCase = true)
                 ) {
@@ -665,20 +704,21 @@ class PtpIpSession {
     private suspend fun scanSubnetForCamera(
         subnetPrefix: String,
         socketFactory: SocketFactory?,
-    ): String? = coroutineScope {
+    ): String? = channelFlow {
         val semaphore = Semaphore(48)
-        val jobs = (1..254).map { hostOctet ->
-            async(Dispatchers.IO) {
-                semaphore.withPermit {
-                    val candidate = "$subnetPrefix.$hostOctet"
-                    if (isLikelySonyHost(candidate, socketFactory, timeoutMs = 260)) {
-                        candidate
-                    } else null
+        coroutineScope {
+            for (hostOctet in 1..254) {
+                launch(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val candidate = "$subnetPrefix.$hostOctet"
+                        if (isLikelySonyHost(candidate, socketFactory, timeoutMs = 260)) {
+                            trySend(candidate)
+                        }
+                    }
                 }
             }
         }
-        jobs.awaitAll().firstOrNull { it != null }
-    }
+    }.firstOrNull()
 
     private fun isLikelySonyHost(host: String, socketFactory: SocketFactory?, timeoutMs: Int): Boolean {
         if (isTcpPortOpen(host, PtpConstants.PTPIP_DEFAULT_PORT, socketFactory, timeoutMs)) return true
@@ -804,13 +844,15 @@ class PtpIpSession {
         ip.cmdOut.write(endBuf)
         ip.cmdOut.flush()
 
-        while (true) {
+        var packetGuard = 0
+        while (packetGuard++ < MAX_PACKETS_PER_CMD) {
             val (_, pktType, respPayload) = readPacket(ip.cmdIn)
             if (pktType == PKT_CMD_RESPONSE) {
                 if (respPayload.size < 2) error("Short PTP/IP CmdResponse")
                 return ByteBuffer.wrap(respPayload, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
             }
         }
+        error("PTP/IP response exceeded packet limit ($MAX_PACKETS_PER_CMD)")
     }
 
     private fun streamCommandData(
@@ -834,7 +876,8 @@ class PtpIpSession {
         ip.cmdOut.flush()
 
         var bytesWritten = 0L
-        while (true) {
+        var packetGuard = 0
+        while (packetGuard++ < MAX_PACKETS_PER_CMD) {
             val (_, pktType, payload) = readPacket(ip.cmdIn)
             when (pktType) {
                 PKT_START_DATA -> Unit
@@ -853,6 +896,7 @@ class PtpIpSession {
                 else -> error("Unexpected PTP/IP packet type: $pktType")
             }
         }
+        error("PTP/IP stream exceeded packet limit ($MAX_PACKETS_PER_CMD)")
     }
 
     private fun readPacket(input: DataInputStream): Triple<Int, Int, ByteArray> {
@@ -872,6 +916,7 @@ class PtpIpSession {
     }
 
     companion object {
+        private const val MAX_PACKETS_PER_CMD = 65_536
         private const val PKT_INIT_COMMAND_REQUEST = 1
         private const val PKT_INIT_COMMAND_ACK = 2
         private const val PKT_INIT_EVENT_REQUEST = 3

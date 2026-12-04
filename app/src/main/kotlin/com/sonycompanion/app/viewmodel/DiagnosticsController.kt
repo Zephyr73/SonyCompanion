@@ -4,21 +4,27 @@ import android.content.Context
 import android.hardware.usb.UsbManager
 import com.sonycompanion.app.DiagnosticsCategory
 import com.sonycompanion.app.DiagnosticsUiState
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.SonyBleScanner
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagSeverity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Manages BLE scanning, channel-filtered USB/Wi-Fi/PTP diagnostics probes, log formatting, and banners.
+ * Manages BLE scanning, channel-filtered USB/Wi-Fi/PTP diagnostics probes,
+ * chronological ring-buffer events, cache stats, and privacy-safe report exports.
  */
 internal class DiagnosticsController(
     private val host: CameraSessionHost,
@@ -29,6 +35,32 @@ internal class DiagnosticsController(
 
     private var bleScanJob: Job? = null
 
+    init {
+        host.scope.launch {
+            host.diagnosticsRecorder.entries.collect { entries ->
+                _state.update { it.copy(entries = entries) }
+            }
+        }
+        refreshCacheStats()
+    }
+
+    fun refreshCacheStats() {
+        host.scope.launch(Dispatchers.IO) {
+            val bytes = host.bitmapStore.thumbnailCache.totalDiskBytes()
+            _state.update { it.copy(thumbnailCacheBytes = bytes) }
+        }
+    }
+
+    fun clearThumbnailCache() {
+        host.scope.launch(Dispatchers.IO) {
+            host.bitmapStore.clearAll()
+            val bytes = host.bitmapStore.thumbnailCache.totalDiskBytes()
+            _state.update { it.copy(thumbnailCacheBytes = bytes) }
+            host.diagnosticsRecorder.record(DiagChannel.MEDIA, DiagSeverity.INFO, "Cache", "Cleared thumbnail memory & disk cache")
+            showStatusBanner("Thumbnail cache cleared.")
+        }
+    }
+
     fun showStatusBanner(message: String) {
         _state.update { it.copy(statusBanner = message) }
     }
@@ -38,19 +70,23 @@ internal class DiagnosticsController(
     }
 
     fun appendBleLog(body: String, title: String? = null) {
+        host.diagnosticsRecorder.record(DiagChannel.BLE, DiagSeverity.INFO, title ?: "BLE", body)
         _state.update { it.copy(bleLog = appendToLog(it.bleLog, title, body)) }
     }
 
     fun appendUsbLog(body: String, title: String? = null) {
+        host.diagnosticsRecorder.record(DiagChannel.USB, DiagSeverity.INFO, title ?: "USB", body)
         _state.update { it.copy(usbLog = appendToLog(it.usbLog, title, body)) }
     }
 
     fun appendPtpLog(body: String, title: String? = null) {
+        host.diagnosticsRecorder.record(DiagChannel.PTP_IP, DiagSeverity.INFO, title ?: "PTP", body)
         _state.update { it.copy(ptpLog = appendToLog(it.ptpLog, title, body)) }
     }
 
     fun clearDiagnosticsLogs() {
         host.bleConnector.clearSessionLog()
+        host.diagnosticsRecorder.clear()
         _state.update { it.copy(bleLog = "", usbLog = "", ptpLog = "") }
     }
 
@@ -69,7 +105,10 @@ internal class DiagnosticsController(
                     if (newOnes.isNotEmpty()) {
                         loggedDeviceAddresses = loggedDeviceAddresses + newOnes.map { it.address }
                         newOnes.forEach { dev ->
-                            appendBleLog("Discovered ${dev.name} (${dev.address}, ${dev.rssi} dBm) [${dev.advFlags.summary.ifBlank { "no flags" }}]")
+                            appendBleLog(
+                                "Discovered ${dev.name} (${dev.address}, ${dev.rssi} dBm) " +
+                                    "[${dev.advFlags.summary.ifBlank { "no flags" }}] raw=${dev.manufacturerDataHex}",
+                            )
                         }
                     }
                 }
@@ -132,17 +171,18 @@ internal class DiagnosticsController(
             val res = host.usbSession.probeContentsProtocol(sonyDev)
             val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
             android.util.Log.i("SonyProbe", "USB_PROBE:\n$text")
-            runCatching { File(host.app.filesDir, "last_usb_probe.txt").writeText(text) }
+            withContext(Dispatchers.IO) {
+                runCatching { File(host.app.filesDir, "last_usb_probe.txt").writeText(text) }
+            }
             text
         }
     }
 
     fun probeCreativeLookOverWifiForDiagnostics() {
-        host.closeMediaSessionIfOpen()
         host.scope.launch {
-            host.ensureRemoteSessionClosed()
+            host.prepareExclusivePtpSession()
             appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
-            val config = runCatching { host.resolveWifiPtpConfig(host.getTransferSettings()) }.getOrElse { err ->
+            val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 appendPtpLog("Wi-Fi probe error: ${err.message}")
                 return@launch
             }
@@ -152,11 +192,10 @@ internal class DiagnosticsController(
     }
 
     fun probeWifiContentsProtocolForDiagnostics() {
-        host.closeMediaSessionIfOpen()
         host.scope.launch {
-            host.ensureRemoteSessionClosed()
+            host.prepareExclusivePtpSession()
             appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
-            val config = runCatching { host.resolveWifiPtpConfig(host.getTransferSettings()) }.getOrElse { err ->
+            val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 val msg = "Wi-Fi SD probe error: ${err.message}"
                 android.util.Log.w("SonyProbe", msg)
                 appendPtpLog(msg)
@@ -165,55 +204,80 @@ internal class DiagnosticsController(
             val res = host.ptpIpSession.probeContentsProtocol(config)
             val text = res.getOrElse { err -> "Wi-Fi SD probe (${config.host}) failed: ${err.message}" }
             android.util.Log.i("SonyProbe", "WIFI_PROBE:\n$text")
-            runCatching { File(host.app.filesDir, "last_wifi_probe.txt").writeText(text) }
+            withContext(Dispatchers.IO) {
+                runCatching { File(host.app.filesDir, "last_wifi_probe.txt").writeText(text) }
+            }
             appendPtpLog(text)
         }
     }
 
-    fun buildDiagnosticsReport(category: DiagnosticsCategory = DiagnosticsCategory.ALL): String {
+    /**
+     * Builds a channel-scoped diagnostics report. Never leaks BLE GPS coordinates into USB-only exports,
+     * and redacts MAC addresses, GPS coordinates, Direct SSIDs, and LAN host tails when [redactSensitive] is true.
+     */
+    fun buildDiagnosticsReport(
+        category: DiagnosticsCategory = DiagnosticsCategory.ALL,
+        redactSensitive: Boolean = true,
+    ): String {
         val ble = host.bleConnector.state.value
         val conn = host.getConnectionSnapshot()
         val diag = _state.value
         val s = host.getTransferSettings()
-        return buildString {
-            appendLine("=== SonyCompanion Diagnostics (${category.label}) ===")
-            appendLine("Saved Camera: ${conn.savedCameraName ?: "<none>"} (${conn.savedCameraAddress ?: "-"})")
-            appendLine("Auto-Connect: ${conn.autoConnectEnabled} | GPS Sync: ${conn.gpsSyncEnabled}")
-            appendLine("BLE Connected: ${ble.isConnected} | Bonded: ${ble.isBonded} | Location Ready: ${ble.isLocationReady}")
-            appendLine("Model: ${ble.cameraModel ?: "-"} | Firmware: ${ble.cameraFirmware ?: "-"}")
-            appendLine("USB Attached: ${conn.isUsbCameraConnected} (${conn.usbCameraName ?: "-"})")
-            appendLine("Wi-Fi Module State (CC09): ${ble.wifiModuleState ?: "-"} | Hotspot SSID: ${ble.wifiHotspotSsid ?: "-"} | BSSID: ${ble.wifiHotspotBssid ?: "-"}")
-            appendLine("BLE Status: ${ble.statusMessage}")
-            appendLine("GPS Writes: ${ble.gpsWriteCount} | Last Coords: ${ble.lastCoordinatesText ?: "-"}")
-            appendLine("Wi-Fi Config: host=${s.wifiHostIp}, ssid=${s.wifiSsid.ifBlank { "<blank>" }}, ssh=${s.useAccessAuthenSsh}")
 
-            val includeBle = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.BLE
-            val includeUsb = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.USB
-            val includePtp = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.WIFI_PTP
+        val includeBle = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.BLE
+        val includeUsb = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.USB
+        val includePtp = category == DiagnosticsCategory.ALL || category == DiagnosticsCategory.WIFI_PTP
+
+        val raw = buildString {
+            appendLine("=== SonyCompanion Diagnostics (${category.label}) ===")
+            appendLine("Redacted: $redactSensitive | Saved Camera: ${conn.savedCameraName ?: "<none>"}")
 
             if (includeBle) {
-                if (diag.bleLog.isNotBlank()) {
-                    appendLine("\n--- BLE Scan & Events ---")
-                    appendLine(diag.bleLog)
-                }
-                if (ble.wakeDiagLog.isNotBlank()) {
-                    appendLine("\n--- BLE Session & Wi-Fi Wake Trace ---")
-                    appendLine(ble.wakeDiagLog)
-                }
-                if (ble.discoveredServicesSummary.isNotBlank()) {
-                    appendLine("\n--- BLE GATT Services ---")
-                    appendLine(ble.discoveredServicesSummary)
-                }
+                appendLine("BLE Address: ${conn.savedCameraAddress ?: "-"} | Auto-Connect: ${conn.autoConnectEnabled} | GPS Sync: ${conn.gpsSyncEnabled}")
+                appendLine("BLE Connected: ${ble.isConnected} | Bonded: ${ble.isBonded} | MTU: ${ble.negotiatedMtu ?: "-"} | Last GATT: ${ble.lastGattStatus ?: "-"}")
+                appendLine("Model: ${ble.cameraModel ?: "-"} | Firmware: ${ble.cameraFirmware ?: "-"}")
+                appendLine("Wi-Fi Module State (CC09): ${ble.wifiModuleState ?: "-"} | Hotspot SSID: ${ble.wifiHotspotSsid ?: "-"} | BSSID: ${ble.wifiHotspotBssid ?: "-"}")
+                appendLine("GPS Writes: ${ble.gpsWriteCount} | Last Coords: ${ble.lastCoordinatesText ?: "-"}")
+                appendLine("BLE Status: ${ble.statusMessage}")
+            }
+
+            if (includeUsb) {
+                appendLine("USB Attached: ${conn.isUsbCameraConnected} (${conn.usbCameraName ?: "-"})")
+            }
+
+            if (includePtp) {
+                appendLine("Wi-Fi Config: host=${s.wifiHostIp}, ssid=${s.wifiSsid.ifBlank { "<blank>" }}, ssh=${s.useAccessAuthenSsh}")
+                val mb = diag.thumbnailCacheBytes / (1024.0 * 1024.0)
+                appendLine("Thumbnail Disk Cache: %.1f / 64.0 MB".format(Locale.US, mb))
+            }
+
+            val channelFilter: DiagChannel? = when (category) {
+                DiagnosticsCategory.BLE -> DiagChannel.BLE
+                DiagnosticsCategory.USB -> DiagChannel.USB
+                DiagnosticsCategory.WIFI_PTP -> DiagChannel.PTP_IP
+                DiagnosticsCategory.ALL -> null
+            }
+            val chronological = host.diagnosticsRecorder.formatEntries(channel = channelFilter, redactSensitive = false)
+            if (chronological.isNotBlank()) {
+                appendLine("\n--- Chronological Event Stream ---")
+                appendLine(chronological)
+            }
+
+            if (includeBle && ble.discoveredServicesSummary.isNotBlank()) {
+                appendLine("\n--- BLE GATT Services ---")
+                appendLine(ble.discoveredServicesSummary)
             }
             if (includeUsb && diag.usbLog.isNotBlank()) {
-                appendLine("\n--- USB Session Log ---")
+                appendLine("\n--- USB Probe Output ---")
                 appendLine(diag.usbLog)
             }
             if (includePtp && diag.ptpLog.isNotBlank()) {
-                appendLine("\n--- Wi-Fi / PTP Session Log ---")
+                appendLine("\n--- Wi-Fi / PTP Probe Output ---")
                 appendLine(diag.ptpLog)
             }
         }.trim()
+
+        return if (redactSensitive) DiagnosticsRecorder.redact(raw) else raw
     }
 
     private fun runUsbDiagnosticProbe(
@@ -235,7 +299,7 @@ internal class DiagnosticsController(
             return
         }
         host.scope.launch {
-            host.ensureRemoteSessionClosed()
+            host.prepareExclusivePtpSession()
             appendUsbLog(startMessage, title = title)
             appendUsbLog(block(sonyDev))
         }

@@ -1,27 +1,72 @@
 package com.sonycompanion.core.ptp
 
 import android.content.Context
-import android.util.LruCache
 import java.io.File
 
 /**
  * Two-tier (in-memory LRU + disk cache) thumbnail store keyed by objectHandle + filename + sizeBytes.
  */
-class MediaThumbnailCache(context: Context) {
+class MediaThumbnailCache private constructor(
+    private val diskDir: File,
+) {
+    constructor(context: Context) : this(File(context.cacheDir, "media_thumbs").apply { mkdirs() })
 
-    private val memoryCache = object : LruCache<String, ByteArray>(24 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
+    internal companion object TestFactory {
+        fun forDirectory(dir: File): MediaThumbnailCache =
+            MediaThumbnailCache(dir.apply { mkdirs() })
     }
 
-    private val diskDir = File(context.cacheDir, "media_thumbs").apply { mkdirs() }
+    private val memoryLock = Any()
+    private var memoryBytes = 0L
+    private val memoryCache = object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean {
+            if (eldest == null) return false
+            if (memoryBytes <= MAX_MEMORY_BYTES) return false
+            memoryBytes -= eldest.value.size.toLong()
+            return true
+        }
+    }
+
     private val diskLock = Any()
+
+    init {
+        diskDir.mkdirs()
+    }
 
     fun keyFor(item: CameraMediaItem): String =
         "${item.objectHandle}_${item.sizeBytes}_${item.filename.hashCode()}"
 
+    fun totalDiskBytes(): Long = synchronized(diskLock) {
+        diskDir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clear() {
+        synchronized(memoryLock) {
+            memoryCache.clear()
+            memoryBytes = 0L
+        }
+        synchronized(diskLock) {
+            diskDir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun getMemory(key: String): ByteArray? = synchronized(memoryLock) {
+        memoryCache[key]
+    }
+
+    private fun putMemory(key: String, bytes: ByteArray) {
+        synchronized(memoryLock) {
+            memoryCache.remove(key)?.let { prev ->
+                memoryBytes -= prev.size.toLong()
+            }
+            memoryCache[key] = bytes
+            memoryBytes += bytes.size.toLong()
+        }
+    }
+
     fun get(item: CameraMediaItem): ByteArray? {
         val key = keyFor(item)
-        memoryCache.get(key)?.let { return it }
+        getMemory(key)?.let { return it }
 
         val file = File(diskDir, "$key.jpg")
         val bytes = synchronized(diskLock) {
@@ -35,7 +80,7 @@ class MediaThumbnailCache(context: Context) {
             }
         }
         if (bytes != null && bytes.isNotEmpty()) {
-            memoryCache.put(key, bytes)
+            putMemory(key, bytes)
             return bytes
         }
         return null
@@ -44,10 +89,16 @@ class MediaThumbnailCache(context: Context) {
     fun put(item: CameraMediaItem, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val key = keyFor(item)
-        memoryCache.put(key, bytes)
+        putMemory(key, bytes)
         synchronized(diskLock) {
             runCatching {
-                File(diskDir, "$key.jpg").writeBytes(bytes)
+                val tmp = File(diskDir, "$key.jpg.tmp")
+                val target = File(diskDir, "$key.jpg")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
                 pruneDiskIfNeeded()
             }
         }
@@ -67,8 +118,13 @@ class MediaThumbnailCache(context: Context) {
         }
     }
 
-    companion object {
-        private const val MAX_DISK_BYTES = 64L * 1024 * 1024
-        private const val TARGET_DISK_BYTES = 48L * 1024 * 1024
+    object Constants {
+        const val MAX_MEMORY_BYTES = 8L * 1024 * 1024
+        const val MAX_DISK_BYTES = 64L * 1024 * 1024
+        const val TARGET_DISK_BYTES = 48L * 1024 * 1024
     }
 }
+
+private const val MAX_MEMORY_BYTES = MediaThumbnailCache.Constants.MAX_MEMORY_BYTES
+private const val MAX_DISK_BYTES = MediaThumbnailCache.Constants.MAX_DISK_BYTES
+private const val TARGET_DISK_BYTES = MediaThumbnailCache.Constants.TARGET_DISK_BYTES

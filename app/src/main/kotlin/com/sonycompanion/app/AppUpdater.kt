@@ -14,6 +14,8 @@ import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -170,8 +172,10 @@ object AppUpdater {
                 conn.inputStream.use { input ->
                     partFile.outputStream().use { output ->
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = input.read(buf)
-                            if (read <= 0) break
+                            if (read < 0) break
+                            if (read == 0) continue
                             output.write(buf, 0, read)
                             downloaded += read
                             if (total > 0L) {

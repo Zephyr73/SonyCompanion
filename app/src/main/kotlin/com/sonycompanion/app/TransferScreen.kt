@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -68,7 +69,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -86,6 +87,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaExifMetadata
@@ -101,16 +103,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-private data class MediaSection(
-    val title: String,
-    val items: List<CameraMediaItem>,
-)
-
-private data class SectionScrollAnchor(
-    val startIndex: Int,
-    val monthYearLabel: String,
-)
 
 private fun labelForGridIndex(anchors: List<SectionScrollAnchor>, index: Int): String {
     if (anchors.isEmpty()) return ""
@@ -139,6 +131,7 @@ fun TransferScreen(
     modifier: Modifier = Modifier,
     state: TransferUiState,
     connection: ConnectionUiState,
+    bitmapStore: MediaBitmapStore,
     onNavigateToCamera: () -> Unit,
     onRefreshUsb: () -> Unit,
     onScanViaUsb: () -> Unit,
@@ -169,40 +162,10 @@ fun TransferScreen(
         onClearSelection()
     }
 
-    val filteredItems = remember(state.items, state.settings, state.sortDescending) {
-        val filtered = state.items.filter { item ->
-            when (item.kind) {
-                CameraMediaKind.JPEG -> state.settings.importFormat == ImportFormatPreference.JPEG_ONLY ||
-                    state.settings.importFormat == ImportFormatPreference.JPEG_AND_RAW
-                CameraMediaKind.RAW -> state.settings.importFormat == ImportFormatPreference.RAW_ONLY ||
-                    state.settings.importFormat == ImportFormatPreference.JPEG_AND_RAW
-                CameraMediaKind.VIDEO -> state.settings.includeVideos
-                CameraMediaKind.OTHER -> false
-            }
-        }
-        if (state.sortDescending) {
-            filtered.sortedByDescending { it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) } }
-        } else {
-            filtered.sortedBy { it.captureDateRaw.ifBlank { "%010d".format(it.objectHandle) } }
-        }
-    }
-
-    val sections = remember(filteredItems, state.groupBy) {
-        groupMediaItems(filteredItems, state.groupBy)
-    }
-
-    val (scrollAnchors, totalGridItems) = remember(sections) {
-        val monthYearFmt = DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
-        val anchors = ArrayList<SectionScrollAnchor>(sections.size)
-        var cursor = 0
-        for (sec in sections) {
-            val firstDate = sec.items.firstOrNull()?.captureDateRaw.orEmpty().let(::parseCaptureDate)
-            val label = firstDate?.format(monthYearFmt)?.uppercase(Locale.getDefault()) ?: sec.title
-            anchors.add(SectionScrollAnchor(startIndex = cursor, monthYearLabel = label))
-            cursor += 1 + sec.items.size
-        }
-        anchors to cursor
-    }
+    val filteredItems = state.filteredItems
+    val sections = state.sections
+    val scrollAnchors = state.scrollAnchors
+    val totalGridItems = state.totalGridItems
 
     val columnsCount = when (state.groupBy) {
         MediaGroupBy.DAY -> 4
@@ -226,7 +189,6 @@ fun TransferScreen(
                 ) {
                     AlphaButton(
                         text = if (state.isScanning) "Scanning…" else "Scan SD",
-                        icon = Icons.Default.SdStorage,
                         primary = true,
                         enabled = !state.isScanning && !state.isDownloading,
                         onClick = {
@@ -237,7 +199,6 @@ fun TransferScreen(
                     if (filteredItems.isNotEmpty()) {
                         AlphaButton(
                             text = if (isMultiSelect) "Done" else "Select",
-                            icon = if (isMultiSelect) Icons.Default.Check else Icons.Default.Checklist,
                             onClick = {
                                 if (isMultiSelect) {
                                     selectMode = false
@@ -401,7 +362,6 @@ fun TransferScreen(
                     if (state.items.isEmpty()) {
                         AlphaButton(
                             text = "Scan SD Card",
-                            icon = Icons.Default.SdStorage,
                             primary = true,
                             enabled = !state.isDownloading,
                             onClick = {
@@ -412,24 +372,20 @@ fun TransferScreen(
                     } else {
                         AlphaButton(
                             text = "Transfer Settings",
-                            icon = Icons.Default.Tune,
                             onClick = { showSettingsDialog = true },
                         )
                     }
                 }
-            }
-
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(columnsCount),
-                modifier = Modifier.fillMaxSize().background(
-                    if (!state.isScanning && filteredItems.isEmpty()) Color.Transparent else SonyAlphaPalette.ObsidianBg,
-                ),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
+            } else {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(columnsCount),
+                    modifier = Modifier.fillMaxSize().background(SonyAlphaPalette.ObsidianBg),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
                 sections.forEach { section ->
-                    val groupHandles = section.items.map { it.objectHandle }
+                    val groupHandles = section.handles
                     val allSelected = groupHandles.isNotEmpty() && groupHandles.all { it in state.selectedHandles }
 
                     item(
@@ -460,7 +416,7 @@ fun TransferScreen(
                                 Text(
                                     text = "${section.items.size}",
                                     fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = JetBrainsMonoFamily,
                                     color = SonyAlphaPalette.TextMuted,
                                 )
                             }
@@ -473,7 +429,7 @@ fun TransferScreen(
                         }
                         MediaThumbTile(
                             item = item,
-                            thumbnailBytes = state.thumbnails[item.objectHandle] ?: item.thumbnailBytes,
+                            bitmapStore = bitmapStore,
                             selected = item.objectHandle in state.selectedHandles,
                             isMultiSelect = isMultiSelect,
                             isImported = isImported,
@@ -495,6 +451,7 @@ fun TransferScreen(
                         )
                     }
                 }
+            }
             }
 
             // Interactive Google Photos-style Month & Year fast scrollbar
@@ -564,7 +521,7 @@ fun TransferScreen(
                                     text = activeMonthLabel,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = JetBrainsMonoFamily,
                                     color = SonyAlphaPalette.TextPrimary,
                                 )
                             }
@@ -674,7 +631,7 @@ fun TransferScreen(
                         Text(
                             text = "${state.selectedHandles.size} selected → $destLabel",
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = JetBrainsMonoFamily,
                             color = SonyAlphaPalette.TextPrimary,
                         )
                         AlphaButton(
@@ -697,7 +654,7 @@ fun TransferScreen(
             items = filteredItems,
             initialIndex = initialIdx,
             previews = state.viewerPreviews,
-            thumbnails = state.thumbnails,
+            bitmapStore = bitmapStore,
             metadataMap = state.viewerMetadata,
             importedFilenames = state.importedFilenames,
             isLoading = state.isViewerLoading,
@@ -736,12 +693,7 @@ fun TransferScreen(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         showMethodDialog = false
-                        onRefreshUsb()
-                        if (connection.isUsbCameraConnected) {
-                            onScanViaUsb()
-                        } else {
-                            connectionWarning = TransferConnectionWarning.USB_NOT_CONNECTED
-                        }
+                        onScanViaUsb()
                     },
                 )
                 AlphaButton(
@@ -833,7 +785,7 @@ fun TransferScreen(
 @Composable
 private fun MediaThumbTile(
     item: CameraMediaItem,
-    thumbnailBytes: ByteArray?,
+    bitmapStore: MediaBitmapStore,
     selected: Boolean,
     isMultiSelect: Boolean,
     isImported: Boolean,
@@ -841,9 +793,12 @@ private fun MediaThumbTile(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val thumbBitmap = remember(item.objectHandle, thumbnailBytes) {
-        thumbnailBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    val thumbBitmap by produceState<ImageBitmap?>(
+        initialValue = bitmapStore.peekGridThumbnail(item.objectHandle),
+        key1 = item.objectHandle,
+    ) {
+        if (value == null) {
+            value = bitmapStore.awaitAndLoadGridThumbnail(item)
         }
     }
 
@@ -860,9 +815,10 @@ private fun MediaThumbTile(
                 onLongClick = onLongPress,
             ),
     ) {
-        if (thumbBitmap != null) {
+        val loadedThumb = thumbBitmap
+        if (loadedThumb != null) {
             Image(
-                bitmap = thumbBitmap,
+                bitmap = loadedThumb,
                 contentDescription = item.filename,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -872,7 +828,7 @@ private fun MediaThumbTile(
                 Text(
                     text = item.kind.name,
                     fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = JetBrainsMonoFamily,
                     color = SonyAlphaPalette.TextMuted,
                 )
             }
@@ -883,7 +839,7 @@ private fun MediaThumbTile(
             Text(
                 text = if (item.kind == CameraMediaKind.VIDEO) "MP4" else "RAW",
                 fontSize = 9.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
                 modifier = Modifier
@@ -942,7 +898,7 @@ private fun MediaViewerOverlay(
     items: List<CameraMediaItem>,
     initialIndex: Int,
     previews: Map<Int, ByteArray>,
-    thumbnails: Map<Int, ByteArray>,
+    bitmapStore: MediaBitmapStore,
     metadataMap: Map<Int, MediaExifMetadata>,
     importedFilenames: Set<String>,
     isLoading: Boolean,
@@ -980,14 +936,25 @@ private fun MediaViewerOverlay(
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val pageItem = items[page]
-                val displayBytes = previews[pageItem.objectHandle]
-                    ?: thumbnails[pageItem.objectHandle]
-                    ?: pageItem.thumbnailBytes
-                val bitmap = remember(pageItem.objectHandle, displayBytes) {
-                    displayBytes?.let { b ->
-                        runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull()
+                val previewBytes = previews[pageItem.objectHandle]
+                val thumbBitmap by produceState<ImageBitmap?>(
+                    initialValue = bitmapStore.peekGridThumbnail(pageItem.objectHandle),
+                    key1 = pageItem.objectHandle,
+                ) {
+                    if (value == null) {
+                        value = bitmapStore.awaitAndLoadGridThumbnail(pageItem)
                     }
                 }
+                val previewBitmap by produceState<ImageBitmap?>(
+                    initialValue = previewBytes?.let { bitmapStore.peekViewerPreview(pageItem.objectHandle, it.size) },
+                    key1 = pageItem.objectHandle,
+                    key2 = previewBytes?.size ?: 0,
+                ) {
+                    if (previewBytes != null) {
+                        value = bitmapStore.loadViewerPreview(pageItem.objectHandle, previewBytes)
+                    }
+                }
+                val bitmap = previewBitmap ?: thumbBitmap
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -1019,7 +986,7 @@ private fun MediaViewerOverlay(
                                     Text(
                                         text = "VIDEO PREVIEW • IMPORT TO PLAY",
                                         fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = JetBrainsMonoFamily,
                                         color = SonyAlphaPalette.TextPrimary,
                                     )
                                 }
@@ -1034,7 +1001,7 @@ private fun MediaViewerOverlay(
                             Text(
                                 text = "${pageItem.kind.name} • ${pageItem.filename}",
                                 fontSize = 14.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 color = SonyAlphaPalette.TextMuted,
                             )
                             if (isLoading) {
@@ -1090,7 +1057,7 @@ private fun MediaViewerOverlay(
                             Text(
                                 text = currentItem.filename,
                                 fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 color = SonyAlphaPalette.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1099,7 +1066,7 @@ private fun MediaViewerOverlay(
                                 text = "${pagerState.currentPage + 1} / ${items.size}" +
                                     if (isImported) " • Imported" else "",
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 color = if (isImported) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
                             )
                         }
@@ -1173,7 +1140,7 @@ private fun MediaMetadataPanel(
             Text(
                 text = exposureSummary,
                 fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.SemiBold,
                 color = SonyAlphaPalette.AlphaOrange,
             )
@@ -1195,14 +1162,14 @@ private fun MediaMetadataPanel(
             Text(
                 text = listOfNotNull(item.kind.name, dimensions, sizeMb).joinToString(" • "),
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
             )
             if (!captureLabel.isNullOrBlank()) {
                 Text(
                     text = captureLabel,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = JetBrainsMonoFamily,
                     color = SonyAlphaPalette.TextMuted,
                 )
             }
@@ -1217,7 +1184,7 @@ private fun MediaMetadataPanel(
             Text(
                 text = extraTags,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
             )
         }
@@ -1444,38 +1411,6 @@ private fun TransferSettingsDialog(
             }
         }
     }
-}
-
-private fun groupMediaItems(
-    items: List<CameraMediaItem>,
-    groupBy: MediaGroupBy,
-): List<MediaSection> {
-    val today = LocalDate.now()
-    val yesterday = today.minusDays(1)
-    val dayFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
-    val monthFmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-    val yearFmt = DateTimeFormatter.ofPattern("yyyy", Locale.getDefault())
-
-    val grouped = linkedMapOf<String, MutableList<CameraMediaItem>>()
-    for (item in items) {
-        val date = parseCaptureDate(item.captureDateRaw)
-        val key = when {
-            date == null -> "Unknown Date"
-            groupBy == MediaGroupBy.DAY && date == today -> "Today"
-            groupBy == MediaGroupBy.DAY && date == yesterday -> "Yesterday"
-            groupBy == MediaGroupBy.DAY -> date.format(dayFmt)
-            groupBy == MediaGroupBy.MONTH -> date.format(monthFmt)
-            else -> date.format(yearFmt)
-        }
-        grouped.getOrPut(key) { mutableListOf() }.add(item)
-    }
-    return grouped.map { (title, list) -> MediaSection(title, list) }
-}
-
-private fun parseCaptureDate(raw: String): LocalDate? {
-    if (raw.length < 8) return null
-    val yyyymmdd = raw.substring(0, 8)
-    return runCatching { LocalDate.parse(yyyymmdd, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull()
 }
 
 private fun formatCaptureDateTime(raw: String): String? {

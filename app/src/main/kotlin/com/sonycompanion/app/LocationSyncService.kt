@@ -26,7 +26,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -42,6 +41,7 @@ class LocationSyncService : Service() {
     private var lastLocation: Location? = null
     private var wasLocationReady = false
     private var gpsEnabled = true
+    private var isLocationRegistered = false
     private var locationManager: LocationManager? = null
 
     private val locationListener = LocationListener { loc ->
@@ -70,8 +70,11 @@ class LocationSyncService : Service() {
             startForegroundCompat(buildNotification(connector.state.value.statusMessage))
             if (gpsEnabled && hasLocationPermission()) {
                 startLocationUpdates()
+                ensurePeriodicJobRunning()
             } else {
                 stopLocationUpdates()
+                periodicJob?.cancel()
+                periodicJob = null
                 lastLocation = null
             }
             refreshNotification(connector.state.value)
@@ -86,27 +89,39 @@ class LocationSyncService : Service() {
 
         startForegroundCompat(buildNotification("Connecting to $cameraName…"))
 
+        var connectStarted = connector.state.value.connectedAddress != null
         if (cameraAddress != null && connector.state.value.connectedAddress != cameraAddress) {
-            connector.connectByAddress(cameraAddress, cameraName, autoConnect = true)
+            connectStarted = connector.connectByAddress(cameraAddress, cameraName, autoConnect = true) || connectStarted
+        }
+        if (!connectStarted && connector.state.value.connectedAddress == null) {
+            stopLocationUpdates()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         if (gpsEnabled && hasLocationPermission()) {
             startLocationUpdates()
+            ensurePeriodicJobRunning()
         } else {
             stopLocationUpdates()
+            periodicJob?.cancel()
+            periodicJob = null
         }
 
-        var sawActiveAddress = connector.state.value.connectedAddress != null || cameraAddress != null
+        var sawActiveAddress = connector.state.value.connectedAddress != null
         stateJob?.cancel()
         stateJob = scope.launch {
-            connector.state.collectLatest { bleState ->
+            connector.state.collect { bleState ->
                 if (bleState.connectedAddress != null) {
                     sawActiveAddress = true
                 } else if (sawActiveAddress) {
                     stopLocationUpdates()
+                    periodicJob?.cancel()
+                    periodicJob = null
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
-                    return@collectLatest
+                    return@collect
                 }
                 if (gpsEnabled && bleState.isLocationReady && !wasLocationReady) {
                     wasLocationReady = true
@@ -118,17 +133,19 @@ class LocationSyncService : Service() {
             }
         }
 
-        periodicJob?.cancel()
+        return START_STICKY
+    }
+
+    private fun ensurePeriodicJobRunning() {
+        if (periodicJob?.isActive == true) return
         periodicJob = scope.launch {
-            while (isActive) {
+            while (isActive && gpsEnabled) {
                 delay(5_000L)
                 if (gpsEnabled) {
                     lastLocation?.let { pushLocationIfReady(it) }
                 }
             }
         }
-
-        return START_STICKY
     }
 
     private fun refreshNotification(bleState: com.sonycompanion.core.ble.BleConnectionState) {
@@ -176,6 +193,9 @@ class LocationSyncService : Service() {
     private fun startLocationUpdates() {
         if (!hasLocationPermission()) return
         val lm = locationManager ?: return
+        if (isLocationRegistered) {
+            stopLocationUpdates()
+        }
         val candidates = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
@@ -203,11 +223,13 @@ class LocationSyncService : Service() {
             .forEach { provider ->
                 runCatching {
                     lm.requestLocationUpdates(provider, 3_000L, 0f, locationListener, Looper.getMainLooper())
+                    isLocationRegistered = true
                 }
             }
     }
 
     private fun stopLocationUpdates() {
+        isLocationRegistered = false
         runCatching { locationManager?.removeUpdates(locationListener) }
     }
 
@@ -249,7 +271,7 @@ class LocationSyncService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(R.drawable.ic_stat_sony_gps)
             .setContentTitle("SonyCompanion GPS")
             .setContentText(contentText)
             .setOngoing(true)

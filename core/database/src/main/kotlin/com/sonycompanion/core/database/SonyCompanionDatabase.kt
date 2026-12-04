@@ -15,7 +15,7 @@ import kotlinx.serialization.json.Json
 @Database(
     entities = [CreativeLookPresetEntity::class, PairedCameraEntity::class],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class SonyCompanionDatabase : RoomDatabase() {
     abstract fun creativeLookDao(): CreativeLookDao

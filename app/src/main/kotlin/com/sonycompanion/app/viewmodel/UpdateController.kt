@@ -5,6 +5,7 @@ import com.sonycompanion.app.AppUpdateUiState
 import com.sonycompanion.app.AppUpdater
 import com.sonycompanion.app.BuildConfig
 import com.sonycompanion.app.ReleaseInfo
+import com.sonycompanion.app.UpdateInstallOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,29 @@ internal class UpdateController(
 ) {
     private val _state = MutableStateFlow(AppUpdateUiState())
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
+
+    init {
+        host.scope.launch {
+            AppUpdater.installOutcomes.collect { outcome ->
+                when (outcome) {
+                    UpdateInstallOutcome.PendingUserConfirmation -> {
+                        _state.update { it.copy(statusText = "Confirm update installation in Android prompt…") }
+                    }
+                    UpdateInstallOutcome.Success -> {
+                        _state.update { it.copy(statusText = "Update installed successfully.") }
+                    }
+                    is UpdateInstallOutcome.Failure -> {
+                        _state.update {
+                            it.copy(
+                                signatureMismatchHint = if (outcome.isConflict) outcome.message else it.signatureMismatchHint,
+                                statusText = outcome.message,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fun checkForUpdates() {
         if (_state.value.isChecking || _state.value.isDownloading) return

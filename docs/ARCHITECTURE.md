@@ -26,11 +26,11 @@ This document describes the module boundaries, state management, concurrency mod
                  └───────────────┘
 ```
 
-- **`:core:model`** has zero Android framework dependencies—only `kotlinx.serialization.json` and standard Java/Kotlin types.
-- **`:core:database`** depends only on `:core:model`, Room (`2.7.1` via KSP), and `kotlinx.serialization`.
-- **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`). It emits an immutable `StateFlow<BleConnectionState>` and has no UI or PTP dependencies.
+- **`:core:model`** has zero Android framework dependencies (`org.jetbrains.kotlin.jvm`)—only `kotlinx.serialization.json` and standard Kotlin/Java types. Includes `DiagnosticsModels` (`DiagChannel`, `DiagSeverity`, `DiagEntry`, `DiagnosticsSink`).
+- **`:core:database`** depends only on `:core:model`, Room (`2.7.1` via KSP with `exportSchema = true` into `core/database/schemas/`), and `kotlinx.serialization`.
+- **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`), emitting `StateFlow<BleConnectionState>` and structured events to `DiagnosticsSink`.
 - **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, and `SonyCreativeLookApplier`.
-- **`:app`** wires everything together in `MainViewModel` and `SonyCompanionApp` (which holds singleton `database` and `bleConnector` instances so `LocationSyncService` and `MainViewModel` share the same BLE connection).
+- **`:app`** wires everything together in `AppContainer` (`SonyCompanionApp.container`) and `MainViewModel` (`MainViewModel.factory`), sharing `database`, `bleConnector`, `diagnosticsRecorder`, `preferencesStore`, and `bitmapStore` across `MainActivity` and `LocationSyncService`.
 
 ---
 
@@ -43,11 +43,12 @@ Reactive UI state is exposed via `MainViewModel` (`AndroidViewModel`) as `StateF
 | `presets` | `LooksController` | `StateFlow<List<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
 | `bleConnection` | `MainViewModel` | `StateFlow<BleConnectionState>` | Directly mirrors `SonyBleConnector.state` (link state, bond state, GPS count, CC06/CC07/CC09/CC0C Wi-Fi wake state). |
 | `connection` | `MainViewModel` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
-| `liveView` | `LiveViewController` | `StateFlow<LiveViewUiState>` | Active Live View stream frames, FPS/latency, mode/dial gating, Touch AF reticle, and exposure/AF HUD properties. |
-| `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), catalog `items`, `thumbnails`, `selectedHandles`, `importedFilenames`, viewer cache (`viewerPreviews`, `viewerMetadata`), and `TransferSettings`. |
+| `liveView` | `LiveViewController` | `StateFlow<LiveViewUiState>` | Exposure/AF HUD properties, mode/dial gating, Touch AF reticle, and throttled (500ms) FPS/latency telemetry. |
+| `liveViewFrame` | `LiveViewController` | `StateFlow<LiveViewFrameBitmap>` | Isolated 30fps triple-buffered `inBitmap` stream collected only by `ViewfinderCanvas`. |
+| `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), off-thread `TransferCatalogPipeline` (`filteredItems`, `sections`, `scrollAnchors`), `selectedHandles`, bounded `viewerPreviews` (max 5), and `TransferSettings`. |
 | `looks` | `LooksController` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
-| `diagnostics` | `DiagnosticsController` | `StateFlow<DiagnosticsUiState>` | BLE scan results, channel-separated session logs (`bleLog`, `usbLog`, `ptpLog` capped at `40_000` chars each), status banner. |
-| `updateState` | `UpdateController` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, permission & signature mismatch states. |
+| `diagnostics` | `DiagnosticsController` | `StateFlow<DiagnosticsUiState>` | BLE scan results, chronological `DiagnosticsRecorder` ring-buffer `entries` (500 cap), probe logs, thumbnail cache size, status banner. |
+| `updateState` | `UpdateController` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, `PackageInstaller` outcomes, permission & signature mismatch states. |
 
 ---
 

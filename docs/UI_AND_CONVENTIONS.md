@@ -13,8 +13,10 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
   - `AlphaOrange = #EB5A1E`, `AlphaOrangeSoft = #331407`
   - `ReadyGreen = #34C759`, `BusyAmber = #F59E0B`, `AlertRed = #EF4444`
   - `TextPrimary = #F2F2F2`, `TextMuted = #8C8C8C`
+- **Typography**: Bundled **Inter** (`InterFontFamily`, variable weight) for UI headers, tabs, labels, and body copy; **JetBrains Mono** (`JetBrainsMonoFamily` / `SonyTelemetryStyle` with `fontFeatureSettings = "tnum"` tabular numerals) strictly for technical telemetry, exposure readouts, hex opcodes, and diagnostic logs.
+- **Brand Mark & Iconography**: `ic_sony_alpha` renders the geometric Sony `α` emblem optically aligned against `Inter` titles (`PlatformTextStyle(includeFontPadding = false)`). Custom 24dp camera-native vectors live in `app/.../ui/SonyIcons.kt` (`CameraLink`, `EvfViewfinder`, `SdTransfer`, `CreativePrism`, `HardwareDial`, `DiagnosticsPulse`).
 - **Geometry (`SonyFlatShapes`)**: All shapes use `RoundedCornerShape(0.dp)`. Keep corners crisp and rectangular.
-- **Shared Components**: Always prefer `AlphaDivider`, `AlphaSectionLabel`, `AlphaButton`, `AlphaIconButton`, `AlphaTextLink`, `AlphaTabUnderline`, `AlphaSegmentedToggle`, `SonyToggleSwitch`, `AlphaSlider`, `AlphaInputField`, `AlphaProgressBar`, and `AlphaModal`.
+- **Shared Components**: Always prefer `AlphaDivider`, `AlphaSectionLabel`, `AlphaStatusBadge`, `AlphaButton`, `AlphaIconButton`, `AlphaTextLink`, `AlphaTabUnderline`, `AlphaSegmentedToggle`, `SonyToggleSwitch` (hardware detent switch), `AlphaSlider`, `AlphaInputField`, `AlphaProgressBar`, and `AlphaModal`.
 - **System Bars**: `MainActivity` passes `SystemBarStyle.dark(TRANSPARENT)` to `enableEdgeToEdge(...)` so status and navigation bar icons stay bright even when the phone's system theme is Light mode. Full-screen overlays (`MediaViewerOverlay`) must apply `statusBarsPadding()` and `navigationBarsPadding()`.
 
 ---
