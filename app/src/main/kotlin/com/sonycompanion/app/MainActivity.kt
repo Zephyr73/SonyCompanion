@@ -6,6 +6,7 @@ import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -54,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,11 +123,11 @@ private enum class EditorApplyWarning {
 
 @Composable
 fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
-    var selectedTab by remember { mutableStateOf(AppTab.CAMERA) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.CAMERA) }
     var editingPreset by remember { mutableStateOf<CreativeLookPreset?>(null) }
     var editorApplyWarning by remember { mutableStateOf<EditorApplyWarning?>(null) }
-    var showWifiSettings by remember { mutableStateOf(false) }
-    var showSetupGuide by remember { mutableStateOf(false) }
+    var showWifiSettings by rememberSaveable { mutableStateOf(false) }
+    var showSetupGuide by rememberSaveable { mutableStateOf(false) }
 
     val presets by vm.presets.collectAsStateWithLifecycle()
     val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
@@ -137,17 +139,21 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val activity = LocalActivity.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val isLandscapeLive = isLandscape && selectedTab == AppTab.LIVE
 
     LaunchedEffect(selectedTab) {
         vm.setLiveTabActive(selectedTab == AppTab.LIVE)
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, activity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                Lifecycle.Event.ON_STOP -> {
+                    if (activity?.isChangingConfigurations != true) {
+                        vm.onAppBackgrounded()
+                    }
+                }
                 Lifecycle.Event.ON_START -> vm.onAppForegrounded()
                 else -> Unit
             }
@@ -162,17 +168,17 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
         vm.clearBanner()
     }
 
-    val topHeaderBar: @Composable () -> Unit = {
+    val topHeaderBar: @Composable (Boolean) -> Unit = { showEmblem ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SonyAlphaPalette.ObsidianBg)
-                .statusBarsPadding(),
+                .let { if (showEmblem) it.statusBarsPadding() else it },
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = if (showEmblem) 10.dp else 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -180,11 +186,13 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_sony_alpha),
-                        contentDescription = "Sony Alpha",
-                        modifier = Modifier.size(width = 21.dp, height = 15.dp),
-                    )
+                    if (showEmblem) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_sony_alpha),
+                            contentDescription = "Sony Alpha",
+                            modifier = Modifier.size(width = 21.dp, height = 15.dp),
+                        )
+                    }
                     Text(
                         text = when (selectedTab) {
                             AppTab.CAMERA -> "SONY COMPANION"
@@ -382,21 +390,34 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
         }
     }
 
-    if (isLandscapeLive) {
+    if (isLandscape) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .background(SonyAlphaPalette.ObsidianBg)
                 .safeDrawingPadding(),
         ) {
+            // Persistent left navigation rail across all landscape tabs
             Column(
                 modifier = Modifier
-                    .width(48.dp)
+                    .width(68.dp)
                     .fillMaxHeight()
                     .background(SonyAlphaPalette.PanelDark),
-                verticalArrangement = Arrangement.SpaceEvenly,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_sony_alpha),
+                        contentDescription = "Sony Alpha",
+                        modifier = Modifier.size(width = 21.dp, height = 15.dp),
+                    )
+                }
+                AlphaDivider()
                 AppTab.entries.forEach { tab ->
                     val selected = selectedTab == tab
                     val tabBg by animateColorAsState(
@@ -423,15 +444,26 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                                 .fillMaxHeight()
                                 .background(indicatorColor),
                         )
-                        Box(
+                        Column(
                             modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(
                                 imageVector = tabIcon(tab),
                                 contentDescription = tab.label,
-                                modifier = Modifier.size(19.dp),
+                                modifier = Modifier.size(18.dp),
                                 tint = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                            )
+                            Text(
+                                text = tab.label.uppercase(),
+                                fontSize = 9.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                letterSpacing = 0.3.sp,
+                                color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
+                                maxLines = 1,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                             )
                         }
                     }
@@ -443,11 +475,20 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                     .fillMaxHeight()
                     .background(SonyAlphaPalette.HairlineBorder),
             )
-            mainBody(
-                Modifier
+            Column(
+                modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
-            )
+            ) {
+                if (selectedTab != AppTab.LIVE) {
+                    topHeaderBar(false)
+                }
+                mainBody(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            }
         }
     } else {
         Column(
@@ -455,7 +496,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                 .fillMaxSize()
                 .background(SonyAlphaPalette.ObsidianBg),
         ) {
-            topHeaderBar()
+            topHeaderBar(true)
             mainBody(
                 Modifier
                     .weight(1f)

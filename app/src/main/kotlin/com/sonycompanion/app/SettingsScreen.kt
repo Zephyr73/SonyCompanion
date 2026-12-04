@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,7 +111,7 @@ fun SettingsAndDiagnosticsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    var inAdvancedDiagnostics by remember { mutableStateOf(false) }
+    var inAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {

@@ -1,5 +1,6 @@
 package com.sonycompanion.app
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,11 +25,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
@@ -187,51 +192,62 @@ fun CreativeLooksScreen(
             AlphaDivider()
         }
 
-        // Scrollable style list with 88.dp bottom clearance above the bottom-right '+' button
-        LazyColumn(
-            modifier = Modifier.weight(1f),
+        // Scrollable style list (1 column in portrait, 2 columns in landscape) with clearance above '+' FAB
+        val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(if (isLandscape) 2 else 1),
+            modifier = Modifier
+                .weight(1f)
+                .background(if (isLandscape) SonyAlphaPalette.SubtleDivider else SonyAlphaPalette.ObsidianBg),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
             contentPadding = PaddingValues(bottom = 88.dp),
         ) {
-            item(key = "filters") {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    item {
-                        AlphaTabUnderline(
-                            label = "All (${presets.size})",
-                            selected = filterMode == LookFilterMode.ALL && selectedBaseFilter == null,
-                            onClick = {
-                                filterMode = LookFilterMode.ALL
-                                selectedBaseFilter = null
-                            },
-                        )
+            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                Column(modifier = Modifier.background(SonyAlphaPalette.ObsidianBg)) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        item {
+                            AlphaTabUnderline(
+                                label = "All (${presets.size})",
+                                selected = filterMode == LookFilterMode.ALL && selectedBaseFilter == null,
+                                onClick = {
+                                    filterMode = LookFilterMode.ALL
+                                    selectedBaseFilter = null
+                                },
+                            )
+                        }
+                        item {
+                            AlphaTabUnderline(
+                                label = "Favorites",
+                                selected = filterMode == LookFilterMode.FAVORITES,
+                                onClick = {
+                                    filterMode = if (filterMode == LookFilterMode.FAVORITES) LookFilterMode.ALL else LookFilterMode.FAVORITES
+                                },
+                            )
+                        }
+                        items(availableBases) { base ->
+                            AlphaTabUnderline(
+                                label = base.code,
+                                selected = selectedBaseFilter == base,
+                                onClick = { selectedBaseFilter = if (selectedBaseFilter == base) null else base },
+                            )
+                        }
                     }
-                    item {
-                        AlphaTabUnderline(
-                            label = "Favorites",
-                            selected = filterMode == LookFilterMode.FAVORITES,
-                            onClick = {
-                                filterMode = if (filterMode == LookFilterMode.FAVORITES) LookFilterMode.ALL else LookFilterMode.FAVORITES
-                            },
-                        )
-                    }
-                    items(availableBases) { base ->
-                        AlphaTabUnderline(
-                            label = base.code,
-                            selected = selectedBaseFilter == base,
-                            onClick = { selectedBaseFilter = if (selectedBaseFilter == base) null else base },
-                        )
+                    if (!isLandscape) {
+                        AlphaDivider()
                     }
                 }
-                AlphaDivider()
             }
 
             if (displayedPresets.isEmpty()) {
-                item(key = "empty_filter") {
+                item(key = "empty_filter", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(SonyAlphaPalette.ObsidianBg)
                             .padding(horizontal = 24.dp, vertical = 48.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -259,17 +275,21 @@ fun CreativeLooksScreen(
                 }
             } else {
                 items(displayedPresets, key = { it.id }) { preset ->
-                    LookPresetRow(
-                        preset = preset,
-                        isApplied = looksState.lastAppliedPresetId == preset.id,
-                        isBusy = looksState.isBusy,
-                        onClick = { onEdit(preset) },
-                        onApply = { runWithConnectionCheck { onApply(preset) } },
-                        onToggleFavorite = { onToggleFavorite(preset) },
-                        onDuplicate = { onDuplicate(preset) },
-                        onDelete = { pendingDeletePreset = preset },
-                    )
-                    AlphaDivider()
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LookPresetRow(
+                            preset = preset,
+                            isApplied = looksState.lastAppliedPresetId == preset.id,
+                            isBusy = looksState.isBusy,
+                            onClick = { onEdit(preset) },
+                            onApply = { runWithConnectionCheck { onApply(preset) } },
+                            onToggleFavorite = { onToggleFavorite(preset) },
+                            onDuplicate = { onDuplicate(preset) },
+                            onDelete = { pendingDeletePreset = preset },
+                        )
+                        if (!isLandscape) {
+                            AlphaDivider()
+                        }
+                    }
                 }
             }
         }
