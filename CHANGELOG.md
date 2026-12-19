@@ -2,7 +2,7 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
-## [Unreleased]
+## [0.1.27] - 2026-12-18
 
 ### Added
 - **Modern Android Architecture & Build Pipeline**: Added `build-logic/` Gradle convention plugins, converted `:core:model` to a pure-JVM library (`org.jetbrains.kotlin.jvm`), enabled Room schema export (`core/database/schemas/2.json`), added `AppContainer` + `CameraPreferencesStore` DI, added `app/compose_compiler_config.conf` + `baseline-prof.txt` (`profileinstaller`), added `LeakCanary` + `StrictMode` in debug builds, and added Android Lint to GitHub Actions CI.
@@ -10,6 +10,8 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **New Unit Tests**: Added `DiagnosticsRecorderTest`, `TransferCatalogPipelineTest`, and `MediaSessionActorLifecycleTest`.
 
 ### Changed
+- **Creative Look Starter Presets**: Removed bundled starter recipes from `StarterPresets.defaults()` so public/production builds ship with an empty preset list (`emptyList()`), and updated `LooksController.seedStarterPresetsIfNeeded()` to clean up legacy `isStarter` presets while preserving user-created presets. Added attribution in `README.md` linking to Vereș Deni-Alex's Sony Film Simulations site.
+- **Landscape Navigation & Rotation Persistence**: Switched `CreativeLooksScreen` to a 2-column grid in landscape, preserved active tab, dialogs, and `inAdvancedDiagnostics` across rotation via `rememberSaveable`, and avoided triggering `onAppBackgrounded()` during configuration changes in `MainActivity`.
 - **Performance & Smoothness**:
   - Added off-main-thread `MediaBitmapStore` with sampled JPEG decoding and bounded RAM LRUs for Transfer thumbnails and full-screen viewer previews.
   - Offloaded Transfer filtering, sorting, `Day`/`Month`/`Year` date grouping, and `scrollAnchors` computation to `Dispatchers.Default` via `TransferCatalogPipeline`.

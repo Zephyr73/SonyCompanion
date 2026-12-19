@@ -73,9 +73,8 @@ class PresetBackupCodecTest {
     }
 
     @Test
-    fun `starter presets all specify explicit white balance`() {
+    fun `any configured starter presets specify explicit white balance`() {
         val starters = StarterPresets.defaults()
-        assertTrue(starters.isNotEmpty())
         starters.forEach { preset ->
             assertTrue(
                 "Starter ${preset.name} should have explicit WB mode",

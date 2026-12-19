@@ -16,6 +16,8 @@ An open-source, zero-cloud Android companion app for Sony Alpha, ZV, Cinema Line
 - **QR & Auto-Discovery**: Scan Sony `W01:` / `WIFI:` QR codes or auto-discover the camera on Shared Wi-Fi / phone hotspots.
 - **In-App Updates**: Check GitHub Releases in **Settings → App & Updates**, verify APK integrity and signing compatibility, and update directly via Android `PackageInstaller`.
 
+> **Note on Creative Look Recipes:** SonyCompanion intentionally ships with an empty preset list and does not bundle any third-party Creative Look or film-simulation recipes. If you are looking for ready-made Sony film simulation recipes, please visit and support **Vereș Deni-Alex** on his website: [veresdenialex.com](https://www.veresdenialex.com/) ([Sony Film Simulation Blog](https://www.veresdenialex.com/sony-film-simulation-blog) · [Forum](https://www.veresdenialex.com/sony-film-simulations-forum)), and add or import your own presets in the **Looks** tab.
+
 ## Downloads
 
 Pre-built APKs are published automatically to [GitHub Releases](../../releases) on every push to `main` using `MAJOR.MINOR.<commit-count>` versioning.

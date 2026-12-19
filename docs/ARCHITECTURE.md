@@ -87,7 +87,8 @@ Whenever the user triggers **Creative Looks** (`Apply`, `Import`, `Undo`, `Reset
 - **`paired_cameras` (`PairedCameraEntity`)**:
   - Retained in schema v2 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
 - **`StarterPresets`**:
-  - Seeded on first launch or when `starter_presets_version < 2` (or legacy starter IDs exist), containing 8 community film-inspired recipes (`Fuji Classic Chrome`, `Fuji Classic Neg`, `Fuji Velvia`, `Fuji Acros`, `Fuji Eterna Cinema`, `Kodak Portra 400`, `Kodachrome 64`, `CineStill 800T`).
+  - Public and repository builds intentionally ship `emptyList()` (no pre-existing third-party presets). When `defaults()` is empty, `LooksController.seedStarterPresetsIfNeeded()` removes any legacy `isStarter` / `legacyStarterIds` entries while preserving user-created presets.
+  - Note: `SharedPreferences` (`sony_companion_prefs`) retains `starter_presets_version` so local developer builds using an external `local-creative-looks.md` note can seed presets into a personal device without shipping them in git.
 - **`PresetBackupCodec`**:
   - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 2`) with `ignoreUnknownKeys = true` and v1 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
 

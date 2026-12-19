@@ -1,6 +1,7 @@
 # Gradle
 .gradle/
 **/build/
+**/bin/
 !gradle/wrapper/gradle-wrapper.jar
 
 # Kotlin
@@ -49,7 +50,7 @@ Thumbs.db
 *.swo
 *~
 
-# Proprietary Sony SDKs (never commit)
+# Proprietary Sony SDKs & local creative look notes (never commit)
 sony-sdk/
 CrSDK*/
 CrSDK*.zip
@@ -57,3 +58,5 @@ CrCmd*/
 *.so
 *.dll
 *.dylib
+*.pdf
+local-creative-looks.md

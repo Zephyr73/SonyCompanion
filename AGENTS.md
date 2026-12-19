@@ -79,6 +79,9 @@ Before modifying code, verify every change against these hard-won constraints:
    Keep `PairedCameraEntity` / `paired_cameras` intact (or write an explicit Room `Migration`) and preserve persistent signing config + `BuildConfig.GITHUB_OWNER_REPO` support in `app/build.gradle.kts` so in-app updates work in-place.
 7. **Always guard `CancellationException` cleanly.**
    Never swallow `CancellationException` inside `runCatching` inside suspend/actor flows (especially `MediaSessionActor.fetchViewerData` and `downloadObjects`).
+8. **Keep `StarterPresets.defaults()` empty in git and public/release builds; inject `local-creative-looks.md` only for local phone builds.**
+   - `StarterPresets.defaults()` in `core/database/src/main/kotlin/com/sonycompanion/core/database/SonyCompanionDatabase.kt` MUST always return `emptyList()` in the repository and in public/CI/release builds. Never commit or push third-party recipes, `local-creative-looks.md`, or `*.pdf` recipe files.
+   - **Local developer phone builds only**: When the user asks to build or install the app to their phone for local development and `local-creative-looks.md` exists in the repo root, temporarily populate `StarterPresets.defaults()` from `local-creative-looks.md` (with `CURRENT_VERSION = 4` so `LooksController.seedStarterPresetsIfNeeded()` seeds them), build and install to the phone, and **immediately revert** `SonyCompanionDatabase.kt` back to `emptyList()` (`CURRENT_VERSION = 3`) before finishing or committing.
 
 ---
 
@@ -94,6 +97,6 @@ Before modifying code, verify every change against these hard-won constraints:
 
 ## 6. Repository Hygiene, Changelogs & Releases
 
-- **Never commit**: proprietary Sony SDK archives/binaries (`CrSDK*`, `sony-sdk/`, `*.so`, `*.dll`), signing keystores/configs (`*.jks`, `*.keystore`, `keystore.properties`, `signing.properties`), `local.properties`, or personal SSIDs, passwords, MACs, serial numbers, or local file paths.
+- **Never commit**: proprietary Sony SDK archives/binaries (`CrSDK*`, `sony-sdk/`, `*.so`, `*.dll`), signing keystores/configs (`*.jks`, `*.keystore`, `keystore.properties`, `signing.properties`), `local.properties`, local recipe files (`local-creative-looks.md`, `*.pdf`), or personal SSIDs, passwords, MACs, serial numbers, or local file paths.
 - **Always update `CHANGELOG.md`** with clear, human-readable entries grouped under `Added` / `Changed` / `Fixed`.
 - **GitHub Releases**: Every GitHub Release must have human-readable release notes matching `CHANGELOG.md` (`.github/workflows/android-apk.yml` reads matching version headers from `CHANGELOG.md` and falls back to `--generate-notes`; use `gh release edit --notes` if creating/amending manually).

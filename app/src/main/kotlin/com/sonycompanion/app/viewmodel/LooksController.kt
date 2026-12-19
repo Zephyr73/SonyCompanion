@@ -41,13 +41,20 @@ internal class LooksController(
 
     fun seedStarterPresetsIfNeeded() {
         host.scope.launch {
+            val defaults = StarterPresets.defaults()
             val existing = lookDao.getAll()
+            if (defaults.isEmpty()) {
+                existing
+                    .filter { it.isStarter || it.id in StarterPresets.legacyStarterIds }
+                    .forEach { lookDao.deleteById(it.id) }
+                return@launch
+            }
             val hasLegacyStarters = existing.any { it.id in StarterPresets.legacyStarterIds }
             val starterVersion = host.preferencesStore.getStarterPresetsVersion()
-            if (existing.isEmpty() || hasLegacyStarters || starterVersion < 2) {
+            if (existing.isEmpty() || hasLegacyStarters || starterVersion < StarterPresets.CURRENT_VERSION) {
                 StarterPresets.legacyStarterIds.forEach { lookDao.deleteById(it) }
-                lookDao.upsertAll(StarterPresets.defaults().map { CreativeLookPresetEntity.fromModel(it) })
-                host.preferencesStore.setStarterPresetsVersion(2)
+                lookDao.upsertAll(defaults.map { CreativeLookPresetEntity.fromModel(it) })
+                host.preferencesStore.setStarterPresetsVersion(StarterPresets.CURRENT_VERSION)
             }
         }
     }
