@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -58,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -456,152 +458,20 @@ fun TransferScreen(
 
             // Interactive Google Photos-style Month & Year fast scrollbar
             if (totalGridItems > 1) {
-                val visibleCount = gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-                val maxFirstIndex = (totalGridItems - visibleCount).coerceAtLeast(1)
-                val canScroll = totalGridItems > visibleCount
-                if (canScroll) {
-                    val currentFraction = if (isDraggingScrollbar) {
-                        dragFraction
-                    } else {
-                        (gridState.firstVisibleItemIndex.toFloat() / maxFirstIndex.toFloat()).coerceIn(0f, 1f)
-                    }
-                    val activeIndex = if (isDraggingScrollbar) {
-                        (dragFraction * maxFirstIndex).roundToInt().coerceIn(0, totalGridItems - 1)
-                    } else {
-                        gridState.firstVisibleItemIndex.coerceIn(0, totalGridItems - 1)
-                    }
-                    val activeMonthLabel = labelForGridIndex(scrollAnchors, activeIndex)
-
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(
-                                top = 6.dp,
-                                bottom = if (state.selectedHandles.isNotEmpty()) 64.dp else 6.dp,
-                            ),
-                    ) {
-                        val density = LocalDensity.current
-                        val thumbHeightDp = 44.dp
-                        val bubbleHeightDp = 32.dp
-                        val trackHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                        val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-                        val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
-                        val thumbHitPaddingPx = with(density) { 28.dp.toPx() }
-                        val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-                        val thumbOffsetPx = (currentFraction * usableTrackPx).roundToInt()
-                        val bubbleOffsetPx = (thumbOffsetPx + (thumbHeightPx - bubbleHeightPx) / 2f)
-                            .roundToInt()
-                            .coerceIn(0, (trackHeightPx - bubbleHeightPx).roundToInt().coerceAtLeast(0))
-
-                        val latestMaxFirst by rememberUpdatedState(maxFirstIndex)
-                        val latestTotal by rememberUpdatedState(totalGridItems)
-                        val latestTrackPx by rememberUpdatedState(trackHeightPx)
-                        val latestUsableTrackPx by rememberUpdatedState(usableTrackPx)
-                        val latestThumbCenterPx by rememberUpdatedState(thumbOffsetPx + thumbHeightPx / 2f)
-                        val latestChromeVisible by rememberUpdatedState(showScrollbarChrome)
-
-                        // Floating Month & Year badge next to the thumb while scrolling or scrubbing
-                        if ((isDraggingScrollbar || showScrollbarChrome) && activeMonthLabel.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(end = 44.dp)
-                                    .offset { IntOffset(0, bubbleOffsetPx) }
-                                    .height(bubbleHeightDp)
-                                    .background(SonyAlphaPalette.PanelDark)
-                                    .border(
-                                        1.dp,
-                                        if (isDraggingScrollbar) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
-                                    )
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = activeMonthLabel,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    color = SonyAlphaPalette.TextPrimary,
-                                )
-                            }
-                        }
-
-                        // Unified single-gesture right-edge scrollbar rail (44.dp wide hit zone, no gesture conflict)
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .width(44.dp)
-                                .fillMaxHeight()
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        val nearThumb = abs(down.position.y - latestThumbCenterPx) <= (thumbHeightPx / 2f + thumbHitPaddingPx)
-                                        if (!nearThumb && !latestChromeVisible) {
-                                            return@awaitEachGesture
-                                        }
-                                        down.consume()
-                                        isDraggingScrollbar = true
-                                        showScrollbarChrome = true
-
-                                        fun updateAtY(y: Float) {
-                                            val f = ((y - thumbHeightPx / 2f) / latestUsableTrackPx).coerceIn(0f, 1f)
-                                            dragFraction = f
-                                            val target = (f * latestMaxFirst).roundToInt().coerceIn(0, (latestTotal - 1).coerceAtLeast(0))
-                                            scrubRequests.trySend(target)
-                                        }
-
-                                        updateAtY(down.position.y)
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!change.pressed) {
-                                                change.consume()
-                                                break
-                                            }
-                                            change.consume()
-                                            updateAtY(change.position.y)
-                                        }
-                                        isDraggingScrollbar = false
-                                    }
-                                },
-                        ) {
-                            // Google Photos-style grab handle when scrolling/dragging, slim indicator when idle
-                            val handleWidth = if (isDraggingScrollbar || showScrollbarChrome) 30.dp else 5.dp
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset { IntOffset(0, thumbOffsetPx) }
-                                    .width(handleWidth)
-                                    .height(thumbHeightDp)
-                                    .background(
-                                        when {
-                                            isDraggingScrollbar -> SonyAlphaPalette.AlphaOrange
-                                            showScrollbarChrome -> SonyAlphaPalette.PanelElevated
-                                            else -> SonyAlphaPalette.TextMuted.copy(alpha = 0.45f)
-                                        },
-                                    )
-                                    .then(
-                                        if (showScrollbarChrome && !isDraggingScrollbar) {
-                                            Modifier.border(1.dp, SonyAlphaPalette.HairlineBorder)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isDraggingScrollbar || showScrollbarChrome) {
-                                    Icon(
-                                        imageVector = Icons.Default.UnfoldMore,
-                                        contentDescription = "Scroll",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (isDraggingScrollbar) Color.White else SonyAlphaPalette.TextPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                TransferFastScrollbar(
+                    gridState = gridState,
+                    totalGridItems = totalGridItems,
+                    scrollAnchors = scrollAnchors,
+                    hasSelectionBar = state.selectedHandles.isNotEmpty(),
+                    isDraggingScrollbar = isDraggingScrollbar,
+                    dragFraction = dragFraction,
+                    showScrollbarChrome = showScrollbarChrome,
+                    onDragStateChange = { isDraggingScrollbar = it },
+                    onDragFractionChange = { dragFraction = it },
+                    onShowChrome = { showScrollbarChrome = true },
+                    onScrubToIndex = { scrubRequests.trySend(it) },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
 
             // Sticky bottom action bar when items are selected
@@ -1424,4 +1294,179 @@ private fun formatCaptureDateTime(raw: String): String? {
             d.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()))
         }
     }.getOrNull()
+}
+
+@Composable
+private fun TransferFastScrollbar(
+    gridState: LazyGridState,
+    totalGridItems: Int,
+    scrollAnchors: List<SectionScrollAnchor>,
+    hasSelectionBar: Boolean,
+    isDraggingScrollbar: Boolean,
+    dragFraction: Float,
+    showScrollbarChrome: Boolean,
+    onDragStateChange: (Boolean) -> Unit,
+    onDragFractionChange: (Float) -> Unit,
+    onShowChrome: () -> Unit,
+    onScrubToIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visibleCount by remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
+    }
+    val maxFirstIndex by remember(totalGridItems, gridState) {
+        derivedStateOf { (totalGridItems - visibleCount).coerceAtLeast(1) }
+    }
+    val canScroll by remember(totalGridItems, gridState) {
+        derivedStateOf { totalGridItems > visibleCount }
+    }
+    if (!canScroll) return
+
+    val latestDragging by rememberUpdatedState(isDraggingScrollbar)
+    val latestDragFraction by rememberUpdatedState(dragFraction)
+
+    val currentFraction by remember(gridState, totalGridItems) {
+        derivedStateOf {
+            if (latestDragging) {
+                latestDragFraction
+            } else {
+                (gridState.firstVisibleItemIndex.toFloat() / maxFirstIndex.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val activeMonthLabel by remember(gridState, scrollAnchors, totalGridItems) {
+        derivedStateOf {
+            val idx = if (latestDragging) {
+                (latestDragFraction * maxFirstIndex).roundToInt().coerceIn(0, totalGridItems - 1)
+            } else {
+                gridState.firstVisibleItemIndex.coerceIn(0, totalGridItems - 1)
+            }
+            labelForGridIndex(scrollAnchors, idx)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(
+                top = 6.dp,
+                bottom = if (hasSelectionBar) 64.dp else 6.dp,
+            ),
+    ) {
+        val density = LocalDensity.current
+        val thumbHeightDp = 44.dp
+        val bubbleHeightDp = 32.dp
+        val trackHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+        val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
+        val thumbHitPaddingPx = with(density) { 28.dp.toPx() }
+        val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val thumbOffsetPx = (currentFraction * usableTrackPx).roundToInt()
+        val bubbleOffsetPx = (thumbOffsetPx + (thumbHeightPx - bubbleHeightPx) / 2f)
+            .roundToInt()
+            .coerceIn(0, (trackHeightPx - bubbleHeightPx).roundToInt().coerceAtLeast(0))
+
+        val latestMaxFirst by rememberUpdatedState(maxFirstIndex)
+        val latestTotal by rememberUpdatedState(totalGridItems)
+        val latestUsableTrackPx by rememberUpdatedState(usableTrackPx)
+        val latestThumbCenterPx by rememberUpdatedState(thumbOffsetPx + thumbHeightPx / 2f)
+        val latestChromeVisible by rememberUpdatedState(showScrollbarChrome)
+
+        if ((isDraggingScrollbar || showScrollbarChrome) && activeMonthLabel.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 44.dp)
+                    .offset { IntOffset(0, bubbleOffsetPx) }
+                    .height(bubbleHeightDp)
+                    .background(SonyAlphaPalette.PanelDark)
+                    .border(
+                        1.dp,
+                        if (isDraggingScrollbar) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
+                    )
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = activeMonthLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = SonyAlphaPalette.TextPrimary,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .width(44.dp)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val nearThumb = abs(down.position.y - latestThumbCenterPx) <= (thumbHeightPx / 2f + thumbHitPaddingPx)
+                        if (!nearThumb && !latestChromeVisible) {
+                            return@awaitEachGesture
+                        }
+                        down.consume()
+                        onDragStateChange(true)
+                        onShowChrome()
+
+                        fun updateAtY(y: Float) {
+                            val f = ((y - thumbHeightPx / 2f) / latestUsableTrackPx).coerceIn(0f, 1f)
+                            onDragFractionChange(f)
+                            val target = (f * latestMaxFirst).roundToInt().coerceIn(0, (latestTotal - 1).coerceAtLeast(0))
+                            onScrubToIndex(target)
+                        }
+
+                        updateAtY(down.position.y)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
+                            updateAtY(change.position.y)
+                        }
+                        onDragStateChange(false)
+                    }
+                },
+        ) {
+            val handleWidth = if (isDraggingScrollbar || showScrollbarChrome) 30.dp else 5.dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(0, thumbOffsetPx) }
+                    .width(handleWidth)
+                    .height(thumbHeightDp)
+                    .background(
+                        when {
+                            isDraggingScrollbar -> SonyAlphaPalette.AlphaOrange
+                            showScrollbarChrome -> SonyAlphaPalette.PanelElevated
+                            else -> SonyAlphaPalette.TextMuted.copy(alpha = 0.45f)
+                        },
+                    )
+                    .then(
+                        if (showScrollbarChrome && !isDraggingScrollbar) {
+                            Modifier.border(1.dp, SonyAlphaPalette.HairlineBorder)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isDraggingScrollbar || showScrollbarChrome) {
+                    Icon(
+                        imageVector = Icons.Default.UnfoldMore,
+                        contentDescription = "Scroll",
+                        modifier = Modifier.size(16.dp),
+                        tint = if (isDraggingScrollbar) Color.White else SonyAlphaPalette.TextPrimary,
+                    )
+                }
+            }
+        }
+    }
 }

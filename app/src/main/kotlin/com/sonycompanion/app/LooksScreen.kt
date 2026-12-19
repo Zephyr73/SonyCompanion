@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -471,26 +472,21 @@ private fun LookPresetRow(
         }
     }
 
-    Row(
+    val accentStripeColor = if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.ObsidianBg
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
             .background(if (isApplied) SonyAlphaPalette.PanelDark else SonyAlphaPalette.ObsidianBg)
-            .clickable(onClick = onClick),
+            .drawBehind {
+                drawRect(
+                    color = accentStripeColor,
+                    size = Size(width = 3.dp.toPx(), height = size.height),
+                )
+            }
+            .clickable(onClick = onClick)
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Left active line matching row height cleanly
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.ObsidianBg),
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 17.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
             // Row 1: Preset Title + Applied badge + Favorite
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -618,7 +614,6 @@ private fun LookPresetRow(
                 )
             }
         }
-    }
 }
 
 @Composable

@@ -3,6 +3,7 @@ package com.sonycompanion.app
 import android.content.Intent
 import android.content.res.Configuration
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -70,6 +71,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sonycompanion.core.model.CreativeLookPreset
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
 
@@ -84,9 +87,54 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             vm.refreshUsbDeviceState()
         }
+        configureAdaptiveRefreshRate()
         setContent {
             SonyCompanionTheme {
                 SonyCompanionRoot(vm)
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        configureAdaptiveRefreshRate()
+    }
+
+    private fun configureAdaptiveRefreshRate() {
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        } ?: return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            // Keep Android 15+ Adaptive Refresh Rate (ARR) enabled so LTPO displays
+            // dynamically ramp between idle low Hz and peak 120Hz+ during motion.
+            window.setFrameRatePowerSavingsBalanced(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && currentDisplay.hasArrSupport()) {
+                return
+            }
+        }
+
+        // Soft window-level hint (never preferredDisplayModeId) so devices without
+        // HAL-reported ARR still unlock peak refresh rate at the active resolution
+        // without forcing a fixed hardware display mode or breaking LTPO idle scaling.
+        val activeMode = currentDisplay.mode
+        val peakHz = currentDisplay.supportedModes
+            .asSequence()
+            .filter {
+                it.physicalWidth == activeMode.physicalWidth &&
+                    it.physicalHeight == activeMode.physicalHeight
+            }
+            .maxOfOrNull { it.refreshRate }
+            ?: return
+
+        if (peakHz > 60f) {
+            val params = window.attributes
+            if (params.preferredRefreshRate != peakHz) {
+                params.preferredRefreshRate = peakHz
+                window.attributes = params
             }
         }
     }
@@ -129,14 +177,10 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     var showWifiSettings by rememberSaveable { mutableStateOf(false) }
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
 
-    val presets by vm.presets.collectAsStateWithLifecycle()
-    val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
-    val bleConnection by vm.bleConnection.collectAsStateWithLifecycle()
-    val connection by vm.connection.collectAsStateWithLifecycle()
-    val transfer by vm.transfer.collectAsStateWithLifecycle()
-    val looks by vm.looks.collectAsStateWithLifecycle()
-    val liveView by vm.liveView.collectAsStateWithLifecycle()
-    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val statusBannerFlow = remember(vm) {
+        vm.diagnostics.map { it.statusBanner }.distinctUntilChanged()
+    }
+    val statusBanner by statusBannerFlow.collectAsStateWithLifecycle(initialValue = null)
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = LocalActivity.current
@@ -162,8 +206,8 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(diagnostics.statusBanner) {
-        val msg = diagnostics.statusBanner ?: return@LaunchedEffect
+    LaunchedEffect(statusBanner) {
+        val msg = statusBanner ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         vm.clearBanner()
     }
@@ -233,119 +277,25 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                 label = "tabCrossfade",
             ) { tab ->
                 when (tab) {
-                    AppTab.CAMERA -> CameraHomeScreen(
-                        modifier = Modifier.fillMaxSize(),
-                        connection = connection,
-                        bleConnection = bleConnection,
-                        transferSettings = transfer.settings,
-                        isScanningBle = diagnostics.isScanningBle,
-                        discoveredDevices = diagnostics.bleDevices,
-                        onStartBleScan = vm::startBleScan,
-                        onStopBleScan = vm::stopBleScan,
-                        onReconnectSaved = vm::reconnectSavedCamera,
-                        onPairOrConnectDevice = vm::pairDiscoveredDevice,
-                        onDisconnectBle = vm::disconnectBle,
-                        onToggleGpsSync = vm::setGpsSyncEnabled,
-                        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
-                        onConnectConfiguredWifi = vm::connectConfiguredWifi,
-                        onDisconnectWifi = vm::disconnectWifiDirect,
-                        onConnectWifiQr = vm::connectWifiFromQr,
+                    AppTab.CAMERA -> CameraTabRoute(
+                        vm = vm,
                         onOpenWifiSettings = { showWifiSettings = true },
                     )
 
-                    AppTab.LIVE -> LiveViewScreen(
-                        modifier = Modifier.fillMaxSize(),
-                        state = liveView,
-                        frameFlow = vm.liveViewFrame,
-                        isUsbAttached = connection.isUsbCameraConnected,
-                        onConnectWifi = vm::connectLiveViewOverWifi,
-                        onConnectUsb = vm::connectLiveViewOverUsb,
-                        onToggleStream = vm::toggleLiveViewStream,
-                        onDisconnect = vm::disconnectLiveView,
-                        onToggleGrid = vm::toggleLiveViewGrid,
-                        onSelectPropPicker = vm::selectRemotePropPicker,
-                        onSetPropValue = vm::setRemotePropValue,
-                        onSetPhotoVideoMode = vm::setPhotoVideoMode,
-                        onTriggerShutter = vm::triggerShutter,
-                        onToggleMovieRec = vm::toggleMovieRecording,
-                        onTapToFocus = vm::tapToFocus,
-                        onHalfPressFocus = vm::triggerHalfPressFocus,
-                    )
+                    AppTab.LIVE -> LiveTabRoute(vm = vm)
 
-                    AppTab.TRANSFER -> TransferScreen(
-                        modifier = Modifier.fillMaxSize(),
-                        state = transfer,
-                        connection = connection,
-                        bitmapStore = vm.bitmapStore,
+                    AppTab.TRANSFER -> TransferTabRoute(
+                        vm = vm,
                         onNavigateToCamera = { selectedTab = AppTab.CAMERA },
-                        onRefreshUsb = vm::refreshUsbDeviceState,
-                        onScanViaUsb = vm::scanSdCardViaUsb,
-                        onScanViaWifi = vm::scanSdCardViaWifi,
-                        onGroupByChange = vm::setGroupBy,
-                        onToggleSortOrder = vm::toggleSortOrder,
-                        onUpdateSettings = vm::updateTransferSettings,
-                        onToggleSelect = vm::toggleMediaSelection,
-                        onToggleGroupSelect = vm::toggleGroupSelection,
-                        onClearSelection = vm::clearSelection,
-                        onDownloadSelected = vm::downloadSelectedMedia,
-                        onOpenViewer = vm::openMediaViewer,
-                        onCloseViewer = vm::closeMediaViewer,
-                        onLoadViewerDetails = vm::loadViewerDetails,
-                        onDownloadSingle = vm::downloadSingleItem,
-                        onVisibleHandlesChanged = vm::onVisibleMediaHandlesChanged,
                     )
 
-                    AppTab.LOOKS -> CreativeLooksScreen(
-                        modifier = Modifier.fillMaxSize(),
-                        presets = presets,
-                        looksState = looks,
-                        connection = connection,
-                        onSelectApplyTarget = vm::setLookApplyTarget,
+                    AppTab.LOOKS -> LooksTabRoute(
+                        vm = vm,
                         onNavigateToCamera = { selectedTab = AppTab.CAMERA },
-                        onRefreshUsb = vm::refreshUsbDeviceState,
-                        onImportFromCamera = {
-                            vm.importCreativeLookFromCamera { imported ->
-                                editingPreset = imported
-                            }
-                        },
-                        onApply = vm::applyCreativeLookPreset,
-                        onRevert = vm::revertCameraLook,
-                        onResetDefaults = vm::resetCreativeLookToDefaults,
-                        onDismissStatus = vm::clearLookStatus,
-                        onEdit = { editingPreset = it },
-                        onDuplicate = vm::duplicatePreset,
-                        onToggleFavorite = vm::toggleFavorite,
-                        onDelete = { vm.deletePreset(it.id) },
+                        onEditPreset = { editingPreset = it },
                     )
 
-                    AppTab.SETTINGS -> SettingsAndDiagnosticsScreen(
-                        modifier = Modifier.fillMaxSize(),
-                        presetCount = presets.size,
-                        connection = connection,
-                        diagnostics = diagnostics,
-                        bleConnection = bleConnection,
-                        updateState = updateState,
-                        onCheckForUpdates = vm::checkForUpdates,
-                        onDownloadUpdate = vm::downloadAndInstallUpdate,
-                        onRecheckInstallPermission = vm::recheckInstallPermissionAndRetry,
-                        onSaveUpdateToDownloads = vm::savePendingUpdateToDownloads,
-                        onToggleAutoConnect = vm::setAutoConnectEnabled,
-                        onForgetCamera = vm::forgetSavedCamera,
-                        onExportPresetsJson = vm::exportBackupJson,
-                        onImportPresetsJson = vm::importBackupJson,
-                        onInspectUsb = vm::inspectUsb,
-                        onQueryUsbPtp = vm::queryUsbPtpDeviceInfo,
-                        onProbePcRemote = vm::probePcRemoteProperties,
-                        onProbeWifiProps = vm::probeCreativeLookOverWifiForDiagnostics,
-                        onProbeWifiSd = vm::probeWifiContentsProtocolForDiagnostics,
-                        onProbeUsbSd = vm::probeUsbContentsProtocolForDiagnostics,
-                        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
-                        onBuildDiagnosticsReport = vm::buildDiagnosticsReport,
-                        onClearDiagnostics = vm::clearDiagnosticsLogs,
-                        onClearThumbnailCache = vm::clearThumbnailCache,
-                        onRefreshDiagCacheStats = vm::refreshDiagnosticsCacheStats,
-                        onShowBanner = vm::showStatusBanner,
-                    )
+                    AppTab.SETTINGS -> SettingsTabRoute(vm = vm)
                 }
             }
 
@@ -573,9 +523,9 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             onSaveAndApply = { updated ->
                 vm.savePreset(updated)
                 editingPreset = null
-                when (looks.applyTarget) {
+                when (vm.looks.value.applyTarget) {
                     LookApplyTarget.WIFI -> {
-                        if (connection.activeWifiSsid == null) {
+                        if (vm.connection.value.activeWifiSsid == null) {
                             editorApplyWarning = EditorApplyWarning.WIFI_NOT_CONNECTED
                         } else {
                             vm.applyCreativeLookPreset(updated)
@@ -646,8 +596,9 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     }
 
     if (showWifiSettings) {
+        val transferSettings = remember(vm) { vm.transfer.value.settings }
         WifiTransferPromptDialog(
-            initial = transfer.settings,
+            initial = transferSettings,
             confirmLabel = "Save",
             onDismiss = { showWifiSettings = false },
             onConnect = { updated ->
@@ -660,4 +611,179 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     if (showSetupGuide) {
         CameraSetupGuideDialog(onDismiss = { showSetupGuide = false })
     }
+}
+
+@Composable
+private fun CameraTabRoute(
+    vm: MainViewModel,
+    onOpenWifiSettings: () -> Unit,
+) {
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val bleConnection by vm.bleConnection.collectAsStateWithLifecycle()
+    val transferSettingsFlow = remember(vm) {
+        vm.transfer.map { it.settings }.distinctUntilChanged()
+    }
+    val transferSettings by transferSettingsFlow.collectAsStateWithLifecycle(initialValue = TransferSettings())
+    val bleScanFlow = remember(vm) {
+        vm.diagnostics.map { it.isScanningBle to it.bleDevices }.distinctUntilChanged()
+    }
+    val bleScanState by bleScanFlow.collectAsStateWithLifecycle(
+        initialValue = false to emptyList(),
+    )
+    val (isScanningBle, discoveredDevices) = bleScanState
+
+    CameraHomeScreen(
+        modifier = Modifier.fillMaxSize(),
+        connection = connection,
+        bleConnection = bleConnection,
+        transferSettings = transferSettings,
+        isScanningBle = isScanningBle,
+        discoveredDevices = discoveredDevices,
+        onStartBleScan = vm::startBleScan,
+        onStopBleScan = vm::stopBleScan,
+        onReconnectSaved = vm::reconnectSavedCamera,
+        onPairOrConnectDevice = vm::pairDiscoveredDevice,
+        onDisconnectBle = vm::disconnectBle,
+        onToggleGpsSync = vm::setGpsSyncEnabled,
+        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
+        onConnectConfiguredWifi = vm::connectConfiguredWifi,
+        onDisconnectWifi = vm::disconnectWifiDirect,
+        onConnectWifiQr = vm::connectWifiFromQr,
+        onOpenWifiSettings = onOpenWifiSettings,
+    )
+}
+
+@Composable
+private fun LiveTabRoute(vm: MainViewModel) {
+    val liveView by vm.liveView.collectAsStateWithLifecycle()
+    val isUsbAttachedFlow = remember(vm) {
+        vm.connection.map { it.isUsbCameraConnected }.distinctUntilChanged()
+    }
+    val isUsbAttached by isUsbAttachedFlow.collectAsStateWithLifecycle(initialValue = false)
+
+    LiveViewScreen(
+        modifier = Modifier.fillMaxSize(),
+        state = liveView,
+        frameFlow = vm.liveViewFrame,
+        isUsbAttached = isUsbAttached,
+        onConnectWifi = vm::connectLiveViewOverWifi,
+        onConnectUsb = vm::connectLiveViewOverUsb,
+        onToggleStream = vm::toggleLiveViewStream,
+        onDisconnect = vm::disconnectLiveView,
+        onToggleGrid = vm::toggleLiveViewGrid,
+        onSelectPropPicker = vm::selectRemotePropPicker,
+        onSetPropValue = vm::setRemotePropValue,
+        onSetPhotoVideoMode = vm::setPhotoVideoMode,
+        onTriggerShutter = vm::triggerShutter,
+        onToggleMovieRec = vm::toggleMovieRecording,
+        onTapToFocus = vm::tapToFocus,
+        onHalfPressFocus = vm::triggerHalfPressFocus,
+    )
+}
+
+@Composable
+private fun TransferTabRoute(
+    vm: MainViewModel,
+    onNavigateToCamera: () -> Unit,
+) {
+    val transfer by vm.transfer.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+
+    TransferScreen(
+        modifier = Modifier.fillMaxSize(),
+        state = transfer,
+        connection = connection,
+        bitmapStore = vm.bitmapStore,
+        onNavigateToCamera = onNavigateToCamera,
+        onRefreshUsb = vm::refreshUsbDeviceState,
+        onScanViaUsb = vm::scanSdCardViaUsb,
+        onScanViaWifi = vm::scanSdCardViaWifi,
+        onGroupByChange = vm::setGroupBy,
+        onToggleSortOrder = vm::toggleSortOrder,
+        onUpdateSettings = vm::updateTransferSettings,
+        onToggleSelect = vm::toggleMediaSelection,
+        onToggleGroupSelect = vm::toggleGroupSelection,
+        onClearSelection = vm::clearSelection,
+        onDownloadSelected = vm::downloadSelectedMedia,
+        onOpenViewer = vm::openMediaViewer,
+        onCloseViewer = vm::closeMediaViewer,
+        onLoadViewerDetails = vm::loadViewerDetails,
+        onDownloadSingle = vm::downloadSingleItem,
+        onVisibleHandlesChanged = vm::onVisibleMediaHandlesChanged,
+    )
+}
+
+@Composable
+private fun LooksTabRoute(
+    vm: MainViewModel,
+    onNavigateToCamera: () -> Unit,
+    onEditPreset: (CreativeLookPreset) -> Unit,
+) {
+    val presets by vm.presets.collectAsStateWithLifecycle()
+    val looks by vm.looks.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+
+    CreativeLooksScreen(
+        modifier = Modifier.fillMaxSize(),
+        presets = presets,
+        looksState = looks,
+        connection = connection,
+        onSelectApplyTarget = vm::setLookApplyTarget,
+        onNavigateToCamera = onNavigateToCamera,
+        onRefreshUsb = vm::refreshUsbDeviceState,
+        onImportFromCamera = {
+            vm.importCreativeLookFromCamera { imported ->
+                onEditPreset(imported)
+            }
+        },
+        onApply = vm::applyCreativeLookPreset,
+        onRevert = vm::revertCameraLook,
+        onResetDefaults = vm::resetCreativeLookToDefaults,
+        onDismissStatus = vm::clearLookStatus,
+        onEdit = onEditPreset,
+        onDuplicate = vm::duplicatePreset,
+        onToggleFavorite = vm::toggleFavorite,
+        onDelete = { vm.deletePreset(it.id) },
+    )
+}
+
+@Composable
+private fun SettingsTabRoute(vm: MainViewModel) {
+    val presetCountFlow = remember(vm) {
+        vm.presets.map { it.size }.distinctUntilChanged()
+    }
+    val presetCount by presetCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
+    val bleConnection by vm.bleConnection.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+
+    SettingsAndDiagnosticsScreen(
+        modifier = Modifier.fillMaxSize(),
+        presetCount = presetCount,
+        connection = connection,
+        diagnostics = diagnostics,
+        bleConnection = bleConnection,
+        updateState = updateState,
+        onCheckForUpdates = vm::checkForUpdates,
+        onDownloadUpdate = vm::downloadAndInstallUpdate,
+        onRecheckInstallPermission = vm::recheckInstallPermissionAndRetry,
+        onSaveUpdateToDownloads = vm::savePendingUpdateToDownloads,
+        onToggleAutoConnect = vm::setAutoConnectEnabled,
+        onForgetCamera = vm::forgetSavedCamera,
+        onExportPresetsJson = vm::exportBackupJson,
+        onImportPresetsJson = vm::importBackupJson,
+        onInspectUsb = vm::inspectUsb,
+        onQueryUsbPtp = vm::queryUsbPtpDeviceInfo,
+        onProbePcRemote = vm::probePcRemoteProperties,
+        onProbeWifiProps = vm::probeCreativeLookOverWifiForDiagnostics,
+        onProbeWifiSd = vm::probeWifiContentsProtocolForDiagnostics,
+        onProbeUsbSd = vm::probeUsbContentsProtocolForDiagnostics,
+        onWakeWifiViaBle = vm::wakeAndJoinWifiViaBluetooth,
+        onBuildDiagnosticsReport = vm::buildDiagnosticsReport,
+        onClearDiagnostics = vm::clearDiagnosticsLogs,
+        onClearThumbnailCache = vm::clearThumbnailCache,
+        onRefreshDiagCacheStats = vm::refreshDiagnosticsCacheStats,
+        onShowBanner = vm::showStatusBanner,
+    )
 }

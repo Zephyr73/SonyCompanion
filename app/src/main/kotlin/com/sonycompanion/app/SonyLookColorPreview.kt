@@ -1,6 +1,7 @@
 package com.sonycompanion.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -269,6 +272,7 @@ fun LookPaletteComparisonStrip(
         }
 
         // Row 1: Standard (ST Reference)
+        val referenceColors = remember(swatches) { swatches.map { it.baseColor } }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -277,21 +281,17 @@ fun LookPaletteComparisonStrip(
             Text(
                 text = if (compact) "ST" else "STANDARD",
                 modifier = Modifier.width(labelWidth),
-                fontSize = if (compact) 10.sp else 10.sp,
+                fontSize = 10.sp,
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.Medium,
                 color = SonyAlphaPalette.TextMuted,
                 maxLines = 1,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
-            swatches.forEach { spec ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(swatchHeight)
-                        .background(spec.baseColor),
-                )
-            }
+            SwatchBarCanvas(
+                colors = referenceColors,
+                modifier = Modifier.weight(1f).height(swatchHeight),
+            )
         }
 
         // Row 2: Styled Palette (Live Look Simulation)
@@ -310,14 +310,10 @@ fun LookPaletteComparisonStrip(
                 maxLines = 1,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
             )
-            styledColors.forEach { styled ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(swatchHeight)
-                        .background(styled),
-                )
-            }
+            SwatchBarCanvas(
+                colors = styledColors,
+                modifier = Modifier.weight(1f).height(swatchHeight),
+            )
         }
 
         if (!compact) {
@@ -334,6 +330,28 @@ fun LookPaletteComparisonStrip(
                 fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
             )
+        }
+    }
+}
+
+@Composable
+private fun SwatchBarCanvas(
+    colors: List<Color>,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        if (colors.isEmpty()) return@Canvas
+        val gapPx = 2.dp.toPx()
+        val totalGapPx = gapPx * (colors.size - 1)
+        val cellWidth = (size.width - totalGapPx) / colors.size
+        var x = 0f
+        colors.forEach { color ->
+            drawRect(
+                color = color,
+                topLeft = Offset(x, 0f),
+                size = Size(cellWidth.coerceAtLeast(0f), size.height),
+            )
+            x += cellWidth + gapPx
         }
     }
 }

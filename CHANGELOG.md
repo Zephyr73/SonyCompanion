@@ -2,6 +2,15 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [0.1.28] - 2026-12-18
+
+### Changed
+- **Variable Refresh Rate & Scroll Smoothness**:
+  - Added `configureAdaptiveRefreshRate()` in `MainActivity` to keep Android 15+ Adaptive Refresh Rate (ARR) enabled (`setFrameRatePowerSavingsBalanced(true)`) and provide a soft `preferredRefreshRate` hint for non-ARR high-refresh displays at the active resolution (without locking `preferredDisplayModeId` or hurting LTPO idle power savings).
+  - Scoped `collectAsStateWithLifecycle()` down into per-tab routes (`CameraTabRoute`, `LiveTabRoute`, `TransferTabRoute`, `LooksTabRoute`, `SettingsTabRoute`) so emissions on one tab no longer recompose the root shell or unrelated tabs.
+  - Replaced `IntrinsicSize.Min` double-measure in `LookPresetRow` with `Modifier.drawBehind` for the left accent stripe and replaced 16 child `Box` composables in `LookPaletteComparisonStrip` with two lightweight `Canvas` swatch bars.
+  - Extracted `TransferFastScrollbar` in `TransferScreen` and moved scroll-position reads behind `derivedStateOf` so scrolling no longer recomposes the grid container.
+
 ## [0.1.27] - 2026-12-18
 
 ### Added
