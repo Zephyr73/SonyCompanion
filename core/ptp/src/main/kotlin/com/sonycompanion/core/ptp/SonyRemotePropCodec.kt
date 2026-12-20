@@ -174,6 +174,18 @@ object SonyRemotePropCodec {
         else -> false
     }
 
+    /**
+     * Decodes Sony `0xD21F` (`DPC_SONY_RECORDING_STATE`):
+     * - Legacy `[0, 1]` cameras report `0 = idle`, `1 = recording`.
+     * - Newer bodies (e.g. ILCE-6700) report `1 = idle`, `2 = recording` (no `0` in enum).
+     */
+    fun isRecordingActive(desc: SonyExtPropDesc?, fallback: Boolean = false): Boolean {
+        val cur = desc?.currentValue ?: return fallback
+        if (cur == 0L) return false
+        if (cur == 2L) return true
+        return 0L in desc.enumValues
+    }
+
     fun findModeSwitchTarget(desc: SonyExtPropDesc?, toVideo: Boolean): Long? {
         if (desc == null || !desc.isWritable || desc.enumValues.isEmpty()) return null
         return if (toVideo) {

@@ -61,19 +61,19 @@ object SonyPictureProfileApplier {
         val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]
         val expModeRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]?.currentValue
             ?: byCode[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]?.currentValue
-        val recStateRaw = byCode[PtpConstants.DPC_SONY_RECORDING_STATE]?.currentValue
+        val recStateDesc = byCode[PtpConstants.DPC_SONY_RECORDING_STATE]
         val creativeLookDesc = byCode[PtpConstants.DPC_SONY_CREATIVE_LOOK]
 
         val rawContext = buildString {
             append("props=${props.size}")
             ppDesc?.let { append(" 0xD23F(gs=${it.getSet},en=${it.isEnabled},cur=${it.currentValue?.let { v -> "0x%02X".format(v) } ?: "null"},enums=${it.enumValues.size})") }
             expModeRaw?.let { append(" mode=${SonyRemotePropCodec.formatExposureMode(it)}(0x%04X)".format(it and 0xFFFFL)) }
-            recStateRaw?.let { append(" rec=$it") }
+            recStateDesc?.let { append(" rec=${it.currentValue}(enums=${it.enumValues})") }
             creativeLookDesc?.let { append(" cl(en=${it.isEnabled})") }
         }
 
         // 1. Active movie recording always locks Picture Profile changes.
-        if (recStateRaw != null && recStateRaw != 0L) {
+        if (SonyRemotePropCodec.isRecordingActive(recStateDesc)) {
             return PictureProfileBlocker(
                 code = PictureProfileBlockerCode.RECORDING_ACTIVE,
                 title = "Recording Active",

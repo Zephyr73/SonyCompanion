@@ -19,6 +19,7 @@ class SonyPictureProfileApplierTest {
         var ppEnumValues: List<Long> = listOf(0L, 1L, 2L, 3L, 4L, 5L, 6L, 10L, 11L),
         var exposureMode: Long? = 0x8053L, // Movie M
         var recordingState: Long? = 0L,
+        var recordingEnumValues: List<Long> = listOf(0L, 1L),
         var wbCode: Long = 0x0002L,
         var colorTemp: Long = 5500L,
         var abValue: Long = 0L,
@@ -64,6 +65,8 @@ class SonyPictureProfileApplierTest {
                         getSet = 0,
                         isEnabled = PtpConstants.PROP_ENABLE_DISPLAY_ONLY,
                         currentValue = rec,
+                        enumCount = recordingEnumValues.size,
+                        enumValues = recordingEnumValues,
                     ),
                 )
             }
@@ -159,14 +162,53 @@ class SonyPictureProfileApplierTest {
     }
 
     @Test
-    fun `applyPreset blocks when recording is active`() {
-        val transport = FakePpTransport(recordingState = 1L)
-        val result = SonyPictureProfileApplier.applyPreset(
-            transport,
+    fun `applyPreset blocks when recording is active on legacy 0-1 and newer 1-2 cameras`() {
+        val legacyRecording = FakePpTransport(recordingState = 1L, recordingEnumValues = listOf(0L, 1L))
+        assertEquals(
+            PictureProfileBlockerCode.RECORDING_ACTIVE,
+            SonyPictureProfileApplier.applyPreset(
+                legacyRecording,
+                PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
+            ).blocker?.code,
+        )
+        assertTrue(legacyRecording.writes.isEmpty())
+
+        val a6700Recording = FakePpTransport(recordingState = 2L, recordingEnumValues = listOf(1L, 2L))
+        assertEquals(
+            PictureProfileBlockerCode.RECORDING_ACTIVE,
+            SonyPictureProfileApplier.applyPreset(
+                a6700Recording,
+                PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
+            ).blocker?.code,
+        )
+        assertTrue(a6700Recording.writes.isEmpty())
+    }
+
+    @Test
+    fun `applyPreset allows idle recording state 1 on newer 1-2 cameras and empty-enum 1`() {
+        val a6700Idle = FakePpTransport(
+            exposureMode = 0x0003L, // Aperture Priority
+            recordingState = 1L,
+            recordingEnumValues = listOf(1L, 2L),
+        )
+        val res = SonyPictureProfileApplier.applyPreset(
+            a6700Idle,
             PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
         )
-        assertEquals(PictureProfileBlockerCode.RECORDING_ACTIVE, result.blocker?.code)
-        assertTrue(transport.writes.isEmpty())
+        assertNull(res.blocker)
+        assertEquals(0x0BL, a6700Idle.ppCurrent)
+
+        val emptyEnumIdle = FakePpTransport(
+            exposureMode = 0x0003L,
+            recordingState = 1L,
+            recordingEnumValues = emptyList(),
+        )
+        val res2 = SonyPictureProfileApplier.applyPreset(
+            emptyEnumIdle,
+            PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
+        )
+        assertNull(res2.blocker)
+        assertEquals(0x0BL, emptyEnumIdle.ppCurrent)
     }
 
     @Test

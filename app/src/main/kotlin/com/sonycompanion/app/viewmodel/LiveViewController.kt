@@ -44,6 +44,10 @@ internal class LiveViewController(
     private var manuallyPausedOnTab: Boolean = false
     private val optimisticOverrides = ConcurrentHashMap<Int, Pair<Long, Long>>()
     private val optimisticVersion = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var pendingRecExpected: Boolean? = null
+    @Volatile
+    private var pendingRecExpiryNs: Long = 0L
 
     init {
         observeRemoteSession()
@@ -135,15 +139,20 @@ internal class LiveViewController(
                 _state.update { cur ->
                     val nextIsDisconnected = remote.status == SonyRemoteStatus.DISCONNECTED
                     val nextRecVal = recDesc?.currentValue
+                    val recOptimisticActive = pendingRecExpected != null && System.nanoTime() < pendingRecExpiryNs
                     val nextIsRecording = when {
                         nextIsDisconnected -> {
                             prevRecValue = null
+                            pendingRecExpected = null
                             false
                         }
                         nextRecVal != null && prevRecValue != null && nextRecVal != prevRecValue -> {
                             prevRecValue = nextRecVal
-                            resolveIsRecording(recDesc, !cur.isRecording)
+                            val fallback = pendingRecExpected ?: !cur.isRecording
+                            pendingRecExpected = null
+                            SonyRemotePropCodec.isRecordingActive(recDesc, fallback)
                         }
+                        recOptimisticActive -> pendingRecExpected ?: cur.isRecording
                         nextRecVal != null && prevRecValue == null -> {
                             prevRecValue = nextRecVal
                             // Only trust initial 0xD21F if camera explicitly uses [0, 1] Not_Recording/Recording enum.
@@ -523,13 +532,6 @@ internal class LiveViewController(
         )
     }
 
-    private fun resolveIsRecording(desc: SonyExtPropDesc?, fallback: Boolean): Boolean {
-        val cur = desc?.currentValue ?: return fallback
-        if (cur == 0L) return false
-        if (cur == 2L) return true
-        return 0L in desc.enumValues
-    }
-
     fun setPhotoVideoMode(toVideo: Boolean) {
         val props = remoteSession.state.value.extProps
         val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
@@ -576,7 +578,10 @@ internal class LiveViewController(
             remoteSession.toggleMovieRecording()
                 .onSuccess { rc ->
                     if (rc == PtpConstants.RESP_OK) {
-                        _state.update { it.copy(isRecording = !it.isRecording) }
+                        val expected = !_state.value.isRecording
+                        pendingRecExpected = expected
+                        pendingRecExpiryNs = System.nanoTime() + 2_000_000_000L
+                        _state.update { it.copy(isRecording = expected) }
                     } else {
                         _state.update { it.copy(errorText = "Record toggle rejected (0x%04X)".format(rc)) }
                     }
