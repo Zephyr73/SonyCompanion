@@ -12,6 +12,7 @@ import com.sonycompanion.core.ptp.SonyExtPropDesc
 import com.sonycompanion.core.ptp.SonyRemotePropCodec
 import com.sonycompanion.core.ptp.SonyRemoteSession
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -217,6 +218,10 @@ internal class LiveViewController(
             remoteSession.liveViewFrames.collect { frame ->
                 if (frame == null) {
                     _liveViewFrame.value = LiveViewFrameBitmap()
+                    for (i in bitmapPool.indices) {
+                        bitmapPool[i] = null
+                    }
+                    slot = 0
                     return@collect
                 }
                 val candidate = bitmapPool[slot]?.takeIf { !it.isRecycled }
@@ -348,16 +353,6 @@ internal class LiveViewController(
         }
     }
 
-    fun toggleStream() {
-        host.scope.launch {
-            if (_state.value.isStreaming) {
-                remoteSession.stopLiveView()
-            } else {
-                remoteSession.startLiveView()
-            }
-        }
-    }
-
     fun disconnect() {
         manuallyPausedOnTab = true
         cancelJobs()
@@ -427,7 +422,6 @@ internal class LiveViewController(
     }
 
     fun setPropValue(propCode: Int, dataType: Int, value: Long) {
-        val previousSnapshot = _state.value
         optimisticOverrides[propCode] = value to (System.currentTimeMillis() + 3_000L)
         optimisticVersion.incrementAndGet()
         _state.update { cur -> cur.withOptimisticPropValue(propCode, value).copy(errorText = null) }
@@ -435,24 +429,56 @@ internal class LiveViewController(
             remoteSession.setProperty(propCode, dataType, value)
                 .onSuccess { rc ->
                     if (rc != PtpConstants.RESP_OK) {
-                        optimisticOverrides.remove(propCode)
-                        optimisticVersion.incrementAndGet()
-                        _state.update {
-                            previousSnapshot.copy(
-                                errorText = "Camera rejected setting (0x%04X)".format(rc),
-                            )
-                        }
+                        revertOptimisticProp(propCode, "Camera rejected setting (0x%04X)".format(rc))
                     }
                 }
                 .onFailure { err ->
-                    optimisticOverrides.remove(propCode)
-                    optimisticVersion.incrementAndGet()
-                    _state.update {
-                        previousSnapshot.copy(
-                            errorText = err.message ?: "Failed to update setting",
-                        )
-                    }
+                    revertOptimisticProp(propCode, err.message ?: "Failed to update setting")
                 }
+        }
+    }
+
+    private fun revertOptimisticProp(propCode: Int, errorMessage: String) {
+        optimisticOverrides.remove(propCode)
+        optimisticVersion.incrementAndGet()
+        val remoteProps = remoteSession.state.value.extProps
+        val modeDesc = remoteProps[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
+            ?: remoteProps[PtpConstants.DPC_SONY_EXPOSURE_MODE]
+        val modeCur = modeDesc?.currentValue
+        val restored = when (propCode) {
+            PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> {
+                val apertureDesc = listOfNotNull(
+                    remoteProps[PtpConstants.DPC_SONY_F_NUMBER],
+                    remoteProps[PtpConstants.DPC_F_NUMBER],
+                ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+                buildHudItem(apertureDesc, "F", SonyRemotePropCodec::formatAperture, modeCur)
+            }
+            PtpConstants.DPC_SONY_SHUTTER_SPEED ->
+                buildHudItem(remoteProps[propCode], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
+            PtpConstants.DPC_SONY_ISO ->
+                buildHudItem(remoteProps[propCode], "ISO", SonyRemotePropCodec::formatIso, modeCur)
+            PtpConstants.DPC_SONY_EXPOSURE_COMP ->
+                buildHudItem(remoteProps[propCode], "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+            PtpConstants.DPC_SONY_FOCUS_MODE ->
+                buildHudItem(remoteProps[propCode], "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+            PtpConstants.DPC_SONY_FOCUS_AREA ->
+                buildHudItem(remoteProps[propCode], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
+            PtpConstants.DPC_WHITE_BALANCE ->
+                buildHudItem(remoteProps[propCode], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
+            else -> null
+        }
+        _state.update { cur ->
+            val patched = when (propCode) {
+                PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> cur.copy(aperture = restored ?: cur.aperture)
+                PtpConstants.DPC_SONY_SHUTTER_SPEED -> cur.copy(shutterSpeed = restored ?: cur.shutterSpeed)
+                PtpConstants.DPC_SONY_ISO -> cur.copy(iso = restored ?: cur.iso)
+                PtpConstants.DPC_SONY_EXPOSURE_COMP -> cur.copy(exposureComp = restored ?: cur.exposureComp)
+                PtpConstants.DPC_SONY_FOCUS_MODE -> cur.copy(focusMode = restored ?: cur.focusMode)
+                PtpConstants.DPC_SONY_FOCUS_AREA -> cur.copy(focusArea = restored ?: cur.focusArea)
+                PtpConstants.DPC_WHITE_BALANCE -> cur.copy(whiteBalance = restored ?: cur.whiteBalance)
+                else -> cur
+            }
+            patched.copy(errorText = errorMessage)
         }
     }
 
@@ -603,7 +629,7 @@ internal class LiveViewController(
             isEditable = desc.isWritable && modeAllowsEdit && options.size > 1,
             dataType = desc.dataType,
             currentValue = cur,
-            options = options,
+            options = options.toImmutableList(),
         )
     }
 }

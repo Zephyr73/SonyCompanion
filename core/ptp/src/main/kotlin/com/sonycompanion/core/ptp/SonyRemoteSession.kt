@@ -103,6 +103,7 @@ class SonyRemoteSession(
 
     private var activeEndpoint: PtpEndpoint? = null
     private val liveViewRequested = AtomicBoolean(false)
+    private val propSyncRequested = AtomicBoolean(false)
     private val frameSeq = AtomicLong(0L)
 
     private class PendingOp<T>(
@@ -137,6 +138,14 @@ class SonyRemoteSession(
 
             val (endpoint, caps) = openEndpoint()
             activeEndpoint = endpoint
+            endpoint.setEventListener { eventCode ->
+                if (eventCode == PtpConstants.EVENT_SONY_PROPERTY_CHANGED ||
+                    eventCode == PtpConstants.EVENT_PTP_DEVICE_PROP_CHANGED
+                ) {
+                    propSyncRequested.set(true)
+                    wakeup.trySend(Unit)
+                }
+            }
 
             val props = if (caps.supportsExtProps) {
                 runCatching { fetchAllExtPropsLocked(endpoint) }.getOrDefault(emptyMap())
@@ -442,7 +451,10 @@ class SonyRemoteSession(
                 consecutiveErrors = 0
                 fpsFrameCount = 0
                 val now = System.currentTimeMillis()
-                if (_state.value.capabilities?.supportsExtProps == true && now - lastPropSyncMs >= IDLE_PROP_SYNC_MS) {
+                val eventTriggered = propSyncRequested.getAndSet(false)
+                if (_state.value.capabilities?.supportsExtProps == true &&
+                    (eventTriggered || now - lastPropSyncMs >= IDLE_PROP_SYNC_MS)
+                ) {
                     lastPropSyncMs = now
                     runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
                         _state.update { it.copy(extProps = props) }
@@ -453,7 +465,10 @@ class SonyRemoteSession(
             }
 
             val frameStart = System.currentTimeMillis()
-            if (_state.value.capabilities?.supportsExtProps == true && frameStart - lastPropSyncMs >= STREAM_PROP_SYNC_MS) {
+            val eventTriggered = propSyncRequested.getAndSet(false)
+            if (_state.value.capabilities?.supportsExtProps == true &&
+                (eventTriggered || frameStart - lastPropSyncMs >= STREAM_PROP_SYNC_MS)
+            ) {
                 lastPropSyncMs = frameStart
                 runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
                     _state.update { it.copy(extProps = props) }
@@ -594,8 +609,8 @@ class SonyRemoteSession(
         private const val TAG = "SonyRemoteSession"
         private const val MAX_CONSECUTIVE_ERRORS = 15
         private const val MAX_TRANSPORT_ERRORS = 2
-        private const val STREAM_PROP_SYNC_MS = 1_500L
-        private const val IDLE_PROP_SYNC_MS = 1_800L
+        private const val STREAM_PROP_SYNC_MS = 3_500L
+        private const val IDLE_PROP_SYNC_MS = 3_500L
         private const val TELEMETRY_UPDATE_INTERVAL_MS = 500L
     }
 }

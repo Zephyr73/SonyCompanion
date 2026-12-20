@@ -1,6 +1,5 @@
 package com.sonycompanion.app
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -8,64 +7,41 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -73,59 +49,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.sonycompanion.app.media.MediaBitmapStore
+import com.sonycompanion.app.transfer.MediaViewerOverlay
+import com.sonycompanion.app.transfer.TransferFastScrollbar
+import com.sonycompanion.app.transfer.TransferSettingsDialog
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
-import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.MediaStoreSaver
-import com.sonycompanion.core.ptp.PtpConstants
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
-
-private fun labelForGridIndex(anchors: List<SectionScrollAnchor>, index: Int): String {
-    if (anchors.isEmpty()) return ""
-    var lo = 0
-    var hi = anchors.lastIndex
-    var best = 0
-    while (lo <= hi) {
-        val mid = (lo + hi) ushr 1
-        if (anchors[mid].startIndex <= index) {
-            best = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
-    }
-    return anchors[best].monthYearLabel
-}
 
 private enum class TransferConnectionWarning {
     WIFI_NOT_CONNECTED,
-    USB_NOT_CONNECTED,
 }
 
 @Composable
@@ -153,8 +96,8 @@ fun TransferScreen(
 ) {
     var showMethodDialog by remember { mutableStateOf(false) }
     var connectionWarning by remember { mutableStateOf<TransferConnectionWarning?>(null) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var selectMode by remember { mutableStateOf(false) }
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var selectMode by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
     val isMultiSelect = selectMode || state.selectedHandles.isNotEmpty()
@@ -359,7 +302,7 @@ fun TransferScreen(
                         },
                         fontSize = 12.sp,
                         color = SonyAlphaPalette.TextMuted,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        textAlign = TextAlign.Center,
                     )
                     if (state.items.isEmpty()) {
                         AlphaButton(
@@ -386,77 +329,76 @@ fun TransferScreen(
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                sections.forEach { section ->
-                    val groupHandles = section.handles
-                    val allSelected = groupHandles.isNotEmpty() && groupHandles.all { it in state.selectedHandles }
+                    sections.forEach { section ->
+                        val groupHandles = section.handles
+                        val allSelected = groupHandles.isNotEmpty() && groupHandles.all { it in state.selectedHandles }
 
-                    item(
-                        key = "hdr-${section.title}",
-                        span = { GridItemSpan(maxLineSpan) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(SonyAlphaPalette.ObsidianBg)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        item(
+                            key = "hdr-${section.title}",
+                            span = { GridItemSpan(maxLineSpan) },
                         ) {
-                            Text(
-                                text = section.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SonyAlphaPalette.TextPrimary,
-                            )
-                            if (isMultiSelect) {
-                                AlphaTextLink(
-                                    text = if (allSelected) "Deselect" else "Select All (${section.items.size})",
-                                    accent = allSelected,
-                                    onClick = { onToggleGroupSelect(groupHandles) },
-                                )
-                            } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(SonyAlphaPalette.ObsidianBg)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    text = "${section.items.size}",
-                                    fontSize = 11.sp,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    color = SonyAlphaPalette.TextMuted,
+                                    text = section.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SonyAlphaPalette.TextPrimary,
                                 )
+                                if (isMultiSelect) {
+                                    AlphaTextLink(
+                                        text = if (allSelected) "Deselect" else "Select All (${section.items.size})",
+                                        accent = allSelected,
+                                        onClick = { onToggleGroupSelect(groupHandles) },
+                                    )
+                                } else {
+                                    Text(
+                                        text = "${section.items.size}",
+                                        fontSize = 11.sp,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = SonyAlphaPalette.TextMuted,
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    items(section.items, key = { it.objectHandle }) { item ->
-                        val isImported = remember(item.filename, item.objectHandle, state.importedFilenames) {
-                            MediaStoreSaver.sanitizeFilename(item.filename, item.objectHandle).lowercase() in state.importedFilenames
+                        items(section.items, key = { it.objectHandle }) { item ->
+                            val isImported = remember(item.filename, item.objectHandle, state.importedFilenames) {
+                                MediaStoreSaver.sanitizeFilename(item.filename, item.objectHandle).lowercase() in state.importedFilenames
+                            }
+                            MediaThumbTile(
+                                item = item,
+                                bitmapStore = bitmapStore,
+                                selected = item.objectHandle in state.selectedHandles,
+                                isMultiSelect = isMultiSelect,
+                                isImported = isImported,
+                                compact = state.groupBy != MediaGroupBy.DAY,
+                                onTap = {
+                                    if (isMultiSelect) {
+                                        onToggleSelect(item.objectHandle)
+                                    } else {
+                                        onOpenViewer(item.objectHandle)
+                                    }
+                                },
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectMode = true
+                                    if (item.objectHandle !in state.selectedHandles) {
+                                        onToggleSelect(item.objectHandle)
+                                    }
+                                },
+                            )
                         }
-                        MediaThumbTile(
-                            item = item,
-                            bitmapStore = bitmapStore,
-                            selected = item.objectHandle in state.selectedHandles,
-                            isMultiSelect = isMultiSelect,
-                            isImported = isImported,
-                            compact = state.groupBy != MediaGroupBy.DAY,
-                            onTap = {
-                                if (isMultiSelect) {
-                                    onToggleSelect(item.objectHandle)
-                                } else {
-                                    onOpenViewer(item.objectHandle)
-                                }
-                            },
-                            onLongPress = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                selectMode = true
-                                if (item.objectHandle !in state.selectedHandles) {
-                                    onToggleSelect(item.objectHandle)
-                                }
-                            },
-                        )
                     }
                 }
             }
-            }
 
-            // Interactive Google Photos-style Month & Year fast scrollbar
             if (totalGridItems > 1) {
                 TransferFastScrollbar(
                     gridState = gridState,
@@ -474,7 +416,6 @@ fun TransferScreen(
                 )
             }
 
-            // Sticky bottom action bar when items are selected
             if (state.selectedHandles.isNotEmpty()) {
                 val selectedItems = remember(state.selectedHandles, filteredItems) {
                     filteredItems.filter { it.objectHandle in state.selectedHandles }
@@ -523,7 +464,7 @@ fun TransferScreen(
         MediaViewerOverlay(
             items = filteredItems,
             initialIndex = initialIdx,
-            previews = state.viewerPreviews,
+            previewVersions = state.viewerPreviewVersions,
             bitmapStore = bitmapStore,
             metadataMap = state.viewerMetadata,
             importedFilenames = state.importedFilenames,
@@ -589,11 +530,11 @@ fun TransferScreen(
     }
 
     connectionWarning?.let { warning ->
+        when (warning) {
+            TransferConnectionWarning.WIFI_NOT_CONNECTED -> Unit
+        }
         AlphaModal(
-            title = when (warning) {
-                TransferConnectionWarning.WIFI_NOT_CONNECTED -> "Wi-Fi Not Connected"
-                TransferConnectionWarning.USB_NOT_CONNECTED -> "USB Camera Not Connected"
-            },
+            title = "Wi-Fi Not Connected",
             onDismiss = { connectionWarning = null },
             footer = {
                 Row(
@@ -601,37 +542,21 @@ fun TransferScreen(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    when (warning) {
-                        TransferConnectionWarning.WIFI_NOT_CONNECTED -> {
-                            AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
-                            Spacer(modifier = Modifier.width(8.dp))
-                            AlphaButton(
-                                text = "Go to Camera",
-                                primary = true,
-                                onClick = {
-                                    connectionWarning = null
-                                    onNavigateToCamera()
-                                },
-                            )
-                        }
-                        TransferConnectionWarning.USB_NOT_CONNECTED -> {
-                            AlphaButton(
-                                text = "Got It",
-                                primary = true,
-                                onClick = { connectionWarning = null },
-                            )
-                        }
-                    }
+                    AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
+                    Spacer(modifier = Modifier.width(8.dp))
+                    AlphaButton(
+                        text = "Go to Camera",
+                        primary = true,
+                        onClick = {
+                            connectionWarning = null
+                            onNavigateToCamera()
+                        },
+                    )
                 }
             },
         ) {
             Text(
-                text = when (warning) {
-                    TransferConnectionWarning.WIFI_NOT_CONNECTED ->
-                        "Connect to your camera over Wi-Fi on the Camera tab first before scanning the SD card wirelessly."
-                    TransferConnectionWarning.USB_NOT_CONNECTED ->
-                        "No Sony camera detected over USB-C. Connect your camera with a USB-C data cable and set USB Connection Mode to Mass Storage (MTP) or PC Remote."
-                },
+                text = "Connect to your camera over Wi-Fi on the Camera tab first before scanning the SD card wirelessly.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextPrimary,
                 modifier = Modifier.padding(16.dp),
@@ -678,7 +603,7 @@ private fun MediaThumbTile(
             .aspectRatio(1f)
             .background(SonyAlphaPalette.PanelDark)
             .then(
-                if (selected) Modifier.border(2.dp, SonyAlphaPalette.AlphaOrange) else Modifier
+                if (selected) Modifier.border(2.dp, SonyAlphaPalette.AlphaOrange) else Modifier,
             )
             .combinedClickable(
                 onClick = onTap,
@@ -704,7 +629,6 @@ private fun MediaThumbTile(
             }
         }
 
-        // Top-left badge only for RAW or VIDEO
         if (!compact && (item.kind == CameraMediaKind.RAW || item.kind == CameraMediaKind.VIDEO)) {
             Text(
                 text = if (item.kind == CameraMediaKind.VIDEO) "MP4" else "RAW",
@@ -720,7 +644,6 @@ private fun MediaThumbTile(
             )
         }
 
-        // Bottom-right imported indicator
         if (isImported) {
             Box(
                 modifier = Modifier
@@ -739,7 +662,6 @@ private fun MediaThumbTile(
             }
         }
 
-        // Top-right selection checkbox in multi-select mode
         if (isMultiSelect) {
             Box(
                 modifier = Modifier
@@ -756,714 +678,6 @@ private fun MediaThumbTile(
                         contentDescription = "Selected",
                         modifier = Modifier.size(12.dp),
                         tint = Color.White,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MediaViewerOverlay(
-    items: List<CameraMediaItem>,
-    initialIndex: Int,
-    previews: Map<Int, ByteArray>,
-    bitmapStore: MediaBitmapStore,
-    metadataMap: Map<Int, MediaExifMetadata>,
-    importedFilenames: Set<String>,
-    isLoading: Boolean,
-    viewerError: String?,
-    isDownloading: Boolean,
-    onPageChanged: (CameraMediaItem) -> Unit,
-    onImportSingle: (CameraMediaItem) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
-    var showMetadataSheet by remember { mutableStateOf(true) }
-
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }.collect { page ->
-            items.getOrNull(page)?.let(onPageChanged)
-        }
-    }
-
-    val currentItem = items.getOrNull(pagerState.currentPage) ?: items.first()
-    val currentMeta = metadataMap[currentItem.objectHandle]
-    val isImported = MediaStoreSaver.sanitizeFilename(currentItem.filename, currentItem.objectHandle)
-        .lowercase() in importedFilenames
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(SonyAlphaPalette.ObsidianBg),
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-            ) { page ->
-                val pageItem = items[page]
-                val previewBytes = previews[pageItem.objectHandle]
-                val thumbBitmap by produceState<ImageBitmap?>(
-                    initialValue = bitmapStore.peekGridThumbnail(pageItem.objectHandle),
-                    key1 = pageItem.objectHandle,
-                ) {
-                    if (value == null) {
-                        value = bitmapStore.awaitAndLoadGridThumbnail(pageItem)
-                    }
-                }
-                val previewBitmap by produceState<ImageBitmap?>(
-                    initialValue = previewBytes?.let { bitmapStore.peekViewerPreview(pageItem.objectHandle, it.size) },
-                    key1 = pageItem.objectHandle,
-                    key2 = previewBytes?.size ?: 0,
-                ) {
-                    if (previewBytes != null) {
-                        value = bitmapStore.loadViewerPreview(pageItem.objectHandle, previewBytes)
-                    }
-                }
-                val bitmap = previewBitmap ?: thumbBitmap
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (bitmap != null) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            Image(
-                                bitmap = bitmap,
-                                contentDescription = pageItem.filename,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            if (pageItem.kind == CameraMediaKind.VIDEO) {
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Videocam,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = SonyAlphaPalette.AlphaOrange,
-                                    )
-                                    Text(
-                                        text = "VIDEO PREVIEW • IMPORT TO PLAY",
-                                        fontSize = 11.sp,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = SonyAlphaPalette.TextPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(24.dp),
-                        ) {
-                            Text(
-                                text = "${pageItem.kind.name} • ${pageItem.filename}",
-                                fontSize = 14.sp,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                            if (isLoading) {
-                                Text(
-                                    text = "Loading preview from camera…",
-                                    fontSize = 12.sp,
-                                    color = SonyAlphaPalette.AlphaOrange,
-                                )
-                            } else if (!viewerError.isNullOrBlank()) {
-                                Text(
-                                    text = viewerError,
-                                    fontSize = 12.sp,
-                                    color = SonyAlphaPalette.AlphaOrange,
-                                )
-                                AlphaButton(
-                                    text = "Retry",
-                                    icon = Icons.Default.Refresh,
-                                    onClick = { onPageChanged(pageItem) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Top bar
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .statusBarsPadding(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        AlphaIconButton(
-                            icon = Icons.Default.Close,
-                            contentDescription = "Close viewer",
-                            onClick = onDismiss,
-                            tint = SonyAlphaPalette.TextPrimary,
-                        )
-                        Column {
-                            Text(
-                                text = currentItem.filename,
-                                fontSize = 13.sp,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = SonyAlphaPalette.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${pagerState.currentPage + 1} / ${items.size}" +
-                                    if (isImported) " • Imported" else "",
-                                fontSize = 11.sp,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = if (isImported) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AlphaIconButton(
-                            icon = if (showMetadataSheet) Icons.Filled.Info else Icons.Outlined.Info,
-                            contentDescription = if (showMetadataSheet) "Hide EXIF Info" else "Show EXIF Info",
-                            tint = if (showMetadataSheet) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextPrimary,
-                            bordered = true,
-                            onClick = { showMetadataSheet = !showMetadataSheet },
-                        )
-                        AlphaButton(
-                            text = if (isDownloading) "Saving…" else "Import",
-                            icon = Icons.Default.Download,
-                            primary = true,
-                            enabled = !isDownloading,
-                            onClick = { onImportSingle(currentItem) },
-                        )
-                    }
-                }
-                if (isLoading) {
-                    AlphaProgressBar()
-                }
-            }
-
-            // Bottom metadata panel
-            if (showMetadataSheet) {
-                MediaMetadataPanel(
-                    item = currentItem,
-                    metadata = currentMeta,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MediaMetadataPanel(
-    item: CameraMediaItem,
-    metadata: MediaExifMetadata?,
-    modifier: Modifier = Modifier,
-) {
-    val sizeMb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
-    val captureLabel = metadata?.dateTimeOriginal ?: formatCaptureDateTime(item.captureDateRaw)
-    val dimensions = metadata?.dimensions
-        ?: if (item.width > 0 && item.height > 0) "${item.width} × ${item.height}" else null
-
-    val exposureSummary = listOfNotNull(
-        metadata?.aperture,
-        metadata?.shutterSpeed,
-        metadata?.iso,
-        metadata?.focalLength,
-    ).joinToString("  •  ")
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelDark.copy(alpha = 0.94f))
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (exposureSummary.isNotBlank()) {
-            Text(
-                text = exposureSummary,
-                fontSize = 13.sp,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.SemiBold,
-                color = SonyAlphaPalette.AlphaOrange,
-            )
-        }
-
-        val cameraLine = listOfNotNull(metadata?.cameraModel, metadata?.lensModel).joinToString(" • ")
-        if (cameraLine.isNotBlank()) {
-            Text(
-                text = cameraLine,
-                fontSize = 12.sp,
-                color = SonyAlphaPalette.TextPrimary,
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = listOfNotNull(item.kind.name, dimensions, sizeMb).joinToString(" • "),
-                fontSize = 11.sp,
-                fontFamily = JetBrainsMonoFamily,
-                color = SonyAlphaPalette.TextMuted,
-            )
-            if (!captureLabel.isNullOrBlank()) {
-                Text(
-                    text = captureLabel,
-                    fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-            }
-        }
-
-        val extraTags = listOfNotNull(
-            metadata?.exposureBias?.let { "EV $it" },
-            metadata?.whiteBalance?.let { "WB $it" },
-            metadata?.gpsCoordinates?.let { "GPS $it" },
-        ).joinToString(" • ")
-        if (extraTags.isNotBlank()) {
-            Text(
-                text = extraTags,
-                fontSize = 11.sp,
-                fontFamily = JetBrainsMonoFamily,
-                color = SonyAlphaPalette.TextMuted,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun WifiTransferPromptDialog(
-    initial: TransferSettings,
-    confirmLabel: String = "Connect & Scan",
-    onDismiss: () -> Unit,
-    onConnect: (TransferSettings) -> Unit,
-) {
-    var hostIp by remember(initial) { mutableStateOf(initial.wifiHostIp.ifBlank { PtpConstants.DEFAULT_CAMERA_DIRECT_IP }) }
-    var ssid by remember(initial) { mutableStateOf(initial.wifiSsid) }
-    var wifiPw by remember(initial) { mutableStateOf(initial.wifiPassword) }
-    var useSsh by remember(initial) { mutableStateOf(initial.useAccessAuthenSsh) }
-    var sshUser by remember(initial) { mutableStateOf(initial.sshUsername) }
-    var sshPw by remember(initial) { mutableStateOf(initial.sshPassword) }
-    var qrStatus by remember(initial) { mutableStateOf("") }
-
-    val context = LocalContext.current
-    val isAutoDiscovery = hostIp.equals("auto", ignoreCase = true) || hostIp.isBlank()
-
-    AlphaModal(
-        title = "Wi-Fi & Access Settings",
-        onDismiss = onDismiss,
-        dismissOnClickOutside = false,
-        footer = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Cancel", onClick = onDismiss)
-                Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(
-                    text = confirmLabel,
-                    primary = true,
-                    onClick = {
-                        onConnect(
-                            initial.copy(
-                                wifiSsid = if (isAutoDiscovery) "" else ssid.trim(),
-                                wifiPassword = if (isAutoDiscovery) "" else wifiPw,
-                                wifiHostIp = hostIp.trim().ifBlank { "auto" },
-                                useAccessAuthenSsh = useSsh,
-                                sshUsername = sshUser.trim(),
-                                sshPassword = sshPw,
-                            ),
-                        )
-                    },
-                )
-            }
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AlphaButton(
-                text = "Scan Camera Wi-Fi QR Code",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val options = GmsBarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                        .enableAutoZoom()
-                        .build()
-                    GmsBarcodeScanning.getClient(context, options)
-                        .startScan()
-                        .addOnSuccessListener { barcode ->
-                            val parsed = SonyQrParser.parse(barcode.rawValue)
-                            if (parsed != null) {
-                                hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP
-                                ssid = parsed.ssid
-                                wifiPw = parsed.password
-                                qrStatus = "Scanned '${parsed.ssid}'."
-                            } else {
-                                qrStatus = "Unsupported QR (${barcode.rawValue})."
-                            }
-                        }
-                        .addOnFailureListener { e ->
-                            qrStatus = "QR scan failed: ${e.message}"
-                        }
-                },
-            )
-            if (qrStatus.isNotEmpty()) {
-                Text(qrStatus, fontSize = 12.sp, color = SonyAlphaPalette.AlphaOrange)
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                AlphaTabUnderline(
-                    label = "Phone Hotspot / LAN",
-                    selected = isAutoDiscovery && ssid.isBlank(),
-                    onClick = {
-                        hostIp = "auto"
-                        ssid = ""
-                        wifiPw = ""
-                    },
-                )
-                AlphaTabUnderline(
-                    label = "Camera Hotspot",
-                    selected = !isAutoDiscovery,
-                    onClick = { hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP },
-                )
-            }
-
-            Text(
-                text = if (isAutoDiscovery && ssid.isBlank()) {
-                    "Shared Wi-Fi / Hotspot: Camera Menu > Network > Cnct./PC Remote > PC Remote [ON] + Wi-Fi Connect."
-                } else {
-                    "Camera Hotspot (192.168.122.1): PC Remote [ON] + Wi-Fi Direct, then scan QR or leave SSID blank if already joined."
-                },
-                fontSize = 12.sp,
-                color = SonyAlphaPalette.TextMuted,
-            )
-
-            AlphaInputField(
-                label = "CAMERA IP ('auto' OR 192.168.122.1)",
-                value = hostIp,
-                onValueChange = { hostIp = it },
-            )
-            if (!isAutoDiscovery) {
-                AlphaInputField(
-                    label = "HOTSPOT SSID (OPTIONAL)",
-                    value = ssid,
-                    onValueChange = { ssid = it },
-                )
-                if (ssid.isNotBlank()) {
-                    AlphaInputField(
-                        label = "HOTSPOT PASSWORD",
-                        value = wifiPw,
-                        onValueChange = { wifiPw = it },
-                        isPassword = true,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Access Authen. (SSH Port 22)", fontSize = 13.sp, color = SonyAlphaPalette.TextPrimary)
-                SonyToggleSwitch(checked = useSsh, onCheckedChange = { useSsh = it })
-            }
-            Text(
-                "Enter User & Password from Access Authen. Info (case-sensitive), or set Access Authen. = Off on your camera.",
-                fontSize = 12.sp,
-                color = SonyAlphaPalette.TextMuted,
-            )
-            if (useSsh) {
-                AlphaInputField(
-                    label = "ACCESS AUTHEN. USERNAME",
-                    value = sshUser,
-                    onValueChange = { sshUser = it },
-                )
-                AlphaInputField(
-                    label = "ACCESS AUTHEN. PASSWORD",
-                    value = sshPw,
-                    onValueChange = { sshPw = it },
-                    isPassword = true,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TransferSettingsDialog(
-    initial: TransferSettings,
-    onDismiss: () -> Unit,
-    onSave: (TransferSettings) -> Unit,
-) {
-    var selectedFormat by remember(initial) { mutableStateOf(initial.importFormat) }
-    var includeVideos by remember(initial) { mutableStateOf(initial.includeVideos) }
-
-    AlphaModal(
-        title = "Transfer Settings",
-        onDismiss = onDismiss,
-        footer = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Cancel", onClick = onDismiss)
-                Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(
-                    text = "Save",
-                    primary = true,
-                    onClick = { onSave(initial.copy(importFormat = selectedFormat, includeVideos = includeVideos)) },
-                )
-            }
-        },
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AlphaSectionLabel("Import Format")
-            AlphaSegmentedToggle(
-                options = ImportFormatPreference.entries.map {
-                    when (it) {
-                        ImportFormatPreference.JPEG_ONLY -> "JPEG"
-                        ImportFormatPreference.RAW_ONLY -> "RAW"
-                        ImportFormatPreference.JPEG_AND_RAW -> "JPEG + RAW"
-                    }
-                },
-                selectedIndex = ImportFormatPreference.entries.indexOf(selectedFormat),
-                onSelect = { idx -> selectedFormat = ImportFormatPreference.entries[idx] },
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Include Videos (MP4)", fontSize = 13.sp, color = SonyAlphaPalette.TextPrimary)
-                SonyToggleSwitch(checked = includeVideos, onCheckedChange = { includeVideos = it })
-            }
-        }
-    }
-}
-
-private fun formatCaptureDateTime(raw: String): String? {
-    if (raw.length < 8) return null
-    return runCatching {
-        if (raw.length >= 15 && raw[8] == 'T') {
-            val dt = LocalDateTime.parse(raw.substring(0, 15), DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"))
-            dt.format(DateTimeFormatter.ofPattern("MMM d, yyyy • HH:mm", Locale.getDefault()))
-        } else {
-            val d = LocalDate.parse(raw.substring(0, 8), DateTimeFormatter.BASIC_ISO_DATE)
-            d.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()))
-        }
-    }.getOrNull()
-}
-
-@Composable
-private fun TransferFastScrollbar(
-    gridState: LazyGridState,
-    totalGridItems: Int,
-    scrollAnchors: List<SectionScrollAnchor>,
-    hasSelectionBar: Boolean,
-    isDraggingScrollbar: Boolean,
-    dragFraction: Float,
-    showScrollbarChrome: Boolean,
-    onDragStateChange: (Boolean) -> Unit,
-    onDragFractionChange: (Float) -> Unit,
-    onShowChrome: () -> Unit,
-    onScrubToIndex: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val visibleCount by remember(gridState) {
-        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1) }
-    }
-    val maxFirstIndex by remember(totalGridItems, gridState) {
-        derivedStateOf { (totalGridItems - visibleCount).coerceAtLeast(1) }
-    }
-    val canScroll by remember(totalGridItems, gridState) {
-        derivedStateOf { totalGridItems > visibleCount }
-    }
-    if (!canScroll) return
-
-    val latestDragging by rememberUpdatedState(isDraggingScrollbar)
-    val latestDragFraction by rememberUpdatedState(dragFraction)
-
-    val currentFraction by remember(gridState, totalGridItems) {
-        derivedStateOf {
-            if (latestDragging) {
-                latestDragFraction
-            } else {
-                (gridState.firstVisibleItemIndex.toFloat() / maxFirstIndex.toFloat()).coerceIn(0f, 1f)
-            }
-        }
-    }
-    val activeMonthLabel by remember(gridState, scrollAnchors, totalGridItems) {
-        derivedStateOf {
-            val idx = if (latestDragging) {
-                (latestDragFraction * maxFirstIndex).roundToInt().coerceIn(0, totalGridItems - 1)
-            } else {
-                gridState.firstVisibleItemIndex.coerceIn(0, totalGridItems - 1)
-            }
-            labelForGridIndex(scrollAnchors, idx)
-        }
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxHeight()
-            .padding(
-                top = 6.dp,
-                bottom = if (hasSelectionBar) 64.dp else 6.dp,
-            ),
-    ) {
-        val density = LocalDensity.current
-        val thumbHeightDp = 44.dp
-        val bubbleHeightDp = 32.dp
-        val trackHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-        val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
-        val thumbHitPaddingPx = with(density) { 28.dp.toPx() }
-        val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-        val thumbOffsetPx = (currentFraction * usableTrackPx).roundToInt()
-        val bubbleOffsetPx = (thumbOffsetPx + (thumbHeightPx - bubbleHeightPx) / 2f)
-            .roundToInt()
-            .coerceIn(0, (trackHeightPx - bubbleHeightPx).roundToInt().coerceAtLeast(0))
-
-        val latestMaxFirst by rememberUpdatedState(maxFirstIndex)
-        val latestTotal by rememberUpdatedState(totalGridItems)
-        val latestUsableTrackPx by rememberUpdatedState(usableTrackPx)
-        val latestThumbCenterPx by rememberUpdatedState(thumbOffsetPx + thumbHeightPx / 2f)
-        val latestChromeVisible by rememberUpdatedState(showScrollbarChrome)
-
-        if ((isDraggingScrollbar || showScrollbarChrome) && activeMonthLabel.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 44.dp)
-                    .offset { IntOffset(0, bubbleOffsetPx) }
-                    .height(bubbleHeightDp)
-                    .background(SonyAlphaPalette.PanelDark)
-                    .border(
-                        1.dp,
-                        if (isDraggingScrollbar) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
-                    )
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = activeMonthLabel,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.TextPrimary,
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .width(44.dp)
-                .fillMaxHeight()
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val nearThumb = abs(down.position.y - latestThumbCenterPx) <= (thumbHeightPx / 2f + thumbHitPaddingPx)
-                        if (!nearThumb && !latestChromeVisible) {
-                            return@awaitEachGesture
-                        }
-                        down.consume()
-                        onDragStateChange(true)
-                        onShowChrome()
-
-                        fun updateAtY(y: Float) {
-                            val f = ((y - thumbHeightPx / 2f) / latestUsableTrackPx).coerceIn(0f, 1f)
-                            onDragFractionChange(f)
-                            val target = (f * latestMaxFirst).roundToInt().coerceIn(0, (latestTotal - 1).coerceAtLeast(0))
-                            onScrubToIndex(target)
-                        }
-
-                        updateAtY(down.position.y)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                change.consume()
-                                break
-                            }
-                            change.consume()
-                            updateAtY(change.position.y)
-                        }
-                        onDragStateChange(false)
-                    }
-                },
-        ) {
-            val handleWidth = if (isDraggingScrollbar || showScrollbarChrome) 30.dp else 5.dp
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(0, thumbOffsetPx) }
-                    .width(handleWidth)
-                    .height(thumbHeightDp)
-                    .background(
-                        when {
-                            isDraggingScrollbar -> SonyAlphaPalette.AlphaOrange
-                            showScrollbarChrome -> SonyAlphaPalette.PanelElevated
-                            else -> SonyAlphaPalette.TextMuted.copy(alpha = 0.45f)
-                        },
-                    )
-                    .then(
-                        if (showScrollbarChrome && !isDraggingScrollbar) {
-                            Modifier.border(1.dp, SonyAlphaPalette.HairlineBorder)
-                        } else {
-                            Modifier
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isDraggingScrollbar || showScrollbarChrome) {
-                    Icon(
-                        imageVector = Icons.Default.UnfoldMore,
-                        contentDescription = "Scroll",
-                        modifier = Modifier.size(16.dp),
-                        tint = if (isDraggingScrollbar) Color.White else SonyAlphaPalette.TextPrimary,
                     )
                 }
             }

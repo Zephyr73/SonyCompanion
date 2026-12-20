@@ -13,7 +13,6 @@ import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -35,7 +34,6 @@ data class CameraMediaItem(
     val height: Int,
     val captureDateRaw: String,
     val kind: CameraMediaKind,
-    val thumbnailBytes: ByteArray? = null,
     val remoteSlot: Int = 0,
     val remoteContentId: Int = 0,
     val remoteFileId: Int = 0,
@@ -55,13 +53,48 @@ class UsbPtpSession(
 
     private val txCounter = AtomicInteger(1)
 
-    private data class OpenConnection(
+    private class OpenConnection(
         val conn: UsbDeviceConnection,
         val intf: UsbInterface,
         val bulkIn: UsbEndpoint,
         val bulkOut: UsbEndpoint,
+        val intIn: UsbEndpoint? = null,
     ) : AutoCloseable {
+        val readBuf = ByteArray(32_768)
+        @Volatile
+        var eventListener: ((Int) -> Unit)? = null
+        @Volatile
+        private var closed = false
+        private var intThread: Thread? = null
+
+        fun startEventReaderIfSupported() {
+            val ep = intIn ?: return
+            if (intThread != null) return
+            intThread = Thread {
+                val buf = ByteArray(ep.maxPacketSize.coerceIn(64, 512))
+                while (!closed) {
+                    val n = runCatching { conn.bulkTransfer(ep, buf, buf.size, 1_500) }.getOrDefault(-1)
+                    if (n >= 12) {
+                        val hdr = ByteBuffer.wrap(buf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
+                        hdr.int // len
+                        val type = hdr.short
+                        val code = hdr.short.toInt() and 0xFFFF
+                        if (type == PtpConstants.CONTAINER_EVENT) {
+                            eventListener?.invoke(code)
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                name = "usb-ptp-evt"
+                start()
+            }
+        }
+
         override fun close() {
+            closed = true
+            eventListener = null
+            runCatching { intThread?.interrupt() }
             runCatching { conn.releaseInterface(intf) }
             runCatching { conn.close() }
         }
@@ -88,10 +121,16 @@ class UsbPtpSession(
 
         var bulkIn: UsbEndpoint? = null
         var bulkOut: UsbEndpoint? = null
+        var intIn: UsbEndpoint? = null
         for (i in 0 until ptpInterface.endpointCount) {
             val ep = ptpInterface.getEndpoint(i)
-            if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                if (ep.direction == UsbConstants.USB_DIR_IN) bulkIn = ep else bulkOut = ep
+            when {
+                ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK -> {
+                    if (ep.direction == UsbConstants.USB_DIR_IN) bulkIn = ep else bulkOut = ep
+                }
+                ep.type == UsbConstants.USB_ENDPOINT_XFER_INT && ep.direction == UsbConstants.USB_DIR_IN -> {
+                    intIn = ep
+                }
             }
         }
         if (bulkIn == null || bulkOut == null) error("Missing USB Bulk IN/OUT endpoints")
@@ -101,7 +140,7 @@ class UsbPtpSession(
             conn.close()
             error("Failed to claim USB interface")
         }
-        return OpenConnection(conn, ptpInterface, bulkIn, bulkOut)
+        return OpenConnection(conn, ptpInterface, bulkIn, bulkOut, intIn)
     }
 
     /**
@@ -126,10 +165,9 @@ class UsbPtpSession(
             )
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
-                runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
-                runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false) }
-                runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C)) }
-                runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false) }
+                SonySdioProtocol.openSdioHandshake(
+                    execute = { op, params, expectOut -> executeCommand(usb, op, params, expectOut) },
+                )
                 MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1))
             } else {
                 val storageIds = fetchStorageIdsForMedia(usb, devInfo)
@@ -156,6 +194,13 @@ class UsbPtpSession(
                     destination: OutputStream,
                     onProgress: (Long) -> Unit,
                 ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
+
+                override fun setEventListener(listener: ((Int) -> Unit)?) {
+                    usb.eventListener = listener
+                    if (listener != null) {
+                        usb.startEventReaderIfSupported()
+                    }
+                }
 
                 override fun closeQuietly() {
                     if (!supportsRemoteTransfer && devInfo?.supportsSonySdio == true) {
@@ -208,6 +253,13 @@ class UsbPtpSession(
                     onProgress: (Long) -> Unit,
                 ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
 
+                override fun setEventListener(listener: ((Int) -> Unit)?) {
+                    usb.eventListener = listener
+                    if (listener != null) {
+                        usb.startEventReaderIfSupported()
+                    }
+                }
+
                 override fun closeQuietly() {
                     runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
                 }
@@ -224,23 +276,8 @@ class UsbPtpSession(
         }
     }
 
-    private fun negotiateSdioHandshake(usb: OpenConnection): Int {
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false) }
-        val v3Resp = runCatching {
-            executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V3))
-        }.getOrNull()
-        val version = if (v3Resp?.responseCode == PtpConstants.RESP_OK) {
-            PtpConstants.SDIO_PROTOCOL_V3
-        } else {
-            val v2Resp = runCatching {
-                executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(PtpConstants.SDIO_PROTOCOL_V2))
-            }.getOrNull()
-            if (v2Resp?.responseCode == PtpConstants.RESP_OK) PtpConstants.SDIO_PROTOCOL_V2 else PtpConstants.SDIO_PROTOCOL_V3
-        }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false) }
-        return version
-    }
+    private fun negotiateSdioHandshake(usb: OpenConnection): Int =
+        SonySdioProtocol.negotiateHandshake { op, params, expectOut -> executeCommand(usb, op, params, expectOut) }
 
     /**
      * Diagnostic probe for USB storage / contents transfer capabilities across MTP and PC Remote modes.
@@ -285,11 +322,9 @@ class UsbPtpSession(
     }
 
     private fun prepareSonyMediaMode(usb: OpenConnection) {
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false) }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false) }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C)) }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false) }
-        runCatching { executeCommand(usb, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0), expectDataOut = false) }
+        SonySdioProtocol.prepareLegacyMediaMode { op, params, expectOut ->
+            executeCommand(usb, op, params, expectOut)
+        }
     }
 
     private fun fetchStorageIdsForMedia(usb: OpenConnection, devInfo: PtpDeviceInfo?): List<Int> {
@@ -420,30 +455,13 @@ class UsbPtpSession(
             }
         }
 
-    private fun usbTransport(usb: OpenConnection): SonyRemoteTransport = object : SonyRemoteTransport {
-        override fun openSdioSession() {
-            ensureSessionOpen(usb)
-            executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false)
-            executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false)
-            executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C))
-            executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false)
-        }
-
-        override fun fetchAllExtProps(): List<SonyExtPropDesc> {
-            val raw = executeCommand(usb, PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO).data
-                ?: error("GetAllExtDevicePropInfo returned empty payload over USB")
-            return SonyExtPropParser.parseAll(raw)
-        }
-
-        override fun setExtPropValue(propCode: Int, dataType: Int, value: Long): Int {
-            val payload = SonyExtPropParser.encodeValue(dataType, value)
-            return sendCommandWithData(usb, PtpConstants.OP_SONY_SET_CONTROL_DEVICE_A, intArrayOf(propCode), payload)
-        }
-
-        override fun closeSessionQuietly() {
-            runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
-        }
-    }
+    private fun usbTransport(usb: OpenConnection): SonyRemoteTransport =
+        SonySdioProtocol.createRemoteTransport(
+            transportName = "USB",
+            ensureSessionOpen = { ensureSessionOpen(usb) },
+            execute = { op, params, expectOut -> executeCommand(usb, op, params, expectOut) },
+            sendCommandWithData = { op, params, payload -> sendCommandWithData(usb, op, params, payload) },
+        )
 
     private fun sendCommandWithData(
         usb: OpenConnection,
@@ -496,9 +514,9 @@ class UsbPtpSession(
         params: IntArray = intArrayOf(),
         expectDataOut: Boolean = false,
     ): PtpResult {
-        val out = ByteArrayOutputStream()
-        val respCode = streamCommandData(usb, opCode, params, if (expectDataOut) null else out) {}
-        return PtpResult(respCode, if (out.size() > 0) out.toByteArray() else null)
+        val out = if (expectDataOut) null else PreSizedByteArrayOutputStream()
+        val respCode = streamCommandData(usb, opCode, params, out) {}
+        return PtpResult(respCode, if (out != null && out.size() > 0) out.toExactByteArray() else null)
     }
 
     private fun streamCommandData(
@@ -521,7 +539,7 @@ class UsbPtpSession(
         val sent = usb.conn.bulkTransfer(usb.bulkOut, cmdBuf, cmdBuf.size, 5_000)
         if (sent != cmdBuf.size) error("USB bulk OUT failed ($sent/${cmdBuf.size})")
 
-        val readBuf = ByteArray(16_384)
+        val readBuf = usb.readBuf
         val firstLen = usb.conn.bulkTransfer(usb.bulkIn, readBuf, readBuf.size, 10_000)
         if (firstLen < 12) error("USB bulk IN header short read ($firstLen)")
 
@@ -536,6 +554,10 @@ class UsbPtpSession(
         }
         if (containerType != PtpConstants.CONTAINER_DATA) {
             error("Unexpected PTP container type: $containerType")
+        }
+
+        if (destination is PreSizedByteArrayOutputStream && containerLen > 12L) {
+            destination.ensureCapacity((containerLen - 12L).toInt())
         }
 
         val initialPayload = minOf(firstLen - 12, (containerLen - 12).coerceAtLeast(0L).toInt())

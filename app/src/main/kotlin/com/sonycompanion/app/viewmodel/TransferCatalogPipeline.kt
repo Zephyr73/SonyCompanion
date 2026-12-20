@@ -7,14 +7,17 @@ import com.sonycompanion.app.SectionScrollAnchor
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal data class ComputedTransferCatalog(
-    val filteredItems: List<CameraMediaItem>,
-    val sections: List<MediaSectionUi>,
-    val scrollAnchors: List<SectionScrollAnchor>,
+    val filteredItems: ImmutableList<CameraMediaItem>,
+    val sections: ImmutableList<MediaSectionUi>,
+    val scrollAnchors: ImmutableList<SectionScrollAnchor>,
     val totalGridItems: Int,
 )
 
@@ -22,11 +25,6 @@ internal data class ComputedTransferCatalog(
  * Pure, off-main-thread catalog filter, sort, date-section grouper, and fast-scrollbar anchor builder.
  */
 internal object TransferCatalogPipeline {
-
-    private val dayFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
-    private val monthFmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-    private val yearFmt = DateTimeFormatter.ofPattern("yyyy", Locale.getDefault())
-    private val monthYearFmt = DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
 
     private val descComparator = Comparator<CameraMediaItem> { a, b ->
         val aDate = a.captureDateRaw
@@ -62,10 +60,16 @@ internal object TransferCatalogPipeline {
         groupBy: MediaGroupBy,
         sortDescending: Boolean,
         today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault(),
     ): ComputedTransferCatalog {
         if (items.isEmpty()) {
-            return ComputedTransferCatalog(emptyList(), emptyList(), emptyList(), 0)
+            return ComputedTransferCatalog(persistentListOf(), persistentListOf(), persistentListOf(), 0)
         }
+        val dayFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
+        val monthFmt = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
+        val yearFmt = DateTimeFormatter.ofPattern("yyyy", locale)
+        val monthYearFmt = DateTimeFormatter.ofPattern("MMM yyyy", locale)
+
         val filtered = items.filter { item ->
             when (item.kind) {
                 CameraMediaKind.JPEG -> settings.importFormat == ImportFormatPreference.JPEG_ONLY ||
@@ -75,7 +79,7 @@ internal object TransferCatalogPipeline {
                 CameraMediaKind.VIDEO -> settings.includeVideos
                 CameraMediaKind.OTHER -> false
             }
-        }.sortedWith(if (sortDescending) descComparator else ascComparator)
+        }.sortedWith(if (sortDescending) descComparator else ascComparator).toImmutableList()
 
         val yesterday = today.minusDays(1)
         val parsedDates = HashMap<String, LocalDate?>(filtered.size)
@@ -98,17 +102,17 @@ internal object TransferCatalogPipeline {
         val sections = grouped.map { (title, list) ->
             MediaSectionUi(
                 title = title,
-                items = list,
-                handles = list.map { it.objectHandle },
+                items = list.toImmutableList(),
+                handles = list.map { it.objectHandle }.toImmutableList(),
             )
-        }
+        }.toImmutableList()
 
         val anchors = ArrayList<SectionScrollAnchor>(sections.size)
         var cursor = 0
         for (sec in sections) {
             val firstRaw = sec.items.firstOrNull()?.captureDateRaw.orEmpty()
             val firstDate = parsedDates[firstRaw] ?: parseCaptureDate(firstRaw)
-            val label = firstDate?.format(monthYearFmt)?.uppercase(Locale.getDefault()) ?: sec.title
+            val label = firstDate?.format(monthYearFmt)?.uppercase(locale) ?: sec.title
             anchors.add(SectionScrollAnchor(startIndex = cursor, monthYearLabel = label))
             cursor += 1 + sec.items.size
         }
@@ -116,7 +120,7 @@ internal object TransferCatalogPipeline {
         return ComputedTransferCatalog(
             filteredItems = filtered,
             sections = sections,
-            scrollAnchors = anchors,
+            scrollAnchors = anchors.toImmutableList(),
             totalGridItems = cursor,
         )
     }

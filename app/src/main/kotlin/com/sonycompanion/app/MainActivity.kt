@@ -49,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import com.sonycompanion.app.settings.CameraSetupGuideDialog
+import com.sonycompanion.app.transfer.WifiTransferPromptDialog
 import com.sonycompanion.app.ui.SonyIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -56,12 +58,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,8 +73,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sonycompanion.core.model.CreativeLookPreset
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
 
 class MainActivity : ComponentActivity() {
 
@@ -169,10 +173,15 @@ private enum class EditorApplyWarning {
     USB_NOT_CONNECTED,
 }
 
+private val NullablePresetSaver: Saver<CreativeLookPreset?, String> = Saver(
+    save = { preset -> preset?.let { Json.encodeToString(it) }.orEmpty() },
+    restore = { raw -> raw.takeIf { it.isNotBlank() }?.let { runCatching { Json.decodeFromString<CreativeLookPreset>(it) }.getOrNull() } },
+)
+
 @Composable
 fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.CAMERA) }
-    var editingPreset by remember { mutableStateOf<CreativeLookPreset?>(null) }
+    var editingPreset by rememberSaveable(stateSaver = NullablePresetSaver) { mutableStateOf<CreativeLookPreset?>(null) }
     var editorApplyWarning by remember { mutableStateOf<EditorApplyWarning?>(null) }
     var showWifiSettings by rememberSaveable { mutableStateOf(false) }
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
@@ -596,9 +605,9 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     }
 
     if (showWifiSettings) {
-        val transferSettings = remember(vm) { vm.transfer.value.settings }
+        val transferState by vm.transfer.collectAsStateWithLifecycle()
         WifiTransferPromptDialog(
-            initial = transferSettings,
+            initial = transferState.settings,
             confirmLabel = "Save",
             onDismiss = { showWifiSettings = false },
             onConnect = { updated ->
@@ -628,7 +637,7 @@ private fun CameraTabRoute(
         vm.diagnostics.map { it.isScanningBle to it.bleDevices }.distinctUntilChanged()
     }
     val bleScanState by bleScanFlow.collectAsStateWithLifecycle(
-        initialValue = false to emptyList(),
+        initialValue = false to persistentListOf(),
     )
     val (isScanningBle, discoveredDevices) = bleScanState
 
@@ -668,7 +677,6 @@ private fun LiveTabRoute(vm: MainViewModel) {
         isUsbAttached = isUsbAttached,
         onConnectWifi = vm::connectLiveViewOverWifi,
         onConnectUsb = vm::connectLiveViewOverUsb,
-        onToggleStream = vm::toggleLiveViewStream,
         onDisconnect = vm::disconnectLiveView,
         onToggleGrid = vm::toggleLiveViewGrid,
         onSelectPropPicker = vm::selectRemotePropPicker,

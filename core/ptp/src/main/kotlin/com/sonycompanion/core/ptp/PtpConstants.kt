@@ -68,6 +68,7 @@ object PtpConstants {
     const val SDIO_PROTOCOL_V3 = 0x012C
 
     // Sony Vendor Event Codes
+    const val EVENT_PTP_DEVICE_PROP_CHANGED = 0x4006
     const val EVENT_SONY_OBJECT_ADDED = 0xC201
     const val EVENT_SONY_CAPTURE_COMPLETE = 0xC202
     const val EVENT_SONY_PROPERTY_CHANGED = 0xC203

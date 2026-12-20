@@ -17,7 +17,6 @@ import android.util.Log
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,9 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,13 +78,17 @@ class SonyBleConnector(
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter = bluetoothManager?.adapter
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val gattMutex = Mutex()
+    private val gattQueue = BleGattQueue()
+    private val gattLifecycleLock = Any()
 
     @Volatile
     private var activeGatt: BluetoothGatt? = null
+    @Volatile
+    private var servicesDiscoveryStarted = false
     private var bondWatchJob: Job? = null
     private var reconnectJob: Job? = null
     private var mtuTimeoutJob: Job? = null
+    private var serviceInitJob: Job? = null
     @Volatile
     private var bondConfirmedForSession = false
     @Volatile
@@ -97,30 +97,8 @@ class SonyBleConnector(
     private val sessionLogLines = mutableListOf<String>()
     private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    @Volatile
-    private var inFlightOp: InFlightGattOp? = null
-
     private val _state = MutableStateFlow(BleConnectionState())
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
-
-    private sealed interface InFlightGattOp {
-        val uuid: UUID
-
-        data class Read(
-            override val uuid: UUID,
-            val deferred: CompletableDeferred<Pair<Int, ByteArray?>>,
-        ) : InFlightGattOp
-
-        data class Write(
-            override val uuid: UUID,
-            val deferred: CompletableDeferred<Int>,
-        ) : InFlightGattOp
-
-        data class DescriptorWrite(
-            override val uuid: UUID,
-            val deferred: CompletableDeferred<Int>,
-        ) : InFlightGattOp
-    }
 
     private val bondReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -165,6 +143,7 @@ class SonyBleConnector(
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
         mtuTimeoutJob?.cancel()
+        serviceInitJob?.cancel()
         runCatching { context.unregisterReceiver(bondReceiver) }
         disconnect()
         scope.cancel()
@@ -226,11 +205,7 @@ class SonyBleConnector(
                 }
 
                 // Close timed-out attempt before retrying.
-                runCatching {
-                    activeGatt?.disconnect()
-                    activeGatt?.close()
-                }
-                activeGatt = null
+                closeActiveGatt()
                 if (attempt < maxAttempts) {
                     delay(1_200L)
                 }
@@ -290,9 +265,36 @@ class SonyBleConnector(
         }
         val gatt = activeGatt
         if (gatt != null && _state.value.isConnected) {
-            gatt.discoverServices()
+            ensureDiscoverServices(gatt)
         } else {
             connectGattInternal(device, autoConnect = false)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun ensureDiscoverServices(gatt: BluetoothGatt) {
+        synchronized(gattLifecycleLock) {
+            if (activeGatt !== gatt || servicesDiscoveryStarted) return
+            servicesDiscoveryStarted = true
+        }
+        gatt.discoverServices()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeActiveGatt(target: BluetoothGatt? = null) {
+        val toClose: BluetoothGatt?
+        synchronized(gattLifecycleLock) {
+            if (target != null && activeGatt !== target) return
+            toClose = activeGatt
+            activeGatt = null
+            servicesDiscoveryStarted = false
+        }
+        mtuTimeoutJob?.cancel()
+        serviceInitJob?.cancel()
+        gattQueue.failInFlight(BluetoothGatt.GATT_FAILURE)
+        if (toClose != null) {
+            runCatching { toClose.disconnect() }
+            runCatching { toClose.close() }
         }
     }
 
@@ -524,22 +526,17 @@ class SonyBleConnector(
 
     @SuppressLint("MissingPermission")
     private fun connectGattInternal(device: BluetoothDevice, autoConnect: Boolean) {
-        mtuTimeoutJob?.cancel()
-        failInFlightOp(BluetoothGatt.GATT_FAILURE)
-        activeGatt?.close()
-        var servicesDiscoveryStarted = false
-        fun ensureDiscoverServices(gatt: BluetoothGatt) {
-            if (servicesDiscoveryStarted) return
-            servicesDiscoveryStarted = true
-            gatt.discoverServices()
-        }
+        closeActiveGatt()
         activeGatt = device.connectGatt(
             context,
             autoConnect,
             object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        servicesDiscoveryStarted = false
+                        synchronized(gattLifecycleLock) {
+                            if (gatt !== activeGatt) return
+                            servicesDiscoveryStarted = false
+                        }
                         appendWakeLog("GATT connected (${gatt.device.address}, status=$status)")
                         val currentBond = runCatching { gatt.device.bondState }.getOrDefault(_state.value.bondState)
                         _state.update {
@@ -565,14 +562,18 @@ class SonyBleConnector(
                             }
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        if (gatt !== activeGatt) return
+                        synchronized(gattLifecycleLock) {
+                            if (gatt !== activeGatt) return
+                            activeGatt = null
+                            servicesDiscoveryStarted = false
+                        }
                         mtuTimeoutJob?.cancel()
-                        failInFlightOp(status)
+                        serviceInitJob?.cancel()
+                        gattQueue.failInFlight(status)
                         val disconnectedDevice = gatt.device
                         val addr = _state.value.connectedAddress
                         val wasBonded = _state.value.isBonded
                         runCatching { gatt.close() }
-                        activeGatt = null
                         appendWakeLog("GATT disconnected (status=$status)", severity = if (status == 0) DiagSeverity.INFO else DiagSeverity.WARN)
                         val terminatedByCamera = status == 19 // GATT_CONN_TERMINATE_PEER_USER (camera powered off)
                         _state.update {
@@ -646,7 +647,8 @@ class SonyBleConnector(
                             statusMessage = "Initializing Location & Camera Control services…",
                         )
                     }
-                    scope.launch {
+                    serviceInitJob?.cancel()
+                    serviceInitJob = scope.launch {
                         initializeLocationService(gatt, locService)
                         readCameraControlBasics(gatt)
                     }
@@ -660,7 +662,7 @@ class SonyBleConnector(
                 ) {
                     @Suppress("DEPRECATION")
                     val bytes = characteristic.value
-                    completeReadOp(characteristic.uuid, status, bytes)
+                    gattQueue.completeRead(characteristic.uuid, status, bytes)
                 }
 
                 override fun onCharacteristicRead(
@@ -669,7 +671,7 @@ class SonyBleConnector(
                     value: ByteArray,
                     status: Int,
                 ) {
-                    completeReadOp(characteristic.uuid, status, value)
+                    gattQueue.completeRead(characteristic.uuid, status, value)
                 }
 
                 override fun onCharacteristicWrite(
@@ -677,7 +679,7 @@ class SonyBleConnector(
                     characteristic: BluetoothGattCharacteristic,
                     status: Int,
                 ) {
-                    completeWriteOp(characteristic.uuid, status)
+                    gattQueue.completeWrite(characteristic.uuid, status)
                 }
 
                 override fun onDescriptorWrite(
@@ -685,7 +687,7 @@ class SonyBleConnector(
                     descriptor: BluetoothGattDescriptor,
                     status: Int,
                 ) {
-                    completeDescriptorOp(descriptor.characteristic.uuid, status)
+                    gattQueue.completeDescriptorWrite(descriptor.characteristic.uuid, status)
                 }
 
                 @Deprecated("Deprecated in API 33")
@@ -817,147 +819,24 @@ class SonyBleConnector(
         _state.update { it.copy(wifiModuleState = wifiState) }
     }
 
-    @SuppressLint("MissingPermission")
     private suspend fun readCharacteristicAwait(
         gatt: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
         timeoutMs: Long = 4_000L,
-    ): Pair<Int?, ByteArray?> = gattMutex.withLock {
-        val deferred = CompletableDeferred<Pair<Int, ByteArray?>>()
-        inFlightOp = InFlightGattOp.Read(ch.uuid, deferred)
-        val started = runCatching { gatt.readCharacteristic(ch) }.getOrDefault(false)
-        if (!started) {
-            inFlightOp = null
-            return@withLock null to null
-        }
-        try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: (null to null)
-        } finally {
-            if ((inFlightOp as? InFlightGattOp.Read)?.deferred === deferred) {
-                inFlightOp = null
-            }
-        }
-    }
+    ): Pair<Int?, ByteArray?> = gattQueue.readCharacteristic(gatt, ch, timeoutMs)
 
-    @SuppressLint("MissingPermission")
     private suspend fun writeCharacteristicAwait(
         gatt: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
         value: ByteArray,
         timeoutMs: Long = 4_000L,
-    ): Int? = gattMutex.withLock {
-        val deferred = CompletableDeferred<Int>()
-        inFlightOp = InFlightGattOp.Write(ch.uuid, deferred)
-        val started = runCatching { writeCharCompat(gatt, ch, value) }.getOrDefault(false)
-        if (!started) {
-            inFlightOp = null
-            return@withLock null
-        }
-        try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
-        } finally {
-            if ((inFlightOp as? InFlightGattOp.Write)?.deferred === deferred) {
-                inFlightOp = null
-            }
-        }
-    }
+    ): Int? = gattQueue.writeCharacteristic(gatt, ch, value, timeoutMs)
 
-    @SuppressLint("MissingPermission")
     private suspend fun enableNotificationsAwait(
         gatt: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
         timeoutMs: Long = 3_500L,
-    ): Boolean = gattMutex.withLock {
-        val cccd = ch.getDescriptor(SonyBleConstants.CCCD_UUID) ?: return@withLock false
-        val notifyEnabled = runCatching { gatt.setCharacteristicNotification(ch, true) }.getOrDefault(false)
-        if (!notifyEnabled) return@withLock false
-
-        val deferred = CompletableDeferred<Int>()
-        inFlightOp = InFlightGattOp.DescriptorWrite(ch.uuid, deferred)
-        val started = runCatching {
-            writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-        }.getOrDefault(false)
-        if (!started) {
-            inFlightOp = null
-            return@withLock false
-        }
-        return@withLock try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() } == BluetoothGatt.GATT_SUCCESS
-        } finally {
-            if ((inFlightOp as? InFlightGattOp.DescriptorWrite)?.deferred === deferred) {
-                inFlightOp = null
-            }
-        }
-    }
-
-    private fun completeReadOp(uuid: UUID, status: Int, bytes: ByteArray?) {
-        val op = inFlightOp as? InFlightGattOp.Read ?: return
-        if (op.uuid == uuid) {
-            inFlightOp = null
-            op.deferred.complete(status to bytes)
-        }
-    }
-
-    private fun completeWriteOp(uuid: UUID, status: Int) {
-        val op = inFlightOp as? InFlightGattOp.Write ?: return
-        if (op.uuid == uuid) {
-            inFlightOp = null
-            op.deferred.complete(status)
-        }
-    }
-
-    private fun completeDescriptorOp(uuid: UUID, status: Int) {
-        val op = inFlightOp as? InFlightGattOp.DescriptorWrite ?: return
-        if (op.uuid == uuid) {
-            inFlightOp = null
-            op.deferred.complete(status)
-        }
-    }
-
-    private fun failInFlightOp(status: Int) {
-        when (val op = inFlightOp) {
-            is InFlightGattOp.Read -> op.deferred.complete(status to null)
-            is InFlightGattOp.Write -> op.deferred.complete(status)
-            is InFlightGattOp.DescriptorWrite -> op.deferred.complete(status)
-            null -> Unit
-        }
-        inFlightOp = null
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun writeCharCompat(
-        gatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        value: ByteArray,
-    ): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
-                android.bluetooth.BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            characteristic.value = value
-            @Suppress("DEPRECATION")
-            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(characteristic)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun writeDescriptorCompat(
-        gatt: BluetoothGatt,
-        descriptor: BluetoothGattDescriptor,
-        value: ByteArray,
-    ): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(descriptor, value) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            descriptor.value = value
-            @Suppress("DEPRECATION")
-            gatt.writeDescriptor(descriptor)
-        }
-    }
+    ): Boolean = gattQueue.enableNotifications(gatt, ch, timeoutMs)
 
     fun clearSessionLog() {
         synchronized(sessionLogLines) {
@@ -982,16 +861,11 @@ class SonyBleConnector(
         _state.update { it.copy(wakeDiagLog = joined) }
     }
 
-    @SuppressLint("MissingPermission")
     fun disconnect() {
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
-        mtuTimeoutJob?.cancel()
         bondConfirmedForSession = false
-        failInFlightOp(BluetoothGatt.GATT_FAILURE)
-        activeGatt?.disconnect()
-        activeGatt?.close()
-        activeGatt = null
+        closeActiveGatt()
         appendWakeLog("BLE disconnected by user/app", severity = DiagSeverity.INFO)
         _state.update {
             BleConnectionState(
@@ -1014,8 +888,7 @@ class SonyBleConnector(
             val slice = if (has3BytePrefix) bytes.copyOfRange(3, bytes.size) else bytes
             val nullIdx = slice.indexOf(0.toByte())
             val trimmed = if (nullIdx >= 0) slice.copyOf(nullIdx) else slice
-            return trimmed.toString(Charsets.UTF_8)
-                .trim { it <= ' ' }
+            return trimmed.toString(Charsets.UTF_8).trim()
         }
 
         fun parseBssid(bytes: ByteArray): String? {

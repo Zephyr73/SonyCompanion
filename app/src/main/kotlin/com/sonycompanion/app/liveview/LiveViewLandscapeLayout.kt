@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +40,7 @@ import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.RemotePropHudItem
 import com.sonycompanion.app.SonyAlphaPalette
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
@@ -49,12 +49,11 @@ internal fun LandscapeLiveViewLayout(
     frameFlow: StateFlow<LiveViewFrameBitmap>,
     isConnected: Boolean,
     isUsbAttached: Boolean,
-    editableItems: List<RemotePropHudItem>,
+    editableItems: ImmutableList<RemotePropHudItem>,
     readOnlySummary: String,
     activePickerItem: RemotePropHudItem?,
     onConnectWifi: () -> Unit,
     onConnectUsb: () -> Unit,
-    onToggleStream: () -> Unit,
     onDisconnect: () -> Unit,
     onToggleGrid: () -> Unit,
     onSelectPropPicker: (Int?) -> Unit,

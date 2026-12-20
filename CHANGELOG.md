@@ -2,6 +2,23 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [0.1.29] - 2026-12-18
+
+### Added
+- **Gallery Viewer Pinch-to-Zoom & EXIF Auto-Rotation**: Added multi-touch pinch-to-zoom (`1x–5x`), pan, and double-tap zoom (`1x ↔ 2.5x`) in `MediaViewerOverlay`, plus EXIF orientation correction in `MediaBitmapStore` so portrait thumbnails and previews display upright.
+- **Event-Driven PTP/IP & USB Property Sync**: Parsed asynchronous `PKT_EVENT` (`0xC203` / `0x4006`) notifications in `PtpIpSession` and USB Interrupt IN events in `UsbPtpSession` to trigger immediate `0x9209` refreshes in `SonyRemoteSession` while reducing blind polling intervals (`1.5s → 3.5s`).
+- **Static Analysis & Expanded Test Suite**: Added `.editorconfig`, `Detekt` (`1.23.8`) + `compose-rules` (`0.6.10`) (`config/detekt/detekt.yml`) in Gradle & CI, `StrictMode.VmPolicy` leak detection in debug builds, SHA-256 checksum artifact publishing in CI, and new unit tests (`SonyLookColorSimulatorTest`, `PtpIpSessionTest` loopback + `0xC203`, `SonyRemoteSessionTest`, `MediaThumbnailCacheTest`).
+
+### Changed
+- **Protocol & BLE Modularization**: Extracted shared `SonySdioProtocol` & `PreSizedByteArrayOutputStream` helpers (`:core:ptp`), extracted `PtpIpDiscovery` from `PtpIpSession`, and separated `BleGattQueue` from `SonyBleConnector` (`:core:ble`) to eliminate duplicated handshake/transport code and reduce 30fps Live View frame buffer reallocations.
+- **Compose Stability & Zero-ByteArray Transfer State**: Removed raw `ByteArray` previews from `TransferUiState` (moving decoded `ImageBitmap` caching into `MediaBitmapStore`) and unused `thumbnailBytes` from `CameraMediaItem`, adopted `kotlinx.collections.immutable` (`ImmutableList`/`ImmutableSet`/`ImmutableMap`) across UI state models, decomposed `TransferScreen` into `app/.../transfer/` and `SettingsScreen` into `app/.../settings/`, and removed unused `navigation-compose` and `CameraModels.kt`.
+- **Security & Lint Hygiene**: Added explicit `KeyPermanentlyInvalidatedException` recovery in `SecretPrefsCipher`, added `data_extraction_rules.xml` / `backup_rules.xml`, enforced trusted GitHub host checks across redirect hops in `AppUpdater`, and resolved all Android Lint code warnings and Compose hints across all modules.
+
+### Fixed
+- **LocationSyncService Battery & Restart Safety**: Switched `onStartCommand` to `START_NOT_STICKY` and consolidated API 31+ GPS updates onto `FUSED_PROVIDER` with a `5m` displacement filter and `15s` keepalive.
+- **LiveViewController Optimistic Rollback & Pool Cleanup**: Fixed `setPropValue` rejection/error rollback so it restores only the rejected property instead of overwriting concurrent telemetry/state updates, and cleared the 3-slot `bitmapPool` when Live View stops.
+- **BLE Double-Discovery & Thumbnail Cache Churn**: Guarded `SonyBleConnector` service discovery and cancelled stale `serviceInitJob` coroutines on rediscovery/disconnect, and tracked `MediaThumbnailCache` disk size in memory to avoid `O(N log N)` directory scans on every thumbnail write.
+
 ## [0.1.28] - 2026-12-18
 
 ### Changed

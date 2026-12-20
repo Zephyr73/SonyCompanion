@@ -1,9 +1,6 @@
 package com.sonycompanion.app
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,29 +8,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.WhiteBalanceMode
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
+import kotlin.math.abs
 import kotlin.math.pow
 
 /**
@@ -90,7 +85,7 @@ object SonyLookColorSimulator {
 
         // Convert to HSV for controlled saturation & role-specific film curve emulation
         val hsv = FloatArray(3)
-        android.graphics.Color.RGBToHSV((r * 255).toInt(), (g * 255).toInt(), (b * 255).toInt(), hsv)
+        rgbToHsv(r, g, b, hsv)
 
         val satFactor = (1f + baseProfile.saturation + (preset.saturation / 9f) * 0.55f).coerceIn(0f, 1.85f)
         hsv[1] = (hsv[1] * satFactor).coerceIn(0f, 1f)
@@ -126,10 +121,10 @@ object SonyLookColorSimulator {
             else -> Unit
         }
 
-        val argb = android.graphics.Color.HSVToColor(hsv)
-        r = android.graphics.Color.red(argb) / 255f
-        g = android.graphics.Color.green(argb) / 255f
-        b = android.graphics.Color.blue(argb) / 255f
+        val rgb = hsvToRgb(hsv[0], hsv[1], hsv[2])
+        r = rgb[0]
+        g = rgb[1]
+        b = rgb[2]
 
         // 2. Monochrome / Sepia handling (BW & SE)
         if (baseProfile.monochrome) {
@@ -223,6 +218,42 @@ object SonyLookColorSimulator {
         val monochrome: Boolean = false,
         val sepia: Boolean = false,
     )
+
+    private fun rgbToHsv(r: Float, g: Float, b: Float, out: FloatArray) {
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        val h = when {
+            delta <= 1e-6f -> 0f
+            max == r -> ((g - b) / delta).let { if (it < 0f) it + 6f else it } * 60f
+            max == g -> (((b - r) / delta) + 2f) * 60f
+            else -> (((r - g) / delta) + 4f) * 60f
+        }
+        val s = if (max <= 1e-6f) 0f else delta / max
+        out[0] = (h % 360f + 360f) % 360f
+        out[1] = s.coerceIn(0f, 1f)
+        out[2] = max.coerceIn(0f, 1f)
+    }
+
+    private fun hsvToRgb(h: Float, s: Float, v: Float): FloatArray {
+        val c = v * s
+        val hPrime = ((h % 360f + 360f) % 360f) / 60f
+        val x = c * (1f - abs(hPrime % 2f - 1f))
+        val m = v - c
+        val (rp, gp, bp) = when {
+            hPrime < 1f -> Triple(c, x, 0f)
+            hPrime < 2f -> Triple(x, c, 0f)
+            hPrime < 3f -> Triple(0f, c, x)
+            hPrime < 4f -> Triple(0f, x, c)
+            hPrime < 5f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return floatArrayOf(
+            (rp + m).coerceIn(0f, 1f),
+            (gp + m).coerceIn(0f, 1f),
+            (bp + m).coerceIn(0f, 1f),
+        )
+    }
 }
 
 /**
@@ -232,12 +263,12 @@ object SonyLookColorSimulator {
 @Composable
 fun LookPaletteComparisonStrip(
     preset: CreativeLookPreset,
-    compact: Boolean = true,
     modifier: Modifier = Modifier,
+    compact: Boolean = true,
 ) {
     val swatches = SonyLookColorSimulator.referenceSwatches
     val styledColors = remember(preset) {
-        swatches.map { SonyLookColorSimulator.simulateSwatch(it, preset) }
+        swatches.map { SonyLookColorSimulator.simulateSwatch(it, preset) }.toImmutableList()
     }
     val swatchHeight = if (compact) 14.dp else 22.dp
 
@@ -272,7 +303,7 @@ fun LookPaletteComparisonStrip(
         }
 
         // Row 1: Standard (ST Reference)
-        val referenceColors = remember(swatches) { swatches.map { it.baseColor } }
+        val referenceColors = remember(swatches) { swatches.map { it.baseColor }.toImmutableList() }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -336,7 +367,7 @@ fun LookPaletteComparisonStrip(
 
 @Composable
 private fun SwatchBarCanvas(
-    colors: List<Color>,
+    colors: ImmutableList<Color>,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {

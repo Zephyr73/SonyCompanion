@@ -28,16 +28,26 @@ class MediaThumbnailCache private constructor(
     }
 
     private val diskLock = Any()
+    private var trackedDiskBytes: Long = -1L
 
     init {
         diskDir.mkdirs()
     }
 
-    fun keyFor(item: CameraMediaItem): String =
-        "${item.objectHandle}_${item.sizeBytes}_${item.filename.hashCode()}"
+    fun keyFor(item: CameraMediaItem): String {
+        val safeName = item.filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "${item.objectHandle}_${item.sizeBytes}_$safeName"
+    }
 
     fun totalDiskBytes(): Long = synchronized(diskLock) {
-        diskDir.listFiles()?.sumOf { it.length() } ?: 0L
+        ensureDiskBytesInitializedLocked()
+    }
+
+    private fun ensureDiskBytesInitializedLocked(): Long {
+        if (trackedDiskBytes < 0L) {
+            trackedDiskBytes = diskDir.listFiles()?.sumOf { it.length() } ?: 0L
+        }
+        return trackedDiskBytes
     }
 
     fun clear() {
@@ -47,6 +57,7 @@ class MediaThumbnailCache private constructor(
         }
         synchronized(diskLock) {
             diskDir.listFiles()?.forEach { it.delete() }
+            trackedDiskBytes = 0L
         }
     }
 
@@ -72,7 +83,10 @@ class MediaThumbnailCache private constructor(
         val bytes = synchronized(diskLock) {
             if (file.exists() && file.length() > 0L) {
                 runCatching {
-                    file.setLastModified(System.currentTimeMillis())
+                    val now = System.currentTimeMillis()
+                    if (now - file.lastModified() > 60_000L) {
+                        file.setLastModified(now)
+                    }
                     file.readBytes()
                 }.getOrNull()
             } else {
@@ -92,14 +106,19 @@ class MediaThumbnailCache private constructor(
         putMemory(key, bytes)
         synchronized(diskLock) {
             runCatching {
+                ensureDiskBytesInitializedLocked()
                 val tmp = File(diskDir, "$key.jpg.tmp")
                 val target = File(diskDir, "$key.jpg")
+                val oldLen = if (target.exists()) target.length() else 0L
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(target)) {
                     target.writeBytes(bytes)
                     tmp.delete()
                 }
-                pruneDiskIfNeeded()
+                trackedDiskBytes = (trackedDiskBytes - oldLen + target.length()).coerceAtLeast(0L)
+                if (trackedDiskBytes > MAX_DISK_BYTES) {
+                    pruneDiskIfNeeded()
+                }
             }
         }
     }
@@ -107,12 +126,14 @@ class MediaThumbnailCache private constructor(
     private fun pruneDiskIfNeeded() {
         val files = diskDir.listFiles() ?: return
         var total = files.sumOf { it.length() }
+        trackedDiskBytes = total
         if (total <= MAX_DISK_BYTES) return
         val sorted = files.sortedBy { it.lastModified() }
         for (f in sorted) {
             val len = f.length()
             if (f.delete()) {
                 total -= len
+                trackedDiskBytes = total.coerceAtLeast(0L)
                 if (total <= TARGET_DISK_BYTES) break
             }
         }

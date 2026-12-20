@@ -39,6 +39,7 @@ import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.WifiPtpConfig
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -136,7 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val transferController = TransferController(host)
     private val liveViewController = LiveViewController(host)
 
-    val presets: StateFlow<List<CreativeLookPreset>> = looksController.presets
+    val presets: StateFlow<ImmutableList<CreativeLookPreset>> = looksController.presets
     val transfer: StateFlow<TransferUiState> = transferController.state
     val looks: StateFlow<CreativeLooksUiState> = looksController.state
     val diagnostics: StateFlow<DiagnosticsUiState> = diagnosticsController.state
@@ -149,6 +150,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (intent.action) {
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    if (dev != null && dev.vendorId != PtpConstants.SONY_USB_VENDOR_ID) {
+                        return
+                    }
                     val action = pendingUsbAction
                     pendingUsbAction = null
                     if (granted) {
@@ -759,7 +769,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectLiveViewOverWifi() = liveViewController.connectOverWifi()
     fun connectLiveViewOverUsb() = liveViewController.connectOverUsb()
-    fun toggleLiveViewStream() = liveViewController.toggleStream()
     fun disconnectLiveView() = liveViewController.disconnect()
     fun setLiveTabActive(active: Boolean) = liveViewController.setLiveTabActive(active)
     fun onAppBackgrounded() = liveViewController.onAppBackgrounded()

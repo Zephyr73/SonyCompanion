@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -40,8 +39,10 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,8 @@ import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 private enum class LookFilterMode {
     ALL,
@@ -65,13 +68,12 @@ private enum class LookFilterMode {
 
 private enum class LookConnectionWarning {
     WIFI_NOT_CONNECTED,
-    USB_NOT_CONNECTED,
 }
 
 @Composable
 fun CreativeLooksScreen(
     modifier: Modifier = Modifier,
-    presets: List<CreativeLookPreset>,
+    presets: ImmutableList<CreativeLookPreset>,
     looksState: CreativeLooksUiState,
     connection: ConnectionUiState,
     onSelectApplyTarget: (LookApplyTarget) -> Unit,
@@ -87,8 +89,8 @@ fun CreativeLooksScreen(
     onToggleFavorite: (CreativeLookPreset) -> Unit,
     onDelete: (CreativeLookPreset) -> Unit,
 ) {
-    var filterMode by remember { mutableStateOf(LookFilterMode.ALL) }
-    var selectedBaseFilter by remember { mutableStateOf<CreativeLookBase?>(null) }
+    var filterMode by rememberSaveable { mutableStateOf(LookFilterMode.ALL) }
+    var selectedBaseFilter by rememberSaveable { mutableStateOf<CreativeLookBase?>(null) }
     var connectionWarning by remember { mutableStateOf<LookConnectionWarning?>(null) }
     var pendingDeletePreset by remember { mutableStateOf<CreativeLookPreset?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -130,7 +132,7 @@ fun CreativeLooksScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AlphaSegmentedToggle(
-                    options = listOf("WI-FI", "USB"),
+                    options = persistentListOf("WI-FI", "USB"),
                     selectedIndex = if (looksState.applyTarget == LookApplyTarget.WIFI) 0 else 1,
                     onSelect = { idx ->
                         val target = if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB
@@ -297,11 +299,11 @@ fun CreativeLooksScreen(
     }
 
     connectionWarning?.let { warning ->
+        when (warning) {
+            LookConnectionWarning.WIFI_NOT_CONNECTED -> Unit
+        }
         AlphaModal(
-            title = when (warning) {
-                LookConnectionWarning.WIFI_NOT_CONNECTED -> "Wi-Fi Not Connected"
-                LookConnectionWarning.USB_NOT_CONNECTED -> "USB Camera Not Connected"
-            },
+            title = "Wi-Fi Not Connected",
             onDismiss = { connectionWarning = null },
             footer = {
                 Row(
@@ -309,37 +311,21 @@ fun CreativeLooksScreen(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    when (warning) {
-                        LookConnectionWarning.WIFI_NOT_CONNECTED -> {
-                            AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
-                            Spacer(modifier = Modifier.width(8.dp))
-                            AlphaButton(
-                                text = "Go to Camera",
-                                primary = true,
-                                onClick = {
-                                    connectionWarning = null
-                                    onNavigateToCamera()
-                                },
-                            )
-                        }
-                        LookConnectionWarning.USB_NOT_CONNECTED -> {
-                            AlphaButton(
-                                text = "Got It",
-                                primary = true,
-                                onClick = { connectionWarning = null },
-                            )
-                        }
-                    }
+                    AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
+                    Spacer(modifier = Modifier.width(8.dp))
+                    AlphaButton(
+                        text = "Go to Camera",
+                        primary = true,
+                        onClick = {
+                            connectionWarning = null
+                            onNavigateToCamera()
+                        },
+                    )
                 }
             },
         ) {
             Text(
-                text = when (warning) {
-                    LookConnectionWarning.WIFI_NOT_CONNECTED ->
-                        "Connect to your camera over Wi-Fi on the Camera tab first before applying or importing Creative Looks."
-                    LookConnectionWarning.USB_NOT_CONNECTED ->
-                        "No Sony camera detected over USB-C. Connect your camera with a USB-C data cable and set USB Connection Mode to PC Remote."
-                },
+                text = "Connect to your camera over Wi-Fi on the Camera tab first before applying or importing Creative Looks.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextPrimary,
                 modifier = Modifier.padding(16.dp),
@@ -670,18 +656,18 @@ fun CreativeLookEditorDialog(
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var baseLook by remember(initial.id) { mutableStateOf(initial.baseLook) }
     var slot by remember(initial.id) { mutableStateOf(initial.targetSlot) }
-    var contrast by remember(initial.id) { mutableStateOf(initial.contrast) }
-    var highlights by remember(initial.id) { mutableStateOf(initial.highlights) }
-    var shadows by remember(initial.id) { mutableStateOf(initial.shadows) }
-    var fade by remember(initial.id) { mutableStateOf(initial.fade) }
-    var saturation by remember(initial.id) { mutableStateOf(initial.saturation) }
-    var sharpness by remember(initial.id) { mutableStateOf(initial.sharpness) }
-    var sharpnessRange by remember(initial.id) { mutableStateOf(initial.sharpnessRange) }
-    var clarity by remember(initial.id) { mutableStateOf(initial.clarity) }
+    var contrast by remember(initial.id) { mutableIntStateOf(initial.contrast) }
+    var highlights by remember(initial.id) { mutableIntStateOf(initial.highlights) }
+    var shadows by remember(initial.id) { mutableIntStateOf(initial.shadows) }
+    var fade by remember(initial.id) { mutableIntStateOf(initial.fade) }
+    var saturation by remember(initial.id) { mutableIntStateOf(initial.saturation) }
+    var sharpness by remember(initial.id) { mutableIntStateOf(initial.sharpness) }
+    var sharpnessRange by remember(initial.id) { mutableIntStateOf(initial.sharpnessRange) }
+    var clarity by remember(initial.id) { mutableIntStateOf(initial.clarity) }
     var wbMode by remember(initial.id) { mutableStateOf(initial.effectiveWbMode) }
-    var wbKelvin by remember(initial.id) { mutableStateOf(initial.whiteBalanceKelvin) }
-    var wbAb by remember(initial.id) { mutableStateOf(initial.wbShiftAmberBlue) }
-    var wbGm by remember(initial.id) { mutableStateOf(initial.wbShiftGreenMagenta) }
+    var wbKelvin by remember(initial.id) { mutableIntStateOf(initial.whiteBalanceKelvin) }
+    var wbAb by remember(initial.id) { mutableIntStateOf(initial.wbShiftAmberBlue) }
+    var wbGm by remember(initial.id) { mutableIntStateOf(initial.wbShiftGreenMagenta) }
     var notes by remember(initial.id) { mutableStateOf(initial.notes) }
 
     val livePreset = initial.copy(

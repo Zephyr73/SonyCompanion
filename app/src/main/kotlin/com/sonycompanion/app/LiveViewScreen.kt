@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import com.sonycompanion.app.liveview.LandscapeLiveViewLayout
 import com.sonycompanion.app.liveview.PortraitLiveViewLayout
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
@@ -18,7 +19,6 @@ fun LiveViewScreen(
     isUsbAttached: Boolean,
     onConnectWifi: () -> Unit,
     onConnectUsb: () -> Unit,
-    onToggleStream: () -> Unit,
     onDisconnect: () -> Unit,
     onToggleGrid: () -> Unit,
     onSelectPropPicker: (Int?) -> Unit,
@@ -51,7 +51,7 @@ fun LiveViewScreen(
             state.whiteBalance,
         )
     }
-    val editableItems = remember(hudItems) { hudItems.filter { it.isEditable } }
+    val editableItems = remember(hudItems) { hudItems.filter { it.isEditable }.toImmutableList() }
     val readOnlySummary = remember(hudItems) {
         hudItems
             .filter { !it.isEditable }
@@ -78,7 +78,6 @@ fun LiveViewScreen(
                 activePickerItem = activePickerItem,
                 onConnectWifi = onConnectWifi,
                 onConnectUsb = onConnectUsb,
-                onToggleStream = onToggleStream,
                 onDisconnect = onDisconnect,
                 onToggleGrid = onToggleGrid,
                 onSelectPropPicker = onSelectPropPicker,
@@ -100,7 +99,6 @@ fun LiveViewScreen(
                 activePickerItem = activePickerItem,
                 onConnectWifi = onConnectWifi,
                 onConnectUsb = onConnectUsb,
-                onToggleStream = onToggleStream,
                 onDisconnect = onDisconnect,
                 onToggleGrid = onToggleGrid,
                 onSelectPropPicker = onSelectPropPicker,

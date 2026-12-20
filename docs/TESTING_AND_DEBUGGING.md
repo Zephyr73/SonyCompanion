@@ -10,8 +10,8 @@ This guide explains how to run local unit tests, Android Lint, leak/StrictMode c
 # Pure-JVM + Android unit tests across all modules
 ./gradlew :core:model:test testDebugUnitTest --no-daemon
 
-# Android Lint across all Android modules (zero errors required)
-./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon
+# Detekt + Compose static analysis & Android Lint across all modules (zero errors required)
+./gradlew detekt :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon
 
 # Build Debug APK (installs side-by-side as com.sonycompanion.app.debug)
 ./gradlew :app:assembleDebug --no-daemon

@@ -12,6 +12,9 @@ import com.sonycompanion.core.database.StarterPresets
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.ptp.ApplyPresetResult
 import com.sonycompanion.core.ptp.WifiPtpConfig
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,9 +33,9 @@ internal class LooksController(
     private val host: CameraSessionHost,
     private val lookDao: CreativeLookDao,
 ) {
-    val presets: StateFlow<List<CreativeLookPreset>> = lookDao.observeAll()
-        .map { entities -> entities.map { it.toModel() } }
-        .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val presets: StateFlow<ImmutableList<CreativeLookPreset>> = lookDao.observeAll()
+        .map { entities -> entities.map { it.toModel() }.toImmutableList() }
+        .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     private val _state = MutableStateFlow(CreativeLooksUiState())
     val state: StateFlow<CreativeLooksUiState> = _state.asStateFlow()

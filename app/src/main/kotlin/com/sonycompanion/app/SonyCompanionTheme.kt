@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -49,9 +48,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.PlatformTextStyle
@@ -67,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.collections.immutable.ImmutableList
 import kotlin.math.roundToInt
 
 /**
@@ -437,7 +437,7 @@ fun AlphaTabUnderline(
 
 @Composable
 fun AlphaSegmentedToggle(
-    options: List<String>,
+    options: ImmutableList<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -514,7 +514,7 @@ fun SonyToggleSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(width = 18.dp, height = 18.dp)
                 .background(thumbColor),
         )
@@ -718,7 +718,8 @@ fun AlphaModal(
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    val maxDialogHeight = with(LocalDensity.current) { (windowHeightPx * 0.88f).toDp() }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(

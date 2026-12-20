@@ -8,6 +8,8 @@ import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +40,7 @@ internal class DiagnosticsController(
     init {
         host.scope.launch {
             host.diagnosticsRecorder.entries.collect { entries ->
-                _state.update { it.copy(entries = entries) }
+                _state.update { it.copy(entries = entries.toImmutableList()) }
             }
         }
         refreshCacheStats()
@@ -93,14 +95,14 @@ internal class DiagnosticsController(
     fun startBleScan() {
         bleScanJob?.cancel()
         _state.update {
-            it.copy(isScanningBle = true, bleDevices = emptyList())
+            it.copy(isScanningBle = true, bleDevices = persistentListOf())
         }
         appendBleLog("Scanning for Sony BLE (0x012D)…", title = "BLE Scan")
         var loggedDeviceAddresses = emptySet<String>()
         bleScanJob = host.scope.launch {
             runCatching {
                 bleScanner.scanSonyCameras().collect { list ->
-                    _state.update { it.copy(bleDevices = list) }
+                    _state.update { it.copy(bleDevices = list.toImmutableList()) }
                     val newOnes = list.filter { it.address !in loggedDeviceAddresses }
                     if (newOnes.isNotEmpty()) {
                         loggedDeviceAddresses = loggedDeviceAddresses + newOnes.map { it.address }

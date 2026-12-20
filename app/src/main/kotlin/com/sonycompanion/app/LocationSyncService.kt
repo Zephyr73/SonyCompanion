@@ -78,7 +78,7 @@ class LocationSyncService : Service() {
                 lastLocation = null
             }
             refreshNotification(connector.state.value)
-            return START_STICKY
+            return START_NOT_STICKY
         }
 
         val cameraAddress = intent?.getStringExtra(EXTRA_ADDRESS)
@@ -133,14 +133,14 @@ class LocationSyncService : Service() {
             }
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun ensurePeriodicJobRunning() {
         if (periodicJob?.isActive == true) return
         periodicJob = scope.launch {
             while (isActive && gpsEnabled) {
-                delay(5_000L)
+                delay(PERIODIC_KEEPALIVE_MS)
                 if (gpsEnabled) {
                     lastLocation?.let { pushLocationIfReady(it) }
                 }
@@ -176,15 +176,11 @@ class LocationSyncService : Service() {
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            if (gpsEnabled && hasLocationPermission()) {
-                baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            } else {
-                baseType
-            }
+        val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        val serviceType = if (gpsEnabled && hasLocationPermission()) {
+            baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         } else {
-            0
+            baseType
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
     }
@@ -196,18 +192,22 @@ class LocationSyncService : Service() {
         if (isLocationRegistered) {
             stopLocationUpdates()
         }
-        val candidates = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(LocationManager.FUSED_PROVIDER)
+        val allProviders = lm.allProviders
+        val activeProviders = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                allProviders.contains(LocationManager.FUSED_PROVIDER) -> {
+                listOf(LocationManager.FUSED_PROVIDER)
             }
-            add(LocationManager.GPS_PROVIDER)
-            add(LocationManager.NETWORK_PROVIDER)
-            add(LocationManager.PASSIVE_PROVIDER)
-        }.filter { lm.allProviders.contains(it) }
+            else -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { allProviders.contains(it) }
+        }
+        val seedCandidates = (activeProviders + LocationManager.PASSIVE_PROVIDER)
+            .distinct()
+            .filter { allProviders.contains(it) }
 
         // Pick the freshest existing fix (within last 24h) across available providers immediately
         val nowMs = System.currentTimeMillis()
-        val freshest = candidates
+        val freshest = seedCandidates
             .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
             .filter { nowMs - it.time <= MAX_CACHED_FIX_AGE_MS }
             .maxByOrNull { it.time }
@@ -217,15 +217,19 @@ class LocationSyncService : Service() {
             pushLocationIfReady(freshest)
         }
 
-        // Subscribe to GPS + Network (or Fused) so indoor fixes and outdoor GPS both work immediately
-        candidates
-            .filter { it != LocationManager.PASSIVE_PROVIDER }
-            .forEach { provider ->
-                runCatching {
-                    lm.requestLocationUpdates(provider, 3_000L, 0f, locationListener, Looper.getMainLooper())
-                    isLocationRegistered = true
-                }
+        // Subscribe to FUSED on API 31+ (or GPS + Network on older devices) with a 5m displacement filter
+        activeProviders.forEach { provider ->
+            runCatching {
+                lm.requestLocationUpdates(
+                    provider,
+                    LOCATION_MIN_INTERVAL_MS,
+                    LOCATION_MIN_DISTANCE_M,
+                    locationListener,
+                    Looper.getMainLooper(),
+                )
+                isLocationRegistered = true
             }
+        }
     }
 
     private fun stopLocationUpdates() {
@@ -292,6 +296,9 @@ class LocationSyncService : Service() {
         private const val CHANNEL_ID = "sony_gps_sync"
         private const val NOTIFICATION_ID = 1001
         private const val MAX_CACHED_FIX_AGE_MS = 24L * 60 * 60 * 1000
+        private const val LOCATION_MIN_INTERVAL_MS = 5_000L
+        private const val LOCATION_MIN_DISTANCE_M = 5f
+        private const val PERIODIC_KEEPALIVE_MS = 15_000L
         const val ACTION_START = "com.sonycompanion.app.action.START_GPS"
         const val ACTION_STOP = "com.sonycompanion.app.action.STOP_GPS"
         const val ACTION_SET_GPS_ENABLED = "com.sonycompanion.app.action.SET_GPS_ENABLED"

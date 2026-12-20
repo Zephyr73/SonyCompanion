@@ -2,6 +2,7 @@ package com.sonycompanion.app.di
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.sonycompanion.app.ConnectionUiState
 import com.sonycompanion.app.ImportFormatPreference
 import com.sonycompanion.app.SecretPrefsCipher
@@ -41,31 +42,31 @@ class AndroidCameraPreferencesStore(
     )
 
     override fun saveKnownCamera(address: String, name: String) {
-        prefs.edit()
-            .putString(KEY_SAVED_ADDRESS, address)
-            .putString(KEY_SAVED_NAME, name)
-            .apply()
+        prefs.edit {
+            putString(KEY_SAVED_ADDRESS, address)
+            putString(KEY_SAVED_NAME, name)
+        }
     }
 
     override fun clearSavedCamera() {
-        prefs.edit()
-            .remove(KEY_SAVED_ADDRESS)
-            .remove(KEY_SAVED_NAME)
-            .apply()
+        prefs.edit {
+            remove(KEY_SAVED_ADDRESS)
+            remove(KEY_SAVED_NAME)
+        }
     }
 
     override fun setAutoConnectEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_CONNECT, enabled).apply()
+        prefs.edit { putBoolean(KEY_AUTO_CONNECT, enabled) }
     }
 
     override fun setGpsSyncEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_GPS_SYNC, enabled).apply()
+        prefs.edit { putBoolean(KEY_GPS_SYNC, enabled) }
     }
 
     override fun getStarterPresetsVersion(): Int = prefs.getInt(KEY_STARTER_VERSION, 1)
 
     override fun setStarterPresetsVersion(version: Int) {
-        prefs.edit().putInt(KEY_STARTER_VERSION, version).apply()
+        prefs.edit { putInt(KEY_STARTER_VERSION, version) }
     }
 
     override suspend fun loadTransferSettings(): TransferSettings = withContext(Dispatchers.IO) {
@@ -81,10 +82,10 @@ class AndroidCameraPreferencesStore(
         if ((rawWifiPw.isNotEmpty() && !rawWifiPw.startsWith("v1:")) ||
             (rawSshPw.isNotEmpty() && !rawSshPw.startsWith("v1:"))
         ) {
-            prefs.edit()
-                .putString(KEY_WIFI_PASSWORD, SecretPrefsCipher.encrypt(wifiPw))
-                .putString(KEY_SSH_PASSWORD, SecretPrefsCipher.encrypt(sshPw))
-                .apply()
+            prefs.edit {
+                putString(KEY_WIFI_PASSWORD, SecretPrefsCipher.encrypt(wifiPw))
+                putString(KEY_SSH_PASSWORD, SecretPrefsCipher.encrypt(sshPw))
+            }
         }
 
         TransferSettings(
@@ -103,16 +104,16 @@ class AndroidCameraPreferencesStore(
     override suspend fun saveTransferSettings(settings: TransferSettings) = withContext(Dispatchers.IO) {
         val encWifi = SecretPrefsCipher.encrypt(settings.wifiPassword)
         val encSsh = SecretPrefsCipher.encrypt(settings.sshPassword)
-        prefs.edit()
-            .putString(KEY_IMPORT_FORMAT, settings.importFormat.name)
-            .putBoolean(KEY_INCLUDE_VIDEOS, settings.includeVideos)
-            .putString(KEY_WIFI_SSID, settings.wifiSsid)
-            .putString(KEY_WIFI_PASSWORD, encWifi)
-            .putString(KEY_WIFI_HOST_IP, settings.wifiHostIp)
-            .putBoolean(KEY_USE_ACCESS_AUTHEN, settings.useAccessAuthenSsh)
-            .putString(KEY_SSH_USERNAME, settings.sshUsername)
-            .putString(KEY_SSH_PASSWORD, encSsh)
-            .apply()
+        prefs.edit {
+            putString(KEY_IMPORT_FORMAT, settings.importFormat.name)
+            putBoolean(KEY_INCLUDE_VIDEOS, settings.includeVideos)
+            putString(KEY_WIFI_SSID, settings.wifiSsid)
+            putString(KEY_WIFI_PASSWORD, encWifi)
+            putString(KEY_WIFI_HOST_IP, settings.wifiHostIp)
+            putBoolean(KEY_USE_ACCESS_AUTHEN, settings.useAccessAuthenSsh)
+            putString(KEY_SSH_USERNAME, settings.sshUsername)
+            putString(KEY_SSH_PASSWORD, encSsh)
+        }
     }
 
     companion object {

@@ -9,6 +9,12 @@ import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.SonyPropOption
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
 
 enum class TransferMethod {
     USB,
@@ -40,8 +46,8 @@ data class TransferSettings(
 
 data class MediaSectionUi(
     val title: String,
-    val items: List<CameraMediaItem>,
-    val handles: List<Int>,
+    val items: ImmutableList<CameraMediaItem>,
+    val handles: ImmutableList<Int>,
 )
 
 data class SectionScrollAnchor(
@@ -58,21 +64,21 @@ data class TransferUiState(
     val activeMethod: TransferMethod? = null,
     val isScanning: Boolean = false,
     val isDownloading: Boolean = false,
-    val items: List<CameraMediaItem> = emptyList(),
-    val filteredItems: List<CameraMediaItem> = emptyList(),
-    val sections: List<MediaSectionUi> = emptyList(),
-    val scrollAnchors: List<SectionScrollAnchor> = emptyList(),
+    val items: ImmutableList<CameraMediaItem> = persistentListOf(),
+    val filteredItems: ImmutableList<CameraMediaItem> = persistentListOf(),
+    val sections: ImmutableList<MediaSectionUi> = persistentListOf(),
+    val scrollAnchors: ImmutableList<SectionScrollAnchor> = persistentListOf(),
     val totalGridItems: Int = 0,
-    val selectedHandles: Set<Int> = emptySet(),
-    val importedFilenames: Set<String> = emptySet(),
+    val selectedHandles: ImmutableSet<Int> = persistentSetOf(),
+    val importedFilenames: ImmutableSet<String> = persistentSetOf(),
     val groupBy: MediaGroupBy = MediaGroupBy.DAY,
     val sortDescending: Boolean = true,
     val settings: TransferSettings = TransferSettings(),
     val statusText: String = "Tap Scan SD Card to choose USB or Wi-Fi transfer.",
     val downloadProgressText: String = "",
     val viewerHandle: Int? = null,
-    val viewerPreviews: Map<Int, ByteArray> = emptyMap(),
-    val viewerMetadata: Map<Int, MediaExifMetadata> = emptyMap(),
+    val viewerPreviewVersions: ImmutableMap<Int, Int> = persistentMapOf(),
+    val viewerMetadata: ImmutableMap<Int, MediaExifMetadata> = persistentMapOf(),
     val isViewerLoading: Boolean = false,
     val viewerError: String? = null,
 )
@@ -112,11 +118,11 @@ enum class DiagnosticsCategory(val label: String) {
 
 data class DiagnosticsUiState(
     val isScanningBle: Boolean = false,
-    val bleDevices: List<DiscoveredSonyBleDevice> = emptyList(),
+    val bleDevices: ImmutableList<DiscoveredSonyBleDevice> = persistentListOf(),
     val bleLog: String = "",
     val usbLog: String = "",
     val ptpLog: String = "",
-    val entries: List<DiagEntry> = emptyList(),
+    val entries: ImmutableList<DiagEntry> = persistentListOf(),
     val thumbnailCacheBytes: Long = 0L,
     val statusBanner: String? = null,
 )
@@ -140,7 +146,7 @@ data class RemotePropHudItem(
     val isEditable: Boolean,
     val dataType: Int,
     val currentValue: Long,
-    val options: List<SonyPropOption>,
+    val options: ImmutableList<SonyPropOption>,
 )
 
 data class LiveViewUiState(

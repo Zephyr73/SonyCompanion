@@ -61,6 +61,8 @@ interface PtpEndpoint : AutoCloseable {
         onProgress: (Long) -> Unit = {},
     ): Int
 
+    fun setEventListener(listener: ((eventCode: Int) -> Unit)?) {}
+
     fun closeQuietly()
 }
 

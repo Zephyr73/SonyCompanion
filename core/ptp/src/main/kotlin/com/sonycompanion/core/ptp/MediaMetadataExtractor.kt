@@ -185,8 +185,8 @@ object MediaMetadataExtractor {
             if (offset <= 0 || offset + 2 > bytes.size) return
             val count = buf.getShort(offset).toInt() and 0xFFFF
             var pos = offset + 2
-            for (i in 0 until count) {
-                if (pos + 12 > bytes.size) break
+            repeat(count) {
+                if (pos + 12 > bytes.size) return
                 val tag = buf.getShort(pos).toInt() and 0xFFFF
                 val type = buf.getShort(pos + 2).toInt() and 0xFFFF
                 val cnt = buf.getInt(pos + 4)

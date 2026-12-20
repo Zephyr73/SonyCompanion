@@ -10,6 +10,13 @@ import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaSessionActor
 import com.sonycompanion.core.ptp.MediaStoreSaver
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,12 +68,17 @@ internal class TransferController(
             _state
                 .map { CatalogInputs(it.items, it.settings, it.groupBy, it.sortDescending) }
                 .distinctUntilChanged()
-                .map { (items, settings, groupBy, sortDesc) ->
-                    itemsByHandle = items.associateBy { it.objectHandle }
-                    TransferCatalogPipeline.compute(items, settings, groupBy, sortDesc)
+                .map { inputs ->
+                    inputs.items to TransferCatalogPipeline.compute(
+                        inputs.items,
+                        inputs.settings,
+                        inputs.groupBy,
+                        inputs.sortDescending,
+                    )
                 }
                 .flowOn(Dispatchers.Default)
-                .collect { computed ->
+                .collect { (items, computed) ->
+                    itemsByHandle = items.associateBy { it.objectHandle }
                     _state.update { cur ->
                         cur.copy(
                             filteredItems = computed.filteredItems,
@@ -140,7 +152,7 @@ internal class TransferController(
     fun refreshImportedFilenames() {
         host.scope.launch {
             val names = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
-            _state.update { it.copy(importedFilenames = names) }
+            _state.update { it.copy(importedFilenames = names.toImmutableSet()) }
         }
     }
 
@@ -156,7 +168,7 @@ internal class TransferController(
     fun updateSettings(updated: TransferSettings) {
         settingsModifiedByCaller = true
         host.scope.launch { host.preferencesStore.saveTransferSettings(updated) }
-        _state.update { it.copy(settings = updated, selectedHandles = emptySet()) }
+        _state.update { it.copy(settings = updated, selectedHandles = persistentSetOf()) }
     }
 
     fun updateSettingsPreservingSelection(transform: (TransferSettings) -> TransferSettings) {
@@ -198,20 +210,21 @@ internal class TransferController(
         scanMediaJob?.cancel()
         scanMediaJob = host.scope.launch {
             host.ensureRemoteSessionClosed()
+            host.bitmapStore.clearViewerPreviews()
             _state.update {
                 it.copy(
                     activeMethod = TransferMethod.USB,
                     isScanning = true,
-                    items = emptyList(),
-                    selectedHandles = emptySet(),
+                    items = persistentListOf(),
+                    selectedHandles = persistentSetOf(),
                     viewerHandle = null,
-                    viewerPreviews = emptyMap(),
-                    viewerMetadata = emptyMap(),
+                    viewerPreviewVersions = persistentMapOf(),
+                    viewerMetadata = persistentMapOf(),
                     statusText = "Scanning SD card over USB-C…",
                 )
             }
             val imported = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
-            _state.update { it.copy(importedFilenames = imported) }
+            _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
 
             runCatching {
                 mediaActor.startSession(
@@ -219,7 +232,7 @@ internal class TransferController(
                     onCatalogUpdate = { partial, scanned, total ->
                         _state.update {
                             it.copy(
-                                items = partial,
+                                items = partial.toImmutableList(),
                                 statusText = "USB: Scanning $scanned/$total (${partial.size} media)…",
                             )
                         }
@@ -228,7 +241,7 @@ internal class TransferController(
                         _state.update {
                             it.copy(
                                 isScanning = false,
-                                items = list,
+                                items = list.toImmutableList(),
                                 statusText = if (list.isEmpty()) {
                                     "0 media files found on SD card."
                                 } else {
@@ -259,15 +272,16 @@ internal class TransferController(
         scanMediaJob?.cancel()
         scanMediaJob = host.scope.launch {
             host.ensureRemoteSessionClosed()
+            host.bitmapStore.clearViewerPreviews()
             _state.update {
                 it.copy(
                     activeMethod = TransferMethod.WIFI,
                     isScanning = true,
-                    items = emptyList(),
-                    selectedHandles = emptySet(),
+                    items = persistentListOf(),
+                    selectedHandles = persistentSetOf(),
                     viewerHandle = null,
-                    viewerPreviews = emptyMap(),
-                    viewerMetadata = emptyMap(),
+                    viewerPreviewVersions = persistentMapOf(),
+                    viewerMetadata = persistentMapOf(),
                     statusText = if (settings.wifiSsid.isNotBlank()) {
                         "Joining Wi-Fi '${settings.wifiSsid}'…"
                     } else {
@@ -276,7 +290,7 @@ internal class TransferController(
                 )
             }
             val imported = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
-            _state.update { it.copy(importedFilenames = imported) }
+            _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
 
             val config = runCatching {
                 host.resolveWifiPtpConfig(settings) { step ->
@@ -300,7 +314,7 @@ internal class TransferController(
                     onCatalogUpdate = { partial, scanned, total ->
                         _state.update {
                             it.copy(
-                                items = partial,
+                                items = partial.toImmutableList(),
                                 statusText = "Wi-Fi ($resolvedHost): Scanning $scanned/$total (${partial.size} media)…",
                             )
                         }
@@ -309,7 +323,7 @@ internal class TransferController(
                         _state.update {
                             it.copy(
                                 isScanning = false,
-                                items = list,
+                                items = list.toImmutableList(),
                                 statusText = if (list.isEmpty()) {
                                     "0 media files found on SD card."
                                 } else {
@@ -348,7 +362,7 @@ internal class TransferController(
             } else {
                 cur.selectedHandles + handle
             }
-            cur.copy(selectedHandles = updated)
+            cur.copy(selectedHandles = updated.toImmutableSet())
         }
     }
 
@@ -360,12 +374,12 @@ internal class TransferController(
             } else {
                 cur.selectedHandles + groupHandles
             }
-            cur.copy(selectedHandles = updated)
+            cur.copy(selectedHandles = updated.toImmutableSet())
         }
     }
 
     fun clearSelection() {
-        _state.update { it.copy(selectedHandles = emptySet()) }
+        _state.update { it.copy(selectedHandles = persistentSetOf()) }
     }
 
     fun toggleSortOrder() {
@@ -389,13 +403,23 @@ internal class TransferController(
 
     fun closeMediaViewer() {
         viewerLoadJob?.cancel()
-        _state.update { it.copy(viewerHandle = null, viewerPreviews = emptyMap(), isViewerLoading = false, viewerError = null) }
+        host.bitmapStore.clearViewerPreviews()
+        _state.update {
+            it.copy(
+                viewerHandle = null,
+                viewerPreviewVersions = persistentMapOf(),
+                isViewerLoading = false,
+                viewerError = null,
+            )
+        }
     }
 
     fun loadViewerDetails(handle: Int) {
         val snapshot = _state.value
         val item = itemsByHandle[handle] ?: snapshot.items.firstOrNull { it.objectHandle == handle } ?: return
-        if (handle in snapshot.viewerMetadata && (item.kind != CameraMediaKind.JPEG || handle in snapshot.viewerPreviews)) {
+        if (handle in snapshot.viewerMetadata &&
+            (item.kind != CameraMediaKind.JPEG || host.bitmapStore.peekViewerPreview(handle) != null)
+        ) {
             _state.update { it.copy(viewerError = null) }
             return
         }
@@ -412,27 +436,44 @@ internal class TransferController(
                 }
                 return@launch
             }
+            var fullDecodedReady = false
             val res = mediaActor.fetchViewerData(
                 item = item,
                 fetchFullJpeg = true,
                 onQuickPreview = { quickBytes ->
-                    _state.update { cur ->
-                        cur.copy(viewerPreviews = putBoundedPreview(cur.viewerPreviews, handle, quickBytes))
+                    host.scope.launch {
+                        if (fullDecodedReady) return@launch
+                        val ver = host.bitmapStore.cacheViewerPreview(handle, quickBytes) ?: return@launch
+                        _state.update { cur ->
+                            if (cur.viewerHandle == null || fullDecodedReady) {
+                                cur
+                            } else {
+                                cur.copy(
+                                    viewerPreviewVersions = putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver),
+                                )
+                            }
+                        }
                     }
                 },
             )
             res.onSuccess { (previewBytes, meta) ->
+                fullDecodedReady = true
+                val ver = if (previewBytes != null) {
+                    host.bitmapStore.cacheViewerPreview(handle, previewBytes)
+                } else {
+                    null
+                }
                 _state.update { cur ->
-                    val updatedPreviews = if (previewBytes != null) {
-                        putBoundedPreview(cur.viewerPreviews, handle, previewBytes)
+                    val updatedVersions = if (ver != null) {
+                        putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver)
                     } else {
-                        cur.viewerPreviews
+                        cur.viewerPreviewVersions
                     }
                     cur.copy(
                         isViewerLoading = false,
                         viewerError = if (previewBytes == null) "No preview returned by camera" else null,
-                        viewerPreviews = updatedPreviews,
-                        viewerMetadata = cur.viewerMetadata + (handle to meta),
+                        viewerPreviewVersions = updatedVersions,
+                        viewerMetadata = (cur.viewerMetadata + (handle to meta)).toImmutableMap(),
                     )
                 }
             }.onFailure { err ->
@@ -446,19 +487,19 @@ internal class TransferController(
         }
     }
 
-    private fun putBoundedPreview(
-        existing: Map<Int, ByteArray>,
+    private fun putBoundedPreviewVersion(
+        existing: Map<Int, Int>,
         handle: Int,
-        bytes: ByteArray,
-    ): Map<Int, ByteArray> {
-        val next = LinkedHashMap<Int, ByteArray>(existing)
-        next.remove(handle)
-        next[handle] = bytes
+        version: Int,
+    ): ImmutableMap<Int, Int> {
+        val next = LinkedHashMap<Int, Int>(existing)
+        val prev = next.remove(handle)
+        next[handle] = if (prev != null) maxOf(prev, version) else version
         while (next.size > MAX_VIEWER_PREVIEW_ENTRIES) {
             val eldestKey = next.keys.firstOrNull() ?: break
             next.remove(eldestKey)
         }
-        return next
+        return next.toImmutableMap()
     }
 
     fun downloadSingleItem(item: CameraMediaItem) {
@@ -512,8 +553,8 @@ internal class TransferController(
             _state.update {
                 it.copy(
                     isDownloading = false,
-                    selectedHandles = if (clearSelectionAfter) emptySet() else it.selectedHandles,
-                    importedFilenames = refreshedImported,
+                    selectedHandles = if (clearSelectionAfter) persistentSetOf() else it.selectedHandles,
+                    importedFilenames = refreshedImported.toImmutableSet(),
                     downloadProgressText = if (savedCount == toDownload.size) {
                         "Saved $savedCount/${toDownload.size} to $destLabel."
                     } else {

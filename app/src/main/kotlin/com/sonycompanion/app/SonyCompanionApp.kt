@@ -25,6 +25,15 @@ class SonyCompanionApp : Application() {
                     .penaltyLog()
                     .build(),
             )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectActivityLeaks()
+                    .detectLeakedRegistrationObjects()
+                    .detectFileUriExposure()
+                    .penaltyLog()
+                    .build(),
+            )
         }
         container = AppContainer(this)
     }

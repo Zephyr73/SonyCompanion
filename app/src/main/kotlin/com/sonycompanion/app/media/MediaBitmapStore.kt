@@ -1,9 +1,12 @@
 package com.sonycompanion.app.media
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.exifinterface.media.ExifInterface
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaThumbnailCache
 import kotlinx.coroutines.Dispatchers
@@ -13,13 +16,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Off-main-thread JPEG decoder and bounded LRU bitmap cache for Transfer grid thumbnails
- * and swipeable full-screen viewer previews.
+ * Off-main-thread EXIF-aware JPEG decoder and bounded LRU bitmap cache for Transfer grid
+ * thumbnails and swipeable full-screen viewer previews.
  *
- * Eliminates UI-thread [BitmapFactory.decodeByteArray] jank and prevents unbounded
- * raw JPEG [ByteArray] retention in Compose state.
+ * Keeps raw JPEG [ByteArray]s completely out of Compose state to avoid multi-megabyte UI retention.
  */
 class MediaBitmapStore(
     val thumbnailCache: MediaThumbnailCache,
@@ -29,17 +33,23 @@ class MediaBitmapStore(
             (value.width * value.height * 4).coerceAtLeast(1)
     }
 
-    private val viewerCache = object : LruCache<ViewerKey, ImageBitmap>(VIEWER_MAX_SLOTS) {
-        override fun sizeOf(key: ViewerKey, value: ImageBitmap): Int = 1
+    private data class ViewerEntry(val version: Int, val bitmap: ImageBitmap)
+
+    private val viewerCache = object : LruCache<Int, ViewerEntry>(VIEWER_MAX_SLOTS) {
+        override fun sizeOf(key: Int, value: ViewerEntry): Int = 1
     }
 
-    private data class ViewerKey(val handle: Int, val byteCount: Int)
+    private val viewerVersionSeq = AtomicInteger(0)
 
     private val _updatedHandles = MutableSharedFlow<Int>(extraBufferCapacity = 64)
     val updatedHandles: SharedFlow<Int> = _updatedHandles.asSharedFlow()
 
     fun notifyHandleUpdated(handle: Int) {
         _updatedHandles.tryEmit(handle)
+    }
+
+    fun clearViewerPreviews() {
+        viewerCache.evictAll()
     }
 
     fun clearMemory() {
@@ -55,17 +65,14 @@ class MediaBitmapStore(
 
     fun peekGridThumbnail(handle: Int): ImageBitmap? = gridCache.get(handle)
 
-    suspend fun loadGridThumbnail(
-        item: CameraMediaItem,
-        inlineBytes: ByteArray? = null,
-    ): ImageBitmap? {
+    suspend fun loadGridThumbnail(item: CameraMediaItem): ImageBitmap? {
         gridCache.get(item.objectHandle)?.let { return it }
-        val raw = inlineBytes ?: withContext(Dispatchers.IO) {
+        val raw = withContext(Dispatchers.IO) {
             thumbnailCache.get(item)
         } ?: return null
 
         val decoded = withContext(Dispatchers.Default) {
-            decodeSampled(raw, maxEdgePx = GRID_MAX_EDGE_PX)
+            decodeSampledOriented(raw, maxEdgePx = GRID_MAX_EDGE_PX)
         } ?: return null
 
         gridCache.put(item.objectHandle, decoded)
@@ -77,40 +84,39 @@ class MediaBitmapStore(
      * [MediaSessionActor] has not finished fetching it from the camera yet.
      */
     suspend fun awaitAndLoadGridThumbnail(item: CameraMediaItem): ImageBitmap? {
-        loadGridThumbnail(item, item.thumbnailBytes)?.let { return it }
+        loadGridThumbnail(item)?.let { return it }
         var loaded: ImageBitmap? = null
         _updatedHandles
             .onSubscription {
-                loaded = loadGridThumbnail(item, item.thumbnailBytes)
+                loaded = loadGridThumbnail(item)
                 if (loaded != null) emit(item.objectHandle)
             }
             .first { event ->
                 if (loaded != null) return@first true
                 if (event != item.objectHandle && event != CACHE_CLEARED_HANDLE) return@first false
-                loaded = loadGridThumbnail(item, item.thumbnailBytes)
+                loaded = loadGridThumbnail(item)
                 loaded != null
             }
         return loaded
     }
 
-    fun peekViewerPreview(handle: Int, byteCount: Int): ImageBitmap? =
-        viewerCache.get(ViewerKey(handle, byteCount))
+    fun peekViewerPreview(handle: Int): ImageBitmap? =
+        viewerCache.get(handle)?.bitmap
 
-    suspend fun loadViewerPreview(
+    suspend fun cacheViewerPreview(
         handle: Int,
         bytes: ByteArray,
         maxEdgePx: Int = VIEWER_MAX_EDGE_PX,
-    ): ImageBitmap? {
-        val key = ViewerKey(handle, bytes.size)
-        viewerCache.get(key)?.let { return it }
+    ): Int? {
         val decoded = withContext(Dispatchers.Default) {
-            decodeSampled(bytes, maxEdgePx = maxEdgePx)
+            decodeSampledOriented(bytes, maxEdgePx = maxEdgePx)
         } ?: return null
-        viewerCache.put(key, decoded)
-        return decoded
+        val version = viewerVersionSeq.incrementAndGet()
+        viewerCache.put(handle, ViewerEntry(version, decoded))
+        return version
     }
 
-    private fun decodeSampled(bytes: ByteArray, maxEdgePx: Int): ImageBitmap? = runCatching {
+    private fun decodeSampledOriented(bytes: ByteArray, maxEdgePx: Int): ImageBitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
@@ -124,8 +130,42 @@ class MediaBitmapStore(
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
         }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        applyExifOrientation(rawBitmap, orientation).asImageBitmap()
     }.getOrNull()
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap) {
+            bitmap.recycle()
+        }
+        return rotated
+    }
 
     companion object {
         const val CACHE_CLEARED_HANDLE = -1

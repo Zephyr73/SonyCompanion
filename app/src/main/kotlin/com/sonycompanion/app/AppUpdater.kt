@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -175,13 +176,14 @@ object AppUpdater {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buf)
                             if (read < 0) break
-                            if (read == 0) continue
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            if (total > 0L) {
-                                onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
-                            } else {
-                                onProgress(null)
+                            if (read > 0) {
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                if (total > 0L) {
+                                    onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                                } else {
+                                    onProgress(null)
+                                }
                             }
                         }
                     }
@@ -265,13 +267,13 @@ object AppUpdater {
     fun buildUnknownSourcesSettingsIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}"),
+            "package:${context.packageName}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun buildUninstallCurrentIntent(context: Context): Intent =
         Intent(
             Intent.ACTION_DELETE,
-            Uri.parse("package:${context.packageName}"),
+            "package:${context.packageName}".toUri(),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     suspend fun installApkWithPackageInstaller(
@@ -403,8 +405,8 @@ object AppUpdater {
     private fun openHttpsWithRedirects(startUrl: String, maxHops: Int = 5): HttpsURLConnection {
         var currentUrl = startUrl
         repeat(maxHops) {
-            if (!currentUrl.startsWith("https://", ignoreCase = true)) {
-                error("Refusing non-HTTPS update URL")
+            if (!isTrustedGithubUrl(currentUrl)) {
+                error("Refusing untrusted or non-HTTPS update URL")
             }
             val conn = (URL(currentUrl).openConnection() as HttpsURLConnection).apply {
                 instanceFollowRedirects = false
