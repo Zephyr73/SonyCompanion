@@ -23,6 +23,9 @@ interface CreativeLookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entities: List<CreativeLookPresetEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(entities: List<CreativeLookPresetEntity>)
+
     @Query("DELETE FROM creative_look_presets WHERE id = :id")
     suspend fun deleteById(id: String)
 }

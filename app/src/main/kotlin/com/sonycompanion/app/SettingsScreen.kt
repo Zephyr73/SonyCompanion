@@ -344,6 +344,13 @@ fun SettingsAndDiagnosticsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                if (presetCount > 0) {
+                                    AlphaButton(
+                                        text = "Export Looks ($presetCount)",
+                                        icon = Icons.Default.UploadFile,
+                                        onClick = { exportPresetsLauncher.launch("sonycompanion-looks-backup.json") },
+                                    )
+                                }
                                 AlphaButton(
                                     text = "Save APK to Downloads",
                                     icon = Icons.Default.Download,

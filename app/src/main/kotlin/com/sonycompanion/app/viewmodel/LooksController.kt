@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import com.sonycompanion.app.CreativeLooksUiState
 import com.sonycompanion.app.LookApplyTarget
+import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.core.database.CreativeLookDao
 import com.sonycompanion.core.database.CreativeLookPresetEntity
 import com.sonycompanion.core.database.PresetBackupCodec
@@ -24,6 +25,28 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
+ * Seeds missing starter presets without ever deleting or overwriting user-saved presets.
+ */
+internal suspend fun syncStarterPresets(
+    lookDao: CreativeLookDao,
+    preferencesStore: CameraPreferencesStore,
+    defaults: List<CreativeLookPreset>,
+    currentVersion: Int,
+) {
+    if (defaults.isEmpty()) return
+    val starterVersion = preferencesStore.getStarterPresetsVersion()
+    if (starterVersion >= currentVersion) return
+    val existingIds = lookDao.getAll().mapTo(HashSet()) { it.id }
+    val missing = defaults
+        .filter { it.id !in existingIds }
+        .map { CreativeLookPresetEntity.fromModel(it) }
+    if (missing.isNotEmpty()) {
+        lookDao.insertMissing(missing)
+    }
+    preferencesStore.setStarterPresetsVersion(currentVersion)
+}
+
+/**
  * Owns Creative Look presets, starter seeding, JSON backup/restore, and camera look apply/revert/import.
  */
 internal class LooksController(
@@ -41,27 +64,25 @@ internal class LooksController(
 
     fun seedStarterPresetsIfNeeded() {
         host.scope.launch {
-            val defaults = StarterPresets.defaults()
-            val existing = lookDao.getAll()
-            if (defaults.isEmpty()) {
-                existing
-                    .filter { it.isStarter || it.id in StarterPresets.legacyStarterIds }
-                    .forEach { lookDao.deleteById(it.id) }
-                return@launch
-            }
-            val hasLegacyStarters = existing.any { it.id in StarterPresets.legacyStarterIds }
-            val starterVersion = host.preferencesStore.getStarterPresetsVersion()
-            if (existing.isEmpty() || hasLegacyStarters || starterVersion < StarterPresets.CURRENT_VERSION) {
-                StarterPresets.legacyStarterIds.forEach { lookDao.deleteById(it) }
-                lookDao.upsertAll(defaults.map { CreativeLookPresetEntity.fromModel(it) })
-                host.preferencesStore.setStarterPresetsVersion(StarterPresets.CURRENT_VERSION)
-            }
+            syncStarterPresets(
+                lookDao = lookDao,
+                preferencesStore = host.preferencesStore,
+                defaults = StarterPresets.defaults(),
+                currentVersion = StarterPresets.CURRENT_VERSION,
+            )
         }
     }
 
     fun savePreset(preset: CreativeLookPreset) {
         host.scope.launch {
-            lookDao.upsert(CreativeLookPresetEntity.fromModel(preset.copy(updatedAtEpochMs = System.currentTimeMillis())))
+            lookDao.upsert(
+                CreativeLookPresetEntity.fromModel(
+                    preset.copy(
+                        isStarter = false,
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                    ),
+                ),
+            )
         }
     }
 

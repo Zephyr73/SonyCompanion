@@ -27,7 +27,10 @@ val githubRepo = providers.gradleProperty("GITHUB_REPO")
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.isFile) {
-        keystorePropsFile.inputStream().use(::load)
+        keystorePropsFile.readText(Charsets.UTF_8)
+            .removePrefix("\uFEFF")
+            .reader()
+            .use(::load)
     }
 }
 val releaseStoreFilePath = keystoreProps.getProperty("storeFile")

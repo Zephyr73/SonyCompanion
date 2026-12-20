@@ -57,6 +57,7 @@ import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
+import kotlin.math.roundToInt
 
 private enum class LookFilterMode {
     ALL,
@@ -457,7 +458,11 @@ private fun LookPresetRow(
     val wbSpec = remember(preset) {
         val ab = preset.wbShiftAmberBlue
         val gm = preset.wbShiftGreenMagenta
-        val shift = if (ab != 0 || gm != 0) " A${signed(ab)} G${signed(gm)}" else ""
+        val shiftParts = listOfNotNull(
+            ab.takeIf { it != 0.0 }?.let { CreativeLookPreset.formatAbShift(it) },
+            gm.takeIf { it != 0.0 }?.let { CreativeLookPreset.formatGmShift(it) },
+        )
+        val shift = if (shiftParts.isNotEmpty()) " ${shiftParts.joinToString(" ")}" else ""
         when (val wb = preset.effectiveWbMode) {
             WhiteBalanceMode.KEEP_CAMERA -> "Keep Camera"
             WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K$shift"
@@ -798,8 +803,38 @@ fun CreativeLookEditorDialog(
                 )
             }
             if (wbMode != WhiteBalanceMode.KEEP_CAMERA) {
-                AlphaSlider("WB Amber–Blue", wbAb, -7..7) { wbAb = it }
-                AlphaSlider("WB Green–Magenta", wbGm, -7..7) { wbGm = it }
+                val abTicks = (wbAb / CreativeLookPreset.WB_AB_STEP).roundToInt().coerceIn(-14, 14)
+                AlphaSlider(
+                    label = "WB Amber–Blue",
+                    value = abTicks,
+                    range = -14..14,
+                    showStepButtons = true,
+                    valueFormatter = {
+                        CreativeLookPreset.formatAbShift(it * CreativeLookPreset.WB_AB_STEP, zeroLabel = "0")
+                    },
+                    onValueChange = {
+                        wbAb = CreativeLookPreset.snapShift(
+                            it * CreativeLookPreset.WB_AB_STEP,
+                            CreativeLookPreset.WB_AB_STEP,
+                        )
+                    },
+                )
+                val gmTicks = (wbGm / CreativeLookPreset.WB_GM_STEP).roundToInt().coerceIn(-28, 28)
+                AlphaSlider(
+                    label = "WB Green–Magenta",
+                    value = gmTicks,
+                    range = -28..28,
+                    showStepButtons = true,
+                    valueFormatter = {
+                        CreativeLookPreset.formatGmShift(it * CreativeLookPreset.WB_GM_STEP, zeroLabel = "0")
+                    },
+                    onValueChange = {
+                        wbGm = CreativeLookPreset.snapShift(
+                            it * CreativeLookPreset.WB_GM_STEP,
+                            CreativeLookPreset.WB_GM_STEP,
+                        )
+                    },
+                )
             }
 
             AlphaInputField(

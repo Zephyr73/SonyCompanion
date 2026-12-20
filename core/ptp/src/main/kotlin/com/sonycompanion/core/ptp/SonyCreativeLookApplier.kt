@@ -4,7 +4,7 @@ import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
-import kotlin.math.roundToInt
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 data class CreativeLookPropMap(
@@ -262,8 +262,8 @@ object SonyCreativeLookApplier {
             clarity = 0,
             wbMode = WhiteBalanceMode.AWB,
             includeWhiteBalance = true,
-            wbShiftAmberBlue = 0,
-            wbShiftGreenMagenta = 0,
+            wbShiftAmberBlue = 0.0,
+            wbShiftGreenMagenta = 0.0,
         )
         return applyPreset(transport, neutral, capturePrevious = false)
     }
@@ -281,8 +281,8 @@ object SonyCreativeLookApplier {
         val detectedWbMode = WhiteBalanceMode.fromPtpCode(map.whiteBalance?.currentValue)
             ?: WhiteBalanceMode.KEEP_CAMERA
         val kelvin = map.colorTemp?.currentValue?.toInt()?.takeIf { it in 2500..9900 } ?: 5500
-        val ab = decodeFilterShift(map.abFilter)
-        val gm = decodeFilterShift(map.gmFilter)
+        val ab = decodeFilterShift(map.abFilter, CreativeLookPreset.WB_AB_STEP)
+        val gm = decodeFilterShift(map.gmFilter, CreativeLookPreset.WB_GM_STEP)
         return CreativeLookPreset(
             name = "Previous Camera Look (${base.code})",
             baseLook = base,
@@ -320,13 +320,13 @@ object SonyCreativeLookApplier {
         return (min + (((clamped - min).toDouble() / step).roundToLong() * step)).coerceIn(min, max)
     }
 
-    internal fun encodeFilterShift(desc: SonyExtPropDesc, shift: Int): Long {
-        val clamped = shift.coerceIn(-7, 7)
-        val min = desc.minValue
-        val max = desc.maxValue
-        if (min == null || max == null || min >= max) return clamped.toLong()
+    internal fun encodeFilterShift(desc: SonyExtPropDesc, shift: Double): Long {
+        val clamped = shift.coerceIn(CreativeLookPreset.WB_SHIFT_MIN, CreativeLookPreset.WB_SHIFT_MAX)
+        val min = desc.minValue ?: desc.enumValues.minOrNull()
+        val max = desc.maxValue ?: desc.enumValues.maxOrNull()
+        if (min == null || max == null || min >= max) return clamped.roundToLong()
         val step = desc.stepValue?.takeIf { it > 1L }
-        return if (min < 0L && min == -max) {
+        val encoded = if (min < 0L && min == -max) {
             var scaled = (clamped * (max / 7.0)).roundToLong().coerceIn(min, max)
             if (step != null) {
                 scaled = ((scaled.toDouble() / step).roundToLong() * step).coerceIn(min, max)
@@ -335,30 +335,41 @@ object SonyCreativeLookApplier {
         } else if (min >= 0L) {
             val mid = (min + max) / 2.0
             val halfSpan = (max - min) / 2.0
-            var encoded = (mid + (clamped / 7.0) * halfSpan).roundToLong().coerceIn(min, max)
+            var value = (mid + (clamped / 7.0) * halfSpan).roundToLong().coerceIn(min, max)
             if (step != null) {
-                encoded = (min + (((encoded - min).toDouble() / step).roundToLong() * step)).coerceIn(min, max)
+                value = (min + (((value - min).toDouble() / step).roundToLong() * step)).coerceIn(min, max)
             }
-            encoded
+            value
         } else {
-            clamped.toLong().coerceIn(min, max)
+            clamped.roundToLong().coerceIn(min, max)
+        }
+        return if (desc.enumValues.isNotEmpty() && encoded !in desc.enumValues) {
+            desc.enumValues.minByOrNull { abs(it - encoded) } ?: encoded
+        } else {
+            encoded
         }
     }
 
-    internal fun decodeFilterShift(desc: SonyExtPropDesc?): Int {
-        val raw = desc?.currentValue ?: return 0
-        val min = desc.minValue
-        val max = desc.maxValue
-        if (min == null || max == null || min >= max) return raw.toInt().coerceIn(-7, 7)
-        return if (min < 0L && min == -max) {
-            (raw.toDouble() / (max / 7.0)).roundToInt().coerceIn(-7, 7)
+    internal fun decodeFilterShift(
+        desc: SonyExtPropDesc?,
+        stepIncrement: Double = CreativeLookPreset.WB_AB_STEP,
+    ): Double {
+        val raw = desc?.currentValue ?: return 0.0
+        val min = desc.minValue ?: desc.enumValues.minOrNull()
+        val max = desc.maxValue ?: desc.enumValues.maxOrNull()
+        if (min == null || max == null || min >= max) {
+            return CreativeLookPreset.snapShift(raw.toDouble(), stepIncrement)
+        }
+        val decoded = if (min < 0L && min == -max) {
+            raw.toDouble() / (max / 7.0)
         } else if (min >= 0L) {
             val mid = (min + max) / 2.0
             val halfSpan = (max - min) / 2.0
-            (((raw - mid) / halfSpan) * 7.0).roundToInt().coerceIn(-7, 7)
+            ((raw - mid) / halfSpan) * 7.0
         } else {
-            raw.toInt().coerceIn(-7, 7)
+            raw.toDouble()
         }
+        return CreativeLookPreset.snapShift(decoded, stepIncrement)
     }
 
     fun resolveMap(props: List<SonyExtPropDesc>): CreativeLookPropMap {

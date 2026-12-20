@@ -2,6 +2,18 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [0.1.29] - 2026-12-20
+
+### Fixed
+- **Creative Look Preset Preservation Across App Updates**:
+  - Stopped `LooksController.seedStarterPresetsIfNeeded()` from deleting existing `isStarter` or legacy starter presets on launch/update when `StarterPresets.defaults()` is empty, and switched non-empty starter seeding to insert only missing preset IDs (`OnConflictStrategy.IGNORE`) instead of overwriting existing user-modified presets.
+  - Marked user-edited presets with `isStarter = false` in `LooksController.savePreset()`.
+  - Added a one-tap **Export Looks** action directly inside the Settings signing-mismatch card so one-time signature transitions don't require hunting for backup export.
+
+### Changed
+- **Fine-Grained White Balance Shift Increments (`0.5` A–B / `0.25` G–M)**:
+  - Updated `CreativeLookPreset`, Room database schema v3 (`MIGRATION_2_3` preserving existing presets), `SonyCreativeLookApplier`, `SonyLookColorPreview`, and `CreativeLookEditorDialog` to store and apply `wbShiftAmberBlue` in `0.5` steps (`B7` to `A7`) and `wbShiftGreenMagenta` in `0.25` steps (`G7` to `M7`), with `-` / `+` fine-step nudge buttons on both WB sliders.
+
 ## [0.1.28] - 2026-12-18
 
 ### Changed
