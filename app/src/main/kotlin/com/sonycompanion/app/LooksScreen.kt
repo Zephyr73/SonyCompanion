@@ -172,7 +172,7 @@ fun CreativeLooksScreen(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 AlphaSegmentedToggle(
-                    options = listOf("CREATIVE LOOKS", "PICTURE PROFILES"),
+                    options = persistentListOf("CREATIVE LOOKS", "PICTURE PROFILES"),
                     selectedIndex = if (isProfiles) 1 else 0,
                     onSelect = { idx ->
                         val next = if (idx == 0) LooksSection.CREATIVE_LOOKS else LooksSection.PICTURE_PROFILES
@@ -1126,8 +1126,8 @@ fun CreativeLookEditorDialog(
     var clarity by remember(initial.id) { mutableIntStateOf(initial.clarity) }
     var wbMode by remember(initial.id) { mutableStateOf(initial.effectiveWbMode) }
     var wbKelvin by remember(initial.id) { mutableIntStateOf(initial.whiteBalanceKelvin) }
-    var wbAb by remember(initial.id) { mutableIntStateOf(initial.wbShiftAmberBlue) }
-    var wbGm by remember(initial.id) { mutableIntStateOf(initial.wbShiftGreenMagenta) }
+    var wbAb by remember(initial.id) { mutableStateOf(initial.wbShiftAmberBlue) }
+    var wbGm by remember(initial.id) { mutableStateOf(initial.wbShiftGreenMagenta) }
     var notes by remember(initial.id) { mutableStateOf(initial.notes) }
 
     val livePreset = initial.copy(

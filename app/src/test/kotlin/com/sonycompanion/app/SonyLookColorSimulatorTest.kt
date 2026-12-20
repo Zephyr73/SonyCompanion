@@ -57,8 +57,8 @@ class SonyLookColorSimulatorTest {
             fade = -5,
             sharpnessRange = 99,
             whiteBalanceKelvin = 12000,
-            wbShiftAmberBlue = -20,
-            wbShiftGreenMagenta = 20,
+            wbShiftAmberBlue = -20.0,
+            wbShiftGreenMagenta = 20.0,
         ).clamped()
 
         assertEquals(9, outOfBounds.contrast)
@@ -66,7 +66,7 @@ class SonyLookColorSimulatorTest {
         assertEquals(0, outOfBounds.fade)
         assertEquals(5, outOfBounds.sharpnessRange)
         assertEquals(9900, outOfBounds.whiteBalanceKelvin)
-        assertEquals(-7, outOfBounds.wbShiftAmberBlue)
-        assertEquals(7, outOfBounds.wbShiftGreenMagenta)
+        assertEquals(-7.0, outOfBounds.wbShiftAmberBlue, 1e-6)
+        assertEquals(7.0, outOfBounds.wbShiftGreenMagenta, 1e-6)
     }
 }

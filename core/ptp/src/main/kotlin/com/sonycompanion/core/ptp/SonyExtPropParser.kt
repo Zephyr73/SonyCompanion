@@ -159,8 +159,8 @@ object SonyExtPropParser {
         if (buf.remaining() < 2) return emptyList()
         val count = buf.short.toInt() and 0xFFFF
         val values = ArrayList<Long>(count)
-        for (i in 0 until count) {
-            val v = readPropValue(buf, dataType) ?: break
+        repeat(count) {
+            val v = readPropValue(buf, dataType) ?: return values
             values.add(v.scalar)
         }
         return values
@@ -189,7 +189,7 @@ object SonyExtPropParser {
                     val count = buf.int
                     val elemType = dataType and 0x0FFF
                     val elements = ArrayList<Long>(count.coerceAtLeast(0))
-                    for (i in 0 until count) {
+                    repeat(count) {
                         val v = readPropValue(buf, elemType) ?: return null
                         elements.add(v.scalar)
                     }
