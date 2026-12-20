@@ -85,6 +85,7 @@ import java.util.Locale
 fun SettingsAndDiagnosticsScreen(
     modifier: Modifier = Modifier,
     presetCount: Int,
+    profileCount: Int = 0,
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
     bleConnection: BleConnectionState,
@@ -159,7 +160,7 @@ fun SettingsAndDiagnosticsScreen(
                         out.write(payload.toByteArray(Charsets.UTF_8))
                     } ?: error("Unable to open destination file")
                 }.onSuccess {
-                    onShowBanner("Exported $presetCount Creative Look preset(s).")
+                    onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
                 }.onFailure { err ->
                     onShowBanner("Export failed: ${err.message}")
                 }
@@ -285,9 +286,9 @@ fun SettingsAndDiagnosticsScreen(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AlphaSectionLabel("Creative Looks Library")
+                    AlphaSectionLabel("Looks & Profiles Library")
                     Text(
-                        text = "$presetCount preset(s) saved locally on this device.",
+                        text = "$presetCount look(s) and $profileCount picture profile(s) saved locally on this device.",
                         fontSize = 13.sp,
                         color = SonyAlphaPalette.TextMuted,
                     )
@@ -789,7 +790,7 @@ private fun AdvancedDiagnosticsView(
                     ) {
                         AlphaButton(text = "Inspect USB", icon = Icons.Default.Usb, onClick = onInspectUsb)
                         AlphaButton(text = "Query USB PTP", onClick = onQueryUsbPtp)
-                        AlphaButton(text = "Probe USB 0x9209", onClick = onProbePcRemote)
+                        AlphaButton(text = "Dump USB 0x9209", onClick = onProbePcRemote)
                         AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, onClick = onProbeUsbSd)
                     }
                     val usbCombined = remember(diagnostics.entries, diagnostics.usbLog) {
@@ -825,7 +826,7 @@ private fun AdvancedDiagnosticsView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        AlphaButton(text = "Probe Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
+                        AlphaButton(text = "Dump Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
                         AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, onClick = onProbeWifiSd)
                         AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = onClearThumbnailCache)
                     }

@@ -173,8 +173,9 @@ data class CreativeLookBackupBundle(
     val cameraModel: String = "Sony Camera",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val presets: List<CreativeLookPreset>,
+    val pictureProfiles: List<PictureProfilePreset> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }

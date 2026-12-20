@@ -2,6 +2,22 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Picture Profiles Support (`0xD23F`) & Looks Toggle**:
+  - Added a **CREATIVE LOOKS / PICTURE PROFILES** toggle on the **Looks** screen, reusing shared card shells, spec cells, filter bars, empty states, confirmation/connection modals, and the White Balance editor section.
+  - Added `PictureProfileSlot` (`Off`, `PP1`–`PP11`, `PPLUT1`–`PPLUT4`), `PictureProfilePreset`, Room DB schema v4 (`MIGRATION_3_4` adding `picture_profile_presets`), and v3 JSON backup support (preserving v1/v2 backup import compatibility).
+  - Added `SonyPictureProfileApplier` with camera-side availability checks (`evaluateAvailability`) that explain exact blockers before/after writing: active movie recording (`0xD21F`), Auto/Auto+/Movie Auto/S&Q Auto modes (`0xD201`/`0x500E`), `PPLUT1–4` in still mode, missing or locked/disabled `0xD23F` (with guidance on Log Shooting Setting, HLG Still Image, Scene/USB Streaming/Playback, and card writes), omitted/unadvertised slots (e.g., `PP7–9` on α6700), ISO 15740 write rejection codes, and silent-ignore verification.
+  - Expanded USB/Wi-Fi `0x9209` diagnostics (`Dump USB 0x9209` / `Dump Wi-Fi 0x9209`) to print full property metadata (including array values) and Picture Profile readiness.
+  - Added `SonyPictureProfileApplierTest` and v3 round-trip coverage in `PresetBackupCodecTest`.
+
+### Changed
+- **Shared White Balance Applier & Controller Refactor**:
+  - Extracted `SonyWhiteBalanceApplier` from `SonyCreativeLookApplier` so both Creative Looks and Picture Profiles enforce Sony's `0x5005` → 80 ms → re-fetch `0x9209` → `0xD20F` / `0xD21C` / `0xD210` sequence from a single implementation.
+  - Consolidated USB/Wi-Fi execution inside `LooksController` behind a shared `executeCameraOp` helper.
+  - Preserved array elements inside `SonyExtPropParser` (`arrayValues`) for full diagnostic visibility.
+
 ## [0.1.29] - 2026-12-20
 
 ### Fixed

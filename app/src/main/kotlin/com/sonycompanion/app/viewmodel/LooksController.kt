@@ -5,13 +5,16 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import com.sonycompanion.app.CreativeLooksUiState
 import com.sonycompanion.app.LookApplyTarget
+import com.sonycompanion.app.LooksSection
 import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.core.database.CreativeLookDao
 import com.sonycompanion.core.database.CreativeLookPresetEntity
+import com.sonycompanion.core.database.PictureProfileDao
+import com.sonycompanion.core.database.PictureProfilePresetEntity
 import com.sonycompanion.core.database.PresetBackupCodec
 import com.sonycompanion.core.database.StarterPresets
 import com.sonycompanion.core.model.CreativeLookPreset
-import com.sonycompanion.core.ptp.ApplyPresetResult
+import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,13 +50,19 @@ internal suspend fun syncStarterPresets(
 }
 
 /**
- * Owns Creative Look presets, starter seeding, JSON backup/restore, and camera look apply/revert/import.
+ * Owns both Creative Look and Picture Profile presets, JSON backup/restore, and camera apply/revert/import
+ * operations through a single shared USB/Wi-Fi execution path.
  */
 internal class LooksController(
     private val host: CameraSessionHost,
     private val lookDao: CreativeLookDao,
+    private val pictureProfileDao: PictureProfileDao,
 ) {
     val presets: StateFlow<List<CreativeLookPreset>> = lookDao.observeAll()
+        .map { entities -> entities.map { it.toModel() } }
+        .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val pictureProfiles: StateFlow<List<PictureProfilePreset>> = pictureProfileDao.observeAll()
         .map { entities -> entities.map { it.toModel() } }
         .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -61,6 +70,10 @@ internal class LooksController(
     val state: StateFlow<CreativeLooksUiState> = _state.asStateFlow()
 
     private var lookJob: Job? = null
+
+    fun setActiveSection(section: LooksSection) {
+        _state.update { it.copy(activeSection = section, statusText = "", profileBlocker = null) }
+    }
 
     fun seedStarterPresetsIfNeeded() {
         host.scope.launch {
@@ -72,6 +85,8 @@ internal class LooksController(
             )
         }
     }
+
+    // --- Creative Look Library ---
 
     fun savePreset(preset: CreativeLookPreset) {
         host.scope.launch {
@@ -91,20 +106,55 @@ internal class LooksController(
     }
 
     fun deletePreset(id: String) {
-        host.scope.launch {
-            lookDao.deleteById(id)
-        }
+        host.scope.launch { lookDao.deleteById(id) }
     }
 
     fun duplicatePreset(preset: CreativeLookPreset) {
-        val copy = preset.copy(
-            id = UUID.randomUUID().toString(),
-            name = "${preset.name} (Copy)",
-            isStarter = false,
-            updatedAtEpochMs = System.currentTimeMillis(),
+        savePreset(
+            preset.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${preset.name} (Copy)",
+                isStarter = false,
+                updatedAtEpochMs = System.currentTimeMillis(),
+            ),
         )
-        savePreset(copy)
     }
+
+    // --- Picture Profile Library ---
+
+    fun savePictureProfile(profile: PictureProfilePreset) {
+        host.scope.launch {
+            pictureProfileDao.upsert(
+                PictureProfilePresetEntity.fromModel(
+                    profile.copy(
+                        isStarter = false,
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun togglePictureProfileFavorite(profile: PictureProfilePreset) {
+        savePictureProfile(profile.copy(isFavorite = !profile.isFavorite))
+    }
+
+    fun deletePictureProfile(id: String) {
+        host.scope.launch { pictureProfileDao.deleteById(id) }
+    }
+
+    fun duplicatePictureProfile(profile: PictureProfilePreset) {
+        savePictureProfile(
+            profile.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${profile.name} (Copy)",
+                isStarter = false,
+                updatedAtEpochMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    // --- Shared Target / Status ---
 
     fun setLookApplyTarget(target: LookApplyTarget) {
         _state.update { it.copy(applyTarget = target) }
@@ -114,69 +164,44 @@ internal class LooksController(
         _state.update { it.copy(statusText = "") }
     }
 
+    fun clearProfileBlocker() {
+        _state.update { it.copy(profileBlocker = null) }
+    }
+
+    // --- Creative Look Camera Operations ---
+
     fun probeCreativeLookOnCamera() {
-        host.closeMediaSessionIfOpen()
-        val target = _state.value.applyTarget
-        if (target == LookApplyTarget.USB) {
-            host.refreshUsbDeviceState()
-            val sonyDev = host.usbProbe.findFirstSonyDevice()
-            if (sonyDev == null) {
-                _state.update { it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.") }
-                return
-            }
-            val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-            if (!usbManager.hasPermission(sonyDev)) {
-                _state.update { it.copy(statusText = "Waiting for USB permission…") }
-                host.requestUsbPermission(
-                    usbManager = usbManager,
-                    device = sonyDev,
-                    onGranted = { probeCreativeLookOnCamera() },
-                    onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
-                )
-                return
-            }
-            lookJob?.cancel()
-            lookJob = host.scope.launch {
-                host.prepareExclusivePtpSession()
-                _state.update { it.copy(isBusy = true, statusText = "Probing camera Creative Look properties over USB…") }
-                val res = host.usbSession.probeCreativeLookProperties(sonyDev)
+        executeCameraOp(
+            usbStartMessage = "Probing camera Creative Look properties over USB…",
+            wifiStartMessage = "Connecting over Wi-Fi to probe camera Creative Look properties…",
+            usbOp = { dev -> host.usbSession.probeCreativeLookProperties(dev) },
+            wifiOp = { cfg -> host.ptpIpSession.probeCreativeLookProperties(cfg) },
+            onSuccess = { hostLabel, text ->
                 _state.update {
                     it.copy(
                         isBusy = false,
-                        probeText = res.getOrElse { err -> "USB probe failed: ${err.message}" },
-                        statusText = if (res.isSuccess) "USB property probe complete." else "USB probe failed: ${res.exceptionOrNull()?.message}",
+                        probeText = text,
+                        statusText = if (hostLabel == "USB") "USB property probe complete." else "$hostLabel: Creative Look properties resolved.",
                     )
                 }
-            }
-        } else {
-            lookJob?.cancel()
-            lookJob = host.scope.launch {
-                host.prepareExclusivePtpSession()
-                _state.update { it.copy(isBusy = true, statusText = "Connecting over Wi-Fi to probe camera Creative Look properties…") }
-                val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
-                    _state.update { it.copy(isBusy = false, statusText = err.message ?: "Wi-Fi connection failed") }
-                    return@launch
-                }
-                val res = host.ptpIpSession.probeCreativeLookProperties(config)
+            },
+            onFailure = { label, err ->
                 _state.update {
                     it.copy(
                         isBusy = false,
-                        probeText = res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" },
-                        statusText = if (res.isSuccess) {
-                            "Wi-Fi (${config.host}): Creative Look properties resolved."
-                        } else {
-                            "Wi-Fi probe (${config.host}) failed: ${res.exceptionOrNull()?.message}"
-                        },
+                        probeText = "$label probe failed: ${err.message}",
+                        statusText = "$label probe failed: ${err.message}",
                     )
                 }
-            }
-        }
+            },
+        )
     }
 
     fun applyCreativeLookPreset(preset: CreativeLookPreset) {
         val captureBaseline = _state.value.baselineCameraLook == null
-        executeLookWrite(
-            statusMessage = "Applying '${preset.name}'…",
+        executeCameraOp(
+            usbStartMessage = "Applying '${preset.name}'…",
+            wifiStartMessage = "Applying '${preset.name}'…",
             usbOp = { dev -> host.usbSession.applyCreativeLookPreset(dev, preset, captureBaseline) },
             wifiOp = { cfg -> host.ptpIpSession.applyCreativeLookPreset(cfg, preset, captureBaseline) },
             onSuccess = { hostLabel, applied ->
@@ -185,7 +210,7 @@ internal class LooksController(
                         isBusy = false,
                         lastAppliedPresetId = preset.id,
                         baselineCameraLook = current.baselineCameraLook ?: applied.previousCameraLook,
-                        statusText = if (hostLabel != null) "$hostLabel: ${applied.summary}" else applied.summary,
+                        statusText = "$hostLabel: ${applied.summary}",
                     )
                 }
             },
@@ -194,8 +219,9 @@ internal class LooksController(
 
     fun revertCameraLook() {
         val baseline = _state.value.baselineCameraLook ?: return
-        executeLookWrite(
-            statusMessage = "Reverting camera to '${baseline.name}'…",
+        executeCameraOp(
+            usbStartMessage = "Reverting camera to '${baseline.name}'…",
+            wifiStartMessage = "Reverting camera to '${baseline.name}'…",
             usbOp = { dev -> host.usbSession.applyCreativeLookPreset(dev, baseline, capturePrevious = false) },
             wifiOp = { cfg -> host.ptpIpSession.applyCreativeLookPreset(cfg, baseline, capturePrevious = false) },
             onSuccess = { hostLabel, applied ->
@@ -204,8 +230,7 @@ internal class LooksController(
                         isBusy = false,
                         lastAppliedPresetId = null,
                         baselineCameraLook = null,
-                        statusText = (if (hostLabel != null) "$hostLabel: " else "") +
-                            "Reverted to ${baseline.baseLook.code} (${applied.updatedCount} restored).",
+                        statusText = "$hostLabel: Reverted to ${baseline.baseLook.code} (${applied.updatedCount} restored).",
                     )
                 }
             },
@@ -213,8 +238,9 @@ internal class LooksController(
     }
 
     fun resetCreativeLookToDefaults() {
-        executeLookWrite(
-            statusMessage = "Resetting camera active look to Standard (ST / 0s)…",
+        executeCameraOp(
+            usbStartMessage = "Resetting camera active look to Standard (ST / 0s)…",
+            wifiStartMessage = "Resetting camera active look to Standard (ST / 0s)…",
             usbOp = { dev -> host.usbSession.resetCreativeLookToDefaults(dev) },
             wifiOp = { cfg -> host.ptpIpSession.resetCreativeLookToDefaults(cfg) },
             onSuccess = { hostLabel, applied ->
@@ -223,8 +249,7 @@ internal class LooksController(
                         isBusy = false,
                         lastAppliedPresetId = null,
                         baselineCameraLook = null,
-                        statusText = (if (hostLabel != null) "$hostLabel: " else "") +
-                            "Reset camera look to default ST (${applied.updatedCount} updated).",
+                        statusText = "$hostLabel: Reset camera look to default ST (${applied.updatedCount} updated).",
                     )
                 }
             },
@@ -232,89 +257,170 @@ internal class LooksController(
     }
 
     fun importCreativeLookFromCamera(onLoaded: (CreativeLookPreset) -> Unit) {
-        host.closeMediaSessionIfOpen()
-        val target = _state.value.applyTarget
-        if (target == LookApplyTarget.USB) {
-            host.refreshUsbDeviceState()
-            val sonyDev = host.usbProbe.findFirstSonyDevice()
-            if (sonyDev == null) {
-                _state.update { it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.") }
-                return
-            }
-            val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-            if (!usbManager.hasPermission(sonyDev)) {
-                _state.update { it.copy(statusText = "Waiting for USB permission…") }
-                host.requestUsbPermission(
-                    usbManager = usbManager,
-                    device = sonyDev,
-                    onGranted = { importCreativeLookFromCamera(onLoaded) },
-                    onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
-                )
-                return
-            }
-            lookJob?.cancel()
-            lookJob = host.scope.launch {
-                host.prepareExclusivePtpSession()
-                _state.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over USB…") }
-                host.usbSession.readCurrentCreativeLook(sonyDev)
-                    .onSuccess { imported ->
-                        _state.update {
-                            it.copy(
-                                isBusy = false,
-                                statusText = "Loaded active camera look: ${imported.baseLook.code} (${imported.baseLook.label})",
-                            )
-                        }
-                        onLoaded(imported)
-                    }
-                    .onFailure { err ->
-                        _state.update { it.copy(isBusy = false, statusText = "USB import failed: ${err.message}") }
-                    }
-            }
-        } else {
-            lookJob?.cancel()
-            lookJob = host.scope.launch {
-                host.prepareExclusivePtpSession()
-                _state.update { it.copy(isBusy = true, statusText = "Reading active Creative Look from camera over Wi-Fi…") }
-                val config = runCatching {
-                    host.resolveWifiPtpConfig(host.awaitTransferSettings()) { step ->
-                        _state.update { it.copy(statusText = step) }
-                    }
-                }.getOrElse { err ->
-                    _state.update { it.copy(isBusy = false, statusText = err.message ?: "Wi-Fi connection failed") }
-                    return@launch
+        executeCameraOp(
+            usbStartMessage = "Reading active Creative Look from camera over USB…",
+            wifiStartMessage = "Reading active Creative Look from camera over Wi-Fi…",
+            usbOp = { dev -> host.usbSession.readCurrentCreativeLook(dev) },
+            wifiOp = { cfg -> host.ptpIpSession.readCurrentCreativeLook(cfg) },
+            onSuccess = { hostLabel, imported ->
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        statusText = if (hostLabel == "USB") {
+                            "Loaded active camera look: ${imported.baseLook.code} (${imported.baseLook.label})"
+                        } else {
+                            "$hostLabel: Loaded active ${imported.baseLook.code} look."
+                        },
+                    )
                 }
-                host.ptpIpSession.readCurrentCreativeLook(config)
-                    .onSuccess { imported ->
-                        _state.update {
-                            it.copy(
-                                isBusy = false,
-                                statusText = "Wi-Fi (${config.host}): Loaded active ${imported.baseLook.code} look.",
-                            )
-                        }
-                        onLoaded(imported)
-                    }
-                    .onFailure { err ->
-                        host.invalidateResolvedWifiHost()
-                        _state.update { it.copy(isBusy = false, statusText = "Wi-Fi (${config.host}) import failed: ${err.message}") }
-                    }
-            }
-        }
+                onLoaded(imported)
+            },
+        )
     }
 
+    // --- Picture Profile Camera Operations ---
+
+    fun applyPictureProfilePreset(profile: PictureProfilePreset) {
+        val captureBaseline = _state.value.baselineCameraProfile == null
+        executeCameraOp(
+            usbStartMessage = "Applying '${profile.name}' (${profile.slot.code})…",
+            wifiStartMessage = "Applying '${profile.name}' (${profile.slot.code})…",
+            usbOp = { dev -> host.usbSession.applyPictureProfilePreset(dev, profile, captureBaseline) },
+            wifiOp = { cfg -> host.ptpIpSession.applyPictureProfilePreset(cfg, profile, captureBaseline) },
+            onSuccess = { hostLabel, applied ->
+                val blocker = applied.blocker
+                _state.update { current ->
+                    if (blocker != null) {
+                        current.copy(
+                            isBusy = false,
+                            profileBlocker = blocker,
+                            statusText = "$hostLabel: ${blocker.toSummary()}",
+                        )
+                    } else {
+                        val noteSuffix = if (applied.infoNotes.isNotEmpty()) " • ${applied.infoNotes.first()}" else ""
+                        current.copy(
+                            isBusy = false,
+                            lastAppliedProfileId = profile.id,
+                            baselineCameraProfile = current.baselineCameraProfile ?: applied.previousCameraProfile,
+                            profileBlocker = null,
+                            statusText = "$hostLabel: ${applied.summary}$noteSuffix",
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    fun revertCameraProfile() {
+        val baseline = _state.value.baselineCameraProfile ?: return
+        executeCameraOp(
+            usbStartMessage = "Reverting camera to '${baseline.slot.code}'…",
+            wifiStartMessage = "Reverting camera to '${baseline.slot.code}'…",
+            usbOp = { dev -> host.usbSession.applyPictureProfilePreset(dev, baseline, capturePrevious = false) },
+            wifiOp = { cfg -> host.ptpIpSession.applyPictureProfilePreset(cfg, baseline, capturePrevious = false) },
+            onSuccess = { hostLabel, applied ->
+                val blocker = applied.blocker
+                _state.update { current ->
+                    if (blocker != null) {
+                        current.copy(
+                            isBusy = false,
+                            profileBlocker = blocker,
+                            statusText = "$hostLabel: ${blocker.toSummary()}",
+                        )
+                    } else {
+                        current.copy(
+                            isBusy = false,
+                            lastAppliedProfileId = null,
+                            baselineCameraProfile = null,
+                            profileBlocker = null,
+                            statusText = "$hostLabel: Reverted Picture Profile to ${baseline.slot.code} (${applied.updatedCount} restored).",
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    fun resetPictureProfileToOff() {
+        executeCameraOp(
+            usbStartMessage = "Turning Picture Profile Off (Creative Look enabled)…",
+            wifiStartMessage = "Turning Picture Profile Off (Creative Look enabled)…",
+            usbOp = { dev -> host.usbSession.resetPictureProfileToOff(dev) },
+            wifiOp = { cfg -> host.ptpIpSession.resetPictureProfileToOff(cfg) },
+            onSuccess = { hostLabel, applied ->
+                val blocker = applied.blocker
+                _state.update { current ->
+                    if (blocker != null) {
+                        current.copy(
+                            isBusy = false,
+                            profileBlocker = blocker,
+                            statusText = "$hostLabel: ${blocker.toSummary()}",
+                        )
+                    } else {
+                        current.copy(
+                            isBusy = false,
+                            lastAppliedProfileId = null,
+                            baselineCameraProfile = null,
+                            profileBlocker = null,
+                            statusText = "$hostLabel: Turned Picture Profile Off & WB to AWB (${applied.updatedCount} updated).",
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    fun importPictureProfileFromCamera(onLoaded: (PictureProfilePreset) -> Unit) {
+        executeCameraOp(
+            usbStartMessage = "Reading active Picture Profile from camera over USB…",
+            wifiStartMessage = "Reading active Picture Profile from camera over Wi-Fi…",
+            usbOp = { dev -> host.usbSession.readCurrentPictureProfile(dev) },
+            wifiOp = { cfg -> host.ptpIpSession.readCurrentPictureProfile(cfg) },
+            onSuccess = { hostLabel, imported ->
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        profileBlocker = null,
+                        statusText = "$hostLabel: Loaded active Picture Profile ${imported.slot.code} (${imported.slot.label}).",
+                    )
+                }
+                onLoaded(imported)
+            },
+        )
+    }
+
+    // --- Backup Export / Import ---
+
     suspend fun exportBackupJson(): String {
-        val current = lookDao.getAll().map { it.toModel() }
+        val currentLooks = lookDao.getAll().map { it.toModel() }
+        val currentProfiles = pictureProfileDao.getAll().map { it.toModel() }
         val model = host.bleConnector.state.value.cameraModel
             ?: host.getConnectionSnapshot().savedCameraName
             ?: "Sony Camera"
-        return PresetBackupCodec.encode(current, cameraModel = model)
+        return PresetBackupCodec.encode(
+            presets = currentLooks,
+            pictureProfiles = currentProfiles,
+            cameraModel = model,
+        )
     }
 
     fun importBackupJson(rawJson: String) {
         host.scope.launch {
             PresetBackupCodec.decode(rawJson)
                 .onSuccess { bundle ->
-                    lookDao.upsertAll(bundle.presets.map { CreativeLookPresetEntity.fromModel(it) })
-                    host.showStatusBanner("Imported ${bundle.presets.size} Creative Look preset(s).")
+                    if (bundle.presets.isNotEmpty()) {
+                        lookDao.upsertAll(bundle.presets.map { CreativeLookPresetEntity.fromModel(it) })
+                    }
+                    if (bundle.pictureProfiles.isNotEmpty()) {
+                        pictureProfileDao.upsertAll(bundle.pictureProfiles.map { PictureProfilePresetEntity.fromModel(it) })
+                    }
+                    val parts = buildList {
+                        add("${bundle.presets.size} Creative Look(s)")
+                        if (bundle.pictureProfiles.isNotEmpty()) {
+                            add("${bundle.pictureProfiles.size} Picture Profile(s)")
+                        }
+                    }
+                    host.showStatusBanner("Imported ${parts.joinToString(" and ")}.")
                 }
                 .onFailure { err ->
                     host.showStatusBanner("Import failed: ${err.message}")
@@ -322,11 +428,15 @@ internal class LooksController(
         }
     }
 
-    private fun executeLookWrite(
-        statusMessage: String,
-        usbOp: suspend (UsbDevice) -> Result<ApplyPresetResult>,
-        wifiOp: suspend (WifiPtpConfig) -> Result<ApplyPresetResult>,
-        onSuccess: (hostLabel: String?, result: ApplyPresetResult) -> Unit,
+    // --- Shared USB / Wi-Fi Camera Execution Helper ---
+
+    private fun <T> executeCameraOp(
+        usbStartMessage: String,
+        wifiStartMessage: String,
+        usbOp: suspend (UsbDevice) -> Result<T>,
+        wifiOp: suspend (WifiPtpConfig) -> Result<T>,
+        onSuccess: (hostLabel: String, result: T) -> Unit,
+        onFailure: ((hostLabel: String, error: Throwable) -> Unit)? = null,
     ) {
         host.closeMediaSessionIfOpen()
         val target = _state.value.applyTarget
@@ -342,10 +452,16 @@ internal class LooksController(
                 lookJob?.cancel()
                 lookJob = host.scope.launch {
                     host.prepareExclusivePtpSession()
-                    _state.update { it.copy(isBusy = true, statusText = statusMessage) }
+                    _state.update { it.copy(isBusy = true, profileBlocker = null, statusText = usbStartMessage) }
                     usbOp(sonyDev)
                         .onSuccess { onSuccess("USB", it) }
-                        .onFailure { err -> _state.update { it.copy(isBusy = false, statusText = "USB error: ${err.message}") } }
+                        .onFailure { err ->
+                            if (onFailure != null) {
+                                onFailure("USB", err)
+                            } else {
+                                _state.update { it.copy(isBusy = false, statusText = "USB error: ${err.message}") }
+                            }
+                        }
                 }
                 Unit
             }
@@ -364,7 +480,7 @@ internal class LooksController(
             lookJob?.cancel()
             lookJob = host.scope.launch {
                 host.prepareExclusivePtpSession()
-                _state.update { it.copy(isBusy = true, statusText = statusMessage) }
+                _state.update { it.copy(isBusy = true, profileBlocker = null, statusText = wifiStartMessage) }
                 val config = runCatching {
                     host.resolveWifiPtpConfig(host.awaitTransferSettings()) { step ->
                         _state.update { it.copy(statusText = step) }
@@ -373,11 +489,16 @@ internal class LooksController(
                     _state.update { it.copy(isBusy = false, statusText = err.message ?: "Wi-Fi discovery failed") }
                     return@launch
                 }
+                val hostLabel = "Wi-Fi (${config.host})"
                 wifiOp(config)
-                    .onSuccess { onSuccess("Wi-Fi (${config.host})", it) }
+                    .onSuccess { onSuccess(hostLabel, it) }
                     .onFailure { err ->
                         host.invalidateResolvedWifiHost()
-                        _state.update { it.copy(isBusy = false, statusText = "Wi-Fi (${config.host}) failed: ${err.message}") }
+                        if (onFailure != null) {
+                            onFailure(hostLabel, err)
+                        } else {
+                            _state.update { it.copy(isBusy = false, statusText = "$hostLabel failed: ${err.message}") }
+                        }
                     }
             }
         }

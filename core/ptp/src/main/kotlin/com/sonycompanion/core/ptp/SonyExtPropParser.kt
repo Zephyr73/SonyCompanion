@@ -14,6 +14,7 @@ data class SonyExtPropDesc(
     val stepValue: Long? = null,
     val enumCount: Int = 0,
     val enumValues: List<Long> = emptyList(),
+    val arrayValues: List<Long> = emptyList(),
 ) {
     /**
      * Sony `0x9209` `isEnabled` follows `CrPropertyEnableFlag`:
@@ -54,15 +55,26 @@ object SonyExtPropParser {
             val getSet = buf.get().toInt() and 0xFF
             val isEnabled = buf.get().toInt() and 0xFF
 
-            val defaultVal = readPropValue(buf, dataType) ?: break
-            val currentVal = if (dataType == DTC_STR && buf.remaining() == 0) {
-                defaultVal
+            val defaultRead = readPropValue(buf, dataType) ?: break
+            val currentRead = if (dataType == DTC_STR && buf.remaining() == 0) {
+                defaultRead
             } else {
                 readPropValue(buf, dataType) ?: break
             }
+            val currentVal = currentRead.scalar
+            val currentArray = currentRead.array
 
             if (buf.remaining() < 1) {
-                result.add(SonyExtPropDesc(propCode, dataType, getSet, isEnabled, currentVal))
+                result.add(
+                    SonyExtPropDesc(
+                        propCode = propCode,
+                        dataType = dataType,
+                        getSet = getSet,
+                        isEnabled = isEnabled,
+                        currentValue = currentVal,
+                        arrayValues = currentArray,
+                    ),
+                )
                 break
             }
             val formFlag = buf.get().toInt() and 0xFF
@@ -74,9 +86,9 @@ object SonyExtPropParser {
 
             when (formFlag) {
                 1 -> { // Range
-                    minVal = readPropValue(buf, dataType)
-                    maxVal = readPropValue(buf, dataType)
-                    stepVal = readPropValue(buf, dataType)
+                    minVal = readPropValue(buf, dataType)?.scalar
+                    maxVal = readPropValue(buf, dataType)?.scalar
+                    stepVal = readPropValue(buf, dataType)?.scalar
                 }
                 2 -> { // Enumeration
                     enumValues = readEnumList(buf, dataType)
@@ -110,6 +122,7 @@ object SonyExtPropParser {
                     stepValue = stepVal,
                     enumCount = enumCount,
                     enumValues = enumValues,
+                    arrayValues = currentArray,
                 ),
             )
         }
@@ -137,45 +150,50 @@ object SonyExtPropParser {
         }
     }
 
+    private data class ReadPropResult(
+        val scalar: Long,
+        val array: List<Long> = emptyList(),
+    )
+
     private fun readEnumList(buf: ByteBuffer, dataType: Int): List<Long> {
         if (buf.remaining() < 2) return emptyList()
         val count = buf.short.toInt() and 0xFFFF
         val values = ArrayList<Long>(count)
         for (i in 0 until count) {
             val v = readPropValue(buf, dataType) ?: break
-            values.add(v)
+            values.add(v.scalar)
         }
         return values
     }
 
-    private fun readPropValue(buf: ByteBuffer, dataType: Int): Long? {
+    private fun readPropValue(buf: ByteBuffer, dataType: Int): ReadPropResult? {
         return when (dataType) {
-            DTC_INT8 -> if (buf.remaining() >= 1) buf.get().toLong() else null
-            DTC_UINT8 -> if (buf.remaining() >= 1) (buf.get().toInt() and 0xFF).toLong() else null
-            DTC_INT16 -> if (buf.remaining() >= 2) buf.short.toLong() else null
-            DTC_UINT16 -> if (buf.remaining() >= 2) (buf.short.toInt() and 0xFFFF).toLong() else null
-            DTC_INT32 -> if (buf.remaining() >= 4) buf.int.toLong() else null
-            DTC_UINT32 -> if (buf.remaining() >= 4) (buf.int.toLong() and 0xFFFFFFFFL) else null
-            DTC_INT64, DTC_UINT64 -> if (buf.remaining() >= 8) buf.long else null
+            DTC_INT8 -> if (buf.remaining() >= 1) ReadPropResult(buf.get().toLong()) else null
+            DTC_UINT8 -> if (buf.remaining() >= 1) ReadPropResult((buf.get().toInt() and 0xFF).toLong()) else null
+            DTC_INT16 -> if (buf.remaining() >= 2) ReadPropResult(buf.short.toLong()) else null
+            DTC_UINT16 -> if (buf.remaining() >= 2) ReadPropResult((buf.short.toInt() and 0xFFFF).toLong()) else null
+            DTC_INT32 -> if (buf.remaining() >= 4) ReadPropResult(buf.int.toLong()) else null
+            DTC_UINT32 -> if (buf.remaining() >= 4) ReadPropResult(buf.int.toLong() and 0xFFFFFFFFL) else null
+            DTC_INT64, DTC_UINT64 -> if (buf.remaining() >= 8) ReadPropResult(buf.long) else null
             DTC_STR -> {
                 if (buf.remaining() < 1) return null
                 val chars = buf.get().toInt() and 0xFF
                 val bytes = chars * 2
                 if (buf.remaining() < bytes) return null
                 buf.position(buf.position() + bytes)
-                0L
+                ReadPropResult(0L)
             }
             else -> {
                 if ((dataType and 0x4000) != 0) {
                     if (buf.remaining() < 4) return null
                     val count = buf.int
                     val elemType = dataType and 0x0FFF
-                    var first: Long? = null
+                    val elements = ArrayList<Long>(count.coerceAtLeast(0))
                     for (i in 0 until count) {
                         val v = readPropValue(buf, elemType) ?: return null
-                        if (i == 0) first = v
+                        elements.add(v.scalar)
                     }
-                    first ?: 0L
+                    ReadPropResult(elements.firstOrNull() ?: 0L, elements)
                 } else {
                     null
                 }

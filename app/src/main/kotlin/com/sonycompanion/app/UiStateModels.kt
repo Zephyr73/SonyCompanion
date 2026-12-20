@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.DiagEntry
+import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaExifMetadata
+import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.SonyPropOption
 import com.sonycompanion.core.ptp.SonyRemoteStatus
@@ -77,16 +79,25 @@ data class TransferUiState(
     val viewerError: String? = null,
 )
 
+enum class LooksSection(val label: String) {
+    CREATIVE_LOOKS("Creative Looks"),
+    PICTURE_PROFILES("Picture Profiles"),
+}
+
 enum class LookApplyTarget(val label: String) {
     WIFI("Wi-Fi / Hotspot"),
     USB("USB-C (PC Remote)"),
 }
 
 data class CreativeLooksUiState(
+    val activeSection: LooksSection = LooksSection.CREATIVE_LOOKS,
     val isBusy: Boolean = false,
     val applyTarget: LookApplyTarget = LookApplyTarget.WIFI,
     val lastAppliedPresetId: String? = null,
     val baselineCameraLook: CreativeLookPreset? = null,
+    val lastAppliedProfileId: String? = null,
+    val baselineCameraProfile: PictureProfilePreset? = null,
+    val profileBlocker: PictureProfileBlocker? = null,
     val statusText: String = "",
     val probeText: String = "",
 )

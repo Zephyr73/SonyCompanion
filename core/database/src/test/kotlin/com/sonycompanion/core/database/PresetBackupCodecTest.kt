@@ -1,6 +1,8 @@
 package com.sonycompanion.core.database
 
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfilePreset
+import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +100,33 @@ class PresetBackupCodecTest {
         assertEquals("B0.5", CreativeLookPreset.formatAbShift(-0.5))
         assertEquals("G0.75", CreativeLookPreset.formatGmShift(-0.75))
         assertEquals("M1.25", CreativeLookPreset.formatGmShift(1.25))
+    }
+
+    @Test
+    fun `v3 backup round-trips both Creative Looks and Picture Profiles`() {
+        val looks = listOf(CreativeLookPreset(id = "look-1", name = "Daily FL", wbMode = WhiteBalanceMode.DAYLIGHT))
+        val profiles = listOf(
+            PictureProfilePreset(
+                id = "pp-1",
+                name = "S-Cinetone Interview",
+                slot = PictureProfileSlot.PP11,
+                wbMode = WhiteBalanceMode.KELVIN,
+                whiteBalanceKelvin = 5600,
+                wbShiftAmberBlue = 1.0,
+                wbShiftGreenMagenta = -0.25,
+            ),
+        )
+
+        val encoded = PresetBackupCodec.encode(presets = looks, pictureProfiles = profiles, cameraModel = "ILCE-6700")
+        val decoded = PresetBackupCodec.decode(encoded).getOrThrow()
+
+        assertEquals(1, decoded.presets.size)
+        assertEquals(1, decoded.pictureProfiles.size)
+        assertEquals(PictureProfileSlot.PP11, decoded.pictureProfiles.first().slot)
+        assertEquals(WhiteBalanceMode.KELVIN, decoded.pictureProfiles.first().wbMode)
+        assertEquals(5600, decoded.pictureProfiles.first().whiteBalanceKelvin)
+        assertEquals(1.0, decoded.pictureProfiles.first().wbShiftAmberBlue, 1e-6)
+        assertEquals(-0.25, decoded.pictureProfiles.first().wbShiftGreenMagenta, 1e-6)
     }
 
     @Test

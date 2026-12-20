@@ -31,6 +31,27 @@ interface CreativeLookDao {
 }
 
 @Dao
+interface PictureProfileDao {
+    @Query("SELECT * FROM picture_profile_presets ORDER BY isFavorite DESC, updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<PictureProfilePresetEntity>>
+
+    @Query("SELECT * FROM picture_profile_presets")
+    suspend fun getAll(): List<PictureProfilePresetEntity>
+
+    @Query("SELECT COUNT(*) FROM picture_profile_presets")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PictureProfilePresetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<PictureProfilePresetEntity>)
+
+    @Query("DELETE FROM picture_profile_presets WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
 interface PairedCameraDao {
     @Query("SELECT * FROM paired_cameras")
     fun observeAll(): Flow<List<PairedCameraEntity>>

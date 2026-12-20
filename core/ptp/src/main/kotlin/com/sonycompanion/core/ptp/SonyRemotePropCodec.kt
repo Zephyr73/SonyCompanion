@@ -161,6 +161,19 @@ object SonyRemotePropCodec {
         return code in 0x8050L..0x805FL
     }
 
+    fun isSnqMode(raw: Long): Boolean {
+        val code = raw and 0xFFFFL
+        return code in 0x8055L..0x805FL
+    }
+
+    fun isAutoExposureMode(raw: Long): Boolean = when (raw and 0xFFFFL) {
+        0x8000L, // Auto
+        0x8001L, // Auto+
+        0x8054L, // Movie Auto
+        0x8059L -> true // S&Q Auto
+        else -> false
+    }
+
     fun findModeSwitchTarget(desc: SonyExtPropDesc?, toVideo: Boolean): Long? {
         if (desc == null || !desc.isWritable || desc.enumValues.isEmpty()) return null
         return if (toVideo) {

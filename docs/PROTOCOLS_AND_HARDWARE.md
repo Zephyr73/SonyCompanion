@@ -124,3 +124,36 @@ This document captures **everything learned from live hardware testing (Sony ILC
    - If `KELVIN`, write `0xD20F` aligned to `min..max/step`.
    - Write `0xD21C` (`WB A-B`) and `0xD210` (`WB G-M`) normalized for both signed (`-7..+7`) and unsigned offset (`0..14`) camera ranges via `encodeFilterShift` / `decodeFilterShift`.
 6. **Reset (`resetActiveLookToDefaults`)**: Sets `ST`, `Contrast..Fade..Saturation=0`, `Sharpness=3`, `SharpnessRange=3`, `Clarity=0`, `WB=AWB`, `A-B=0`, `G-M=0`.
+
+---
+
+## 5. Picture Profiles (`SonyPictureProfileApplier`, `0xD23F`)
+
+### Confirmed vs. Unverified Protocol Surface
+- **Confirmed selector property:** `0xD23F` (`DPC_SONY_PICTURE_PROFILE`, `DTC_UINT8` / `0x0002` in `libgphoto2` traces), adjacent to `0xD240` (`DPC_SONY_CREATIVE_STYLE`).
+  - `0x00` = `Off`, `0x01..0x0B` = `PP1..PP11`.
+  - **ILCE-6700 layout:** Default slots are `PP1–PP6` (Movie/Still/ITU709/ITU709 Matrix/Cine1/Cine2), `PP10` (HLG2), `PP11` (S-Cinetone), and `PPLUT1–PPLUT4` (User LUTs). `PP7–PP9` are omitted on α6700 because S-Log3 moved to `Log Shooting Setting`.
+- **Unverified wire codes (NOT hardcoded blindly):**
+  - `PPLUT1–PPLUT4` wire values (`candidateCodes` are only sent if explicitly advertised in `0xD23F.enumValues`).
+  - Sub-parameter recipe properties (`BlackLevel`, `Gamma`, `BlackGammaRange/Level`, `KneeMode/Auto/Manual`, `ColorMode`, `Saturation`, `ColorPhase`, `ColorDepth R/G/B/C/M/Y`, `DetailLevel`, `DetailAdjust*`) and conflict flags (`LogShootingSetting`, `HLGStillImage`, `DRO`, `AutoHDR`, `PictureEffect`). Use **Settings → Advanced Diagnostics → Dump USB/Wi-Fi 0x9209** (`SonyPictureProfileApplier.formatFullPropDump`) to capture full differential dumps on-camera before wiring sub-parameter writes.
+- **Shared WB helper:** `SonyWhiteBalanceApplier` enforces the exact `0x5005` → `80 ms` → re-fetch `0x9209` → `0xD20F` → `0xD21C` / `0xD210` sequence for both Creative Looks and Picture Profiles.
+
+### Complete Researched Picture Profile Availability Matrix
+
+| Blocker / Condition | Detection | User-Facing Guidance |
+| :--- | :--- | :--- |
+| **Movie Recording Active** | `0xD21F != 0` | Stop movie recording before changing Picture Profile. |
+| **Auto Modes** (`Auto`, `Auto+`, `Movie Auto`, `S&Q Auto`) | `0xD201` / `0x500E` in `{0x8000, 0x8001, 0x8054, 0x8059}` | Switch dial to `P`, `A`, `S`, `M`, `Movie (P/A/S/M)`, or `S&Q (P/A/S/M)`. |
+| **`PPLUT1–4` in Still Mode** | `slot.requiresMovieOrSnq && !isMovieMode(expMode)` | Switch to Movie or S&Q mode and ensure a User LUT is registered. |
+| **`0xD23F` Missing** | Absent from `0x9209` | Confirm PC Remote is On, exit Playback/menus, verify body supports remote PP. |
+| **`0xD23F` Locked / Read-Only** | `getSet == 0` or `isEnabled in {0, 2}` | Check **Log Shooting Setting = Off** (Flexible ISO / Cine EI / Cine EI Quick), **HLG Still Image = Off** (HEIF HDR), Scene/Panorama/USB Streaming/Playback, or card write flush. |
+| **Target Slot Absent** | Missing from `0xD23F.enumValues` | Report active enum list (note `PP7–9` omitted on α6700; `PPLUT1–4` require Movie/S&Q + LUT). |
+| **Write Rejected** | `0x9205` returns non-`0x2001` | Maps ISO 15740 response (`0x2019` Device Busy, `0x200F` Access Denied, `0x201C` Invalid Value, `0x201D` Invalid Parameter, `0x200A`/`0x2005` Unsupported). |
+| **Silent Ignore** | Post-write `80 ms` re-fetch mismatch | Warns that camera returned `0x2001` but stayed on the previous slot. |
+
+### Non-Blocking Side Effects & Future Sub-Parameter Rules
+- When `Picture Profile != Off`: **Creative Look** is fixed to `[-]` and **D-Range Optimizer / Auto HDR** are fixed to `Off`.
+- When `PPLUT1–4` is active: HDMI output may cap at `1080p` unless *Rec. Media dur HDMI Output = Off (HDMI Only)*.
+- When `Gamma` = `HLG / HLG1 / HLG2 / HLG3`: `Black Gamma` is fixed at `0`, `Color Mode` is restricted to `BT.2020 / 709`, and `Knee Auto` is disabled.
+- When `Gamma` ∈ `{Still, Cine1, Cine2, ITU709(800%), S-Log2, S-Log3, HLG*}`: `Knee Mode = Auto` disables Knee (must use `Manual` to adjust Point/Slope). Setting `Knee Slope = +5` disables Knee.
+- When `Gamma` = `S-Log2 / S-Log3`: minimum base ISO floor rises (e.g., ISO 800 on many bodies).

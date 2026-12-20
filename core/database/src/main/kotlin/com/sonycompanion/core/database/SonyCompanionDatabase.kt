@@ -8,15 +8,21 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sonycompanion.core.model.CreativeLookBackupBundle
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.serialization.json.Json
 
 @Database(
-    entities = [CreativeLookPresetEntity::class, PairedCameraEntity::class],
-    version = 3,
+    entities = [
+        CreativeLookPresetEntity::class,
+        PictureProfilePresetEntity::class,
+        PairedCameraEntity::class,
+    ],
+    version = 4,
     exportSchema = true,
 )
 abstract class SonyCompanionDatabase : RoomDatabase() {
     abstract fun creativeLookDao(): CreativeLookDao
+    abstract fun pictureProfileDao(): PictureProfileDao
     abstract fun pairedCameraDao(): PairedCameraDao
 
     companion object {
@@ -85,13 +91,37 @@ abstract class SonyCompanionDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `picture_profile_presets` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `slot` TEXT NOT NULL,
+                        `wbMode` TEXT NOT NULL,
+                        `whiteBalanceKelvin` INTEGER NOT NULL,
+                        `wbShiftAmberBlue` REAL NOT NULL,
+                        `wbShiftGreenMagenta` REAL NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `tagsCsv` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `isStarter` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): SonyCompanionDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SonyCompanionDatabase::class.java,
                 "sony_companion.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }
@@ -106,17 +136,25 @@ object PresetBackupCodec {
         encodeDefaults = true
     }
 
-    fun encode(presets: List<CreativeLookPreset>, cameraModel: String = "Sony Camera"): String {
+    fun encode(
+        presets: List<CreativeLookPreset>,
+        pictureProfiles: List<PictureProfilePreset> = emptyList(),
+        cameraModel: String = "Sony Camera",
+    ): String {
         val bundle = CreativeLookBackupBundle(
             cameraModel = cameraModel,
             presets = presets.map { it.clamped() },
+            pictureProfiles = pictureProfiles.map { it.clamped() },
         )
         return json.encodeToString(bundle)
     }
 
     fun decode(rawJson: String): Result<CreativeLookBackupBundle> = runCatching {
         val decoded = json.decodeFromString<CreativeLookBackupBundle>(rawJson)
-        decoded.copy(presets = decoded.presets.map { it.clamped() })
+        decoded.copy(
+            presets = decoded.presets.map { it.clamped() },
+            pictureProfiles = decoded.pictureProfiles.map { it.clamped() },
+        )
     }
 }
 

@@ -36,6 +36,7 @@ import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.ble.WifiHotspotCredentials
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.WifiPtpConfig
@@ -65,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesStore = container.preferencesStore
     private val sshKnownHostsFile = File(application.filesDir, "ssh_known_hosts")
     private val lookDao = container.database.creativeLookDao()
+    private val pictureProfileDao = container.database.pictureProfileDao()
     private val bleScanner = container.bleScanner
     private val bleConnector = container.bleConnector
     private val usbProbe = container.usbProbe
@@ -137,11 +139,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val diagnosticsController = DiagnosticsController(host, bleScanner)
     private val updateController = UpdateController(host)
-    private val looksController = LooksController(host, lookDao)
+    private val looksController = LooksController(host, lookDao, pictureProfileDao)
     private val transferController = TransferController(host)
     private val liveViewController = LiveViewController(host)
 
     val presets: StateFlow<List<CreativeLookPreset>> = looksController.presets
+    val pictureProfiles: StateFlow<List<PictureProfilePreset>> = looksController.pictureProfiles
     val transfer: StateFlow<TransferUiState> = transferController.state
     val looks: StateFlow<CreativeLooksUiState> = looksController.state
     val diagnostics: StateFlow<DiagnosticsUiState> = diagnosticsController.state
@@ -733,18 +736,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun probeWifiContentsProtocolForDiagnostics() = diagnosticsController.probeWifiContentsProtocolForDiagnostics()
     fun probeUsbContentsProtocolForDiagnostics() = diagnosticsController.probeUsbContentsProtocolForDiagnostics()
 
+    fun setLooksSection(section: LooksSection) = looksController.setActiveSection(section)
     fun savePreset(preset: CreativeLookPreset) = looksController.savePreset(preset)
     fun toggleFavorite(preset: CreativeLookPreset) = looksController.toggleFavorite(preset)
     fun deletePreset(id: String) = looksController.deletePreset(id)
     fun duplicatePreset(preset: CreativeLookPreset) = looksController.duplicatePreset(preset)
+    fun savePictureProfile(profile: PictureProfilePreset) = looksController.savePictureProfile(profile)
+    fun togglePictureProfileFavorite(profile: PictureProfilePreset) = looksController.togglePictureProfileFavorite(profile)
+    fun deletePictureProfile(id: String) = looksController.deletePictureProfile(id)
+    fun duplicatePictureProfile(profile: PictureProfilePreset) = looksController.duplicatePictureProfile(profile)
     fun setLookApplyTarget(target: LookApplyTarget) = looksController.setLookApplyTarget(target)
     fun clearLookStatus() = looksController.clearLookStatus()
+    fun clearProfileBlocker() = looksController.clearProfileBlocker()
     fun probeCreativeLookOnCamera() = looksController.probeCreativeLookOnCamera()
     fun applyCreativeLookPreset(preset: CreativeLookPreset) = looksController.applyCreativeLookPreset(preset)
     fun revertCameraLook() = looksController.revertCameraLook()
     fun resetCreativeLookToDefaults() = looksController.resetCreativeLookToDefaults()
     fun importCreativeLookFromCamera(onLoaded: (CreativeLookPreset) -> Unit) =
         looksController.importCreativeLookFromCamera(onLoaded)
+    fun applyPictureProfilePreset(profile: PictureProfilePreset) = looksController.applyPictureProfilePreset(profile)
+    fun revertCameraProfile() = looksController.revertCameraProfile()
+    fun resetPictureProfileToOff() = looksController.resetPictureProfileToOff()
+    fun importPictureProfileFromCamera(onLoaded: (PictureProfilePreset) -> Unit) =
+        looksController.importPictureProfileFromCamera(onLoaded)
     suspend fun exportBackupJson(): String = looksController.exportBackupJson()
     fun importBackupJson(rawJson: String) = looksController.importBackupJson(rawJson)
 

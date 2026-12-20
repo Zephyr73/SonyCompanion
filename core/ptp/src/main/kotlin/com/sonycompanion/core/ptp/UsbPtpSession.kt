@@ -11,6 +11,7 @@ import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
+import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -361,21 +362,7 @@ class UsbPtpSession(
                 sb.appendLine("GetAllExtDevicePropInfo: code=0x%04X, bytes=${raw?.size ?: 0}".format(propResp.responseCode))
                 if (raw != null && raw.size > 8) {
                     val props = SonyExtPropParser.parseAll(raw)
-                    sb.appendLine("Parsed ${props.size} properties:")
-                    val candidates = props.filter { p ->
-                        (p.minValue == -9L && p.maxValue == 9L) ||
-                            (p.minValue == 0L && p.maxValue == 9L) ||
-                            (p.minValue == 1L && p.maxValue == 5L) ||
-                            (p.dataType == SonyExtPropParser.DTC_UINT16 && p.enumCount in 8..20)
-                    }
-                    sb.appendLine("CreativeLook candidates (${candidates.size}):")
-                    candidates.forEach { p ->
-                        sb.appendLine(
-                            "  0x%04X type=0x%04X gs=%d en=%d cur=%s range=[%s..%s] enum=%d".format(
-                                p.propCode, p.dataType, p.getSet, p.isEnabled, p.currentValue, p.minValue, p.maxValue, p.enumCount,
-                            ),
-                        )
-                    }
+                    sb.appendLine(SonyPictureProfileApplier.formatFullPropDump(props))
                 }
                 sb.toString().trim()
             }
@@ -416,6 +403,44 @@ class UsbPtpSession(
             runCatching {
                 openSonyUsb(device).use { usb ->
                     SonyCreativeLookApplier.readCurrentLook(usbTransport(usb))
+                }
+            }
+        }
+
+    suspend fun probePictureProfileProperties(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            openSonyUsb(device).use { usb ->
+                SonyPictureProfileApplier.probe(usbTransport(usb))
+            }
+        }
+    }
+
+    suspend fun applyPictureProfilePreset(
+        device: UsbDevice,
+        preset: PictureProfilePreset,
+        capturePrevious: Boolean = true,
+    ): Result<ApplyPictureProfileResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            openSonyUsb(device).use { usb ->
+                SonyPictureProfileApplier.applyPreset(usbTransport(usb), preset, capturePrevious)
+            }
+        }
+    }
+
+    suspend fun resetPictureProfileToOff(device: UsbDevice): Result<ApplyPictureProfileResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                openSonyUsb(device).use { usb ->
+                    SonyPictureProfileApplier.resetToOff(usbTransport(usb))
+                }
+            }
+        }
+
+    suspend fun readCurrentPictureProfile(device: UsbDevice): Result<PictureProfilePreset> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                openSonyUsb(device).use { usb ->
+                    SonyPictureProfileApplier.readCurrentProfile(usbTransport(usb))
                 }
             }
         }

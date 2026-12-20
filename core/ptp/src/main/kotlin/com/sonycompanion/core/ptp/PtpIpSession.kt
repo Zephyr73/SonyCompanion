@@ -8,6 +8,7 @@ import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
+import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -368,6 +369,56 @@ class PtpIpSession(
                     abortActiveSession()
                     openPtpIp(config).use { ip ->
                         SonyCreativeLookApplier.readCurrentLook(ipTransport(ip))
+                    }
+                }
+            }
+        }
+
+    suspend fun probeAllExtProperties(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            runCatching {
+                abortActiveSession()
+                openPtpIp(config).use { ip ->
+                    SonyPictureProfileApplier.probe(ipTransport(ip))
+                }
+            }
+        }
+    }
+
+    suspend fun applyPictureProfilePreset(
+        config: WifiPtpConfig,
+        preset: PictureProfilePreset,
+        capturePrevious: Boolean = true,
+    ): Result<ApplyPictureProfileResult> = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            runCatching {
+                abortActiveSession()
+                openPtpIp(config).use { ip ->
+                    SonyPictureProfileApplier.applyPreset(ipTransport(ip), preset, capturePrevious)
+                }
+            }
+        }
+    }
+
+    suspend fun resetPictureProfileToOff(config: WifiPtpConfig): Result<ApplyPictureProfileResult> =
+        withContext(Dispatchers.IO) {
+            sessionMutex.withLock {
+                runCatching {
+                    abortActiveSession()
+                    openPtpIp(config).use { ip ->
+                        SonyPictureProfileApplier.resetToOff(ipTransport(ip))
+                    }
+                }
+            }
+        }
+
+    suspend fun readCurrentPictureProfile(config: WifiPtpConfig): Result<PictureProfilePreset> =
+        withContext(Dispatchers.IO) {
+            sessionMutex.withLock {
+                runCatching {
+                    abortActiveSession()
+                    openPtpIp(config).use { ip ->
+                        SonyPictureProfileApplier.readCurrentProfile(ipTransport(ip))
                     }
                 }
             }
