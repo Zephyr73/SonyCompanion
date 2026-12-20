@@ -295,7 +295,12 @@ internal class DiagnosticsController(
         }
         val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
         if (!usbManager.hasPermission(sonyDev)) {
-            host.requestUsbPermission(usbManager, sonyDev, onRetryAfterPermission)
+            host.requestUsbPermission(
+                usbManager = usbManager,
+                device = sonyDev,
+                onGranted = onRetryAfterPermission,
+                onDenied = { appendUsbLog("USB permission denied by user.", title = title) },
+            )
             return
         }
         host.scope.launch {

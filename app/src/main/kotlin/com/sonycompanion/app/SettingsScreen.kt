@@ -1,5 +1,7 @@
 package com.sonycompanion.app
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -113,6 +115,28 @@ fun SettingsAndDiagnosticsScreen(
     val scope = rememberCoroutineScope()
     var inAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+    var pendingBlePermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val bleConnectPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingBlePermAction
+        pendingBlePermAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            onShowBanner("Nearby Devices permission is required for Bluetooth camera links.")
+        }
+    }
+
+    fun runWithBleConnectPerm(action: () -> Unit) {
+        if (AppPermissions.hasBleConnectPermission(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            action()
+        } else {
+            pendingBlePermAction = action
+            bleConnectPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
 
     DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {
         val observer = LifecycleEventObserver { _, event ->
@@ -185,7 +209,7 @@ fun SettingsAndDiagnosticsScreen(
                 onProbeWifiProps = onProbeWifiProps,
                 onProbeWifiSd = onProbeWifiSd,
                 onProbeUsbSd = onProbeUsbSd,
-                onWakeWifiViaBle = onWakeWifiViaBle,
+                onWakeWifiViaBle = { runWithBleConnectPerm(onWakeWifiViaBle) },
                 onBuildDiagnosticsReport = onBuildDiagnosticsReport,
                 onClearDiagnostics = onClearDiagnostics,
                 onClearThumbnailCache = onClearThumbnailCache,
@@ -225,7 +249,13 @@ fun SettingsAndDiagnosticsScreen(
                         }
                         SonyToggleSwitch(
                             checked = connection.autoConnectEnabled,
-                            onCheckedChange = onToggleAutoConnect,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    runWithBleConnectPerm { onToggleAutoConnect(true) }
+                                } else {
+                                    onToggleAutoConnect(false)
+                                }
+                            },
                         )
                     }
 

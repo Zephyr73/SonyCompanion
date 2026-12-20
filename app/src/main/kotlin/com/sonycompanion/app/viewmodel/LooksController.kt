@@ -127,7 +127,12 @@ internal class LooksController(
             val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
             if (!usbManager.hasPermission(sonyDev)) {
                 _state.update { it.copy(statusText = "Waiting for USB permission…") }
-                host.requestUsbPermission(usbManager, sonyDev) { probeCreativeLookOnCamera() }
+                host.requestUsbPermission(
+                    usbManager = usbManager,
+                    device = sonyDev,
+                    onGranted = { probeCreativeLookOnCamera() },
+                    onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+                )
                 return
             }
             lookJob?.cancel()
@@ -239,7 +244,12 @@ internal class LooksController(
             val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
             if (!usbManager.hasPermission(sonyDev)) {
                 _state.update { it.copy(statusText = "Waiting for USB permission…") }
-                host.requestUsbPermission(usbManager, sonyDev) { importCreativeLookFromCamera(onLoaded) }
+                host.requestUsbPermission(
+                    usbManager = usbManager,
+                    device = sonyDev,
+                    onGranted = { importCreativeLookFromCamera(onLoaded) },
+                    onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+                )
                 return
             }
             lookJob?.cancel()
@@ -341,7 +351,12 @@ internal class LooksController(
             }
             if (!usbManager.hasPermission(sonyDev)) {
                 _state.update { it.copy(statusText = "Waiting for USB permission…") }
-                host.requestUsbPermission(usbManager, sonyDev, runUsb)
+                host.requestUsbPermission(
+                    usbManager = usbManager,
+                    device = sonyDev,
+                    onGranted = runUsb,
+                    onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+                )
                 return
             }
             runUsb()

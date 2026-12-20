@@ -326,7 +326,19 @@ internal class LiveViewController(
         val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
         if (!usbManager.hasPermission(sonyDev)) {
             _state.update { it.copy(statusText = "Waiting for USB permission…") }
-            host.requestUsbPermission(usbManager, sonyDev) { connectOverUsb() }
+            host.requestUsbPermission(
+                usbManager = usbManager,
+                device = sonyDev,
+                onGranted = { connectOverUsb() },
+                onDenied = {
+                    _state.update {
+                        it.copy(
+                            errorText = "USB permission denied.",
+                            statusText = "USB permission denied.",
+                        )
+                    }
+                },
+            )
             return
         }
 

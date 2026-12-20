@@ -74,6 +74,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bitmapStore: MediaBitmapStore = container.bitmapStore
 
     private var pendingUsbAction: (() -> Unit)? = null
+    private var pendingUsbDeniedAction: (() -> Unit)? = null
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
     private var activeWifiNetwork: Network? = null
@@ -106,8 +107,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override suspend fun closeMediaSessionAndWait() = transferController.closeSessionAndWait()
         override suspend fun ensureRemoteSessionClosed() = liveViewController.ensureSessionClosed()
         override fun refreshUsbDeviceState() = this@MainViewModel.refreshUsbDeviceState()
-        override fun requestUsbPermission(usbManager: UsbManager, device: UsbDevice, onGranted: (() -> Unit)?) =
-            this@MainViewModel.requestUsbPermission(usbManager, device, onGranted)
+        override fun requestUsbPermission(
+            usbManager: UsbManager,
+            device: UsbDevice,
+            onGranted: (() -> Unit)?,
+            onDenied: (() -> Unit)?,
+        ) = this@MainViewModel.requestUsbPermission(usbManager, device, onGranted, onDenied)
 
         override suspend fun resolveWifiPtpConfig(settings: TransferSettings, onProgress: (String) -> Unit): WifiPtpConfig =
             this@MainViewModel.resolveWifiPtpConfig(settings, onProgress)
@@ -149,10 +154,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (intent.action) {
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val action = pendingUsbAction
+                    val onGranted = pendingUsbAction
+                    val onDenied = pendingUsbDeniedAction
                     pendingUsbAction = null
+                    pendingUsbDeniedAction = null
                     if (granted) {
-                        action?.invoke()
+                        onGranted?.invoke()
+                    } else if (onDenied != null) {
+                        onDenied.invoke()
+                    } else {
+                        diagnosticsController.showStatusBanner("USB permission denied.")
                     }
                     diagnosticsController.appendUsbLog(
                         if (granted) "USB permission granted." else "USB permission denied by user.",
@@ -294,7 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     runCatching { ptpIpSession.turnOffCameraWifi(cfg) }
                 }
-                if (bleConnector.state.value.isConnected && bleConnector.state.value.isBonded) {
+                if (hasBleConnectPermission() && bleConnector.state.value.isConnected && bleConnector.state.value.isBonded) {
                     runCatching { bleConnector.turnOffCameraWifi() }
                 }
                 true
@@ -682,23 +693,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _connection.update { it.copy(savedCameraAddress = address, savedCameraName = name) }
     }
 
-    private fun hasBleConnectPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(appInstance, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-    }
+    private fun hasBleConnectPermission(): Boolean = AppPermissions.hasBleConnectPermission(appInstance)
 
     private fun requestUsbPermission(
         usbManager: UsbManager,
         device: UsbDevice,
         onGranted: (() -> Unit)? = null,
+        onDenied: (() -> Unit)? = null,
     ) {
         pendingUsbAction = onGranted
+        pendingUsbDeniedAction = onDenied
         val intent = Intent(ACTION_USB_PERMISSION).setPackage(appInstance.packageName)
-        val pending = PendingIntent.getBroadcast(appInstance, 0, intent, PendingIntent.FLAG_MUTABLE)
+        val pending = PendingIntent.getBroadcast(
+            appInstance,
+            0,
+            intent,
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         usbManager.requestPermission(device, pending)
     }
 
