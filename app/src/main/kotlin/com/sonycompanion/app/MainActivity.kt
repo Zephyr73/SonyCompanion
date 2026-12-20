@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -182,9 +183,36 @@ private val NullablePresetSaver: Saver<CreativeLookPreset?, String> = Saver(
 fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.CAMERA) }
     var editingPreset by rememberSaveable(stateSaver = NullablePresetSaver) { mutableStateOf<CreativeLookPreset?>(null) }
+    var editingProfile by remember { mutableStateOf<PictureProfilePreset?>(null) }
     var editorApplyWarning by remember { mutableStateOf<EditorApplyWarning?>(null) }
     var showWifiSettings by rememberSaveable { mutableStateOf(false) }
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
+
+    val looksSectionFlow = remember(vm) {
+        vm.looks.map { it.activeSection }.distinctUntilChanged()
+    }
+    val activeLooksSection by looksSectionFlow.collectAsStateWithLifecycle(initialValue = LooksSection.CREATIVE_LOOKS)
+    val isProfileSection = activeLooksSection == LooksSection.PICTURE_PROFILES
+
+    fun runEditorApply(applyAction: () -> Unit) {
+        when (vm.looks.value.applyTarget) {
+            LookApplyTarget.WIFI -> {
+                if (vm.connection.value.activeWifiSsid == null) {
+                    editorApplyWarning = EditorApplyWarning.WIFI_NOT_CONNECTED
+                } else {
+                    applyAction()
+                }
+            }
+            LookApplyTarget.USB -> {
+                vm.refreshUsbDeviceState()
+                if (!vm.connection.value.isUsbCameraConnected) {
+                    editorApplyWarning = EditorApplyWarning.USB_NOT_CONNECTED
+                } else {
+                    applyAction()
+                }
+            }
+        }
+    }
 
     val statusBannerFlow = remember(vm) {
         vm.diagnostics.map { it.statusBanner }.distinctUntilChanged()
@@ -251,7 +279,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                             AppTab.CAMERA -> "SONY COMPANION"
                             AppTab.LIVE -> "LIVE VIEW"
                             AppTab.TRANSFER -> "TRANSFER"
-                            AppTab.LOOKS -> "CREATIVE LOOKS"
+                            AppTab.LOOKS -> if (isProfileSection) "PICTURE PROFILES" else "CREATIVE LOOKS"
                             AppTab.SETTINGS -> "SETTINGS"
                         },
                         fontFamily = InterFontFamily,
@@ -302,6 +330,7 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         vm = vm,
                         onNavigateToCamera = { selectedTab = AppTab.CAMERA },
                         onEditPreset = { editingPreset = it },
+                        onEditProfile = { editingProfile = it },
                     )
 
                     AppTab.SETTINGS -> SettingsTabRoute(vm = vm)
@@ -321,19 +350,25 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
                         .height(44.dp)
                         .background(SonyAlphaPalette.AlphaOrange)
                         .border(1.dp, Color(0xFFFF8659))
-                        .clickable { editingPreset = CreativeLookPreset(name = "New Look") }
+                        .clickable {
+                            if (isProfileSection) {
+                                editingProfile = PictureProfilePreset(name = "New Profile")
+                            } else {
+                                editingPreset = CreativeLookPreset(name = "New Look")
+                            }
+                        }
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "New Creative Look",
+                        contentDescription = if (isProfileSection) "New Picture Profile" else "New Creative Look",
                         modifier = Modifier.size(18.dp),
                         tint = Color.White,
                     )
                     Text(
-                        text = "New Look",
+                        text = if (isProfileSection) "New Profile" else "New Look",
                         fontFamily = InterFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -532,23 +567,23 @@ fun SonyCompanionRoot(vm: MainViewModel = viewModel()) {
             onSaveAndApply = { updated ->
                 vm.savePreset(updated)
                 editingPreset = null
-                when (vm.looks.value.applyTarget) {
-                    LookApplyTarget.WIFI -> {
-                        if (vm.connection.value.activeWifiSsid == null) {
-                            editorApplyWarning = EditorApplyWarning.WIFI_NOT_CONNECTED
-                        } else {
-                            vm.applyCreativeLookPreset(updated)
-                        }
-                    }
-                    LookApplyTarget.USB -> {
-                        vm.refreshUsbDeviceState()
-                        if (!vm.connection.value.isUsbCameraConnected) {
-                            editorApplyWarning = EditorApplyWarning.USB_NOT_CONNECTED
-                        } else {
-                            vm.applyCreativeLookPreset(updated)
-                        }
-                    }
-                }
+                runEditorApply { vm.applyCreativeLookPreset(updated) }
+            },
+        )
+    }
+
+    editingProfile?.let { profile ->
+        PictureProfileEditorDialog(
+            initial = profile,
+            onDismiss = { editingProfile = null },
+            onSave = { updated ->
+                vm.savePictureProfile(updated)
+                editingProfile = null
+            },
+            onSaveAndApply = { updated ->
+                vm.savePictureProfile(updated)
+                editingProfile = null
+                runEditorApply { vm.applyPictureProfilePreset(updated) }
             },
         )
     }
@@ -726,32 +761,46 @@ private fun LooksTabRoute(
     vm: MainViewModel,
     onNavigateToCamera: () -> Unit,
     onEditPreset: (CreativeLookPreset) -> Unit,
+    onEditProfile: (PictureProfilePreset) -> Unit,
 ) {
     val presets by vm.presets.collectAsStateWithLifecycle()
+    val pictureProfiles by vm.pictureProfiles.collectAsStateWithLifecycle()
     val looks by vm.looks.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
 
     CreativeLooksScreen(
         modifier = Modifier.fillMaxSize(),
         presets = presets,
+        pictureProfiles = pictureProfiles,
         looksState = looks,
         connection = connection,
+        onSelectSection = vm::setLooksSection,
         onSelectApplyTarget = vm::setLookApplyTarget,
         onNavigateToCamera = onNavigateToCamera,
         onRefreshUsb = vm::refreshUsbDeviceState,
         onImportFromCamera = {
-            vm.importCreativeLookFromCamera { imported ->
-                onEditPreset(imported)
+            if (looks.activeSection == LooksSection.PICTURE_PROFILES) {
+                vm.importPictureProfileFromCamera { imported -> onEditProfile(imported) }
+            } else {
+                vm.importCreativeLookFromCamera { imported -> onEditPreset(imported) }
             }
         },
-        onApply = vm::applyCreativeLookPreset,
-        onRevert = vm::revertCameraLook,
-        onResetDefaults = vm::resetCreativeLookToDefaults,
+        onApplyLook = vm::applyCreativeLookPreset,
+        onRevertLook = vm::revertCameraLook,
+        onResetLookDefaults = vm::resetCreativeLookToDefaults,
+        onEditLook = onEditPreset,
+        onDuplicateLook = vm::duplicatePreset,
+        onToggleFavoriteLook = vm::toggleFavorite,
+        onDeleteLook = { vm.deletePreset(it.id) },
+        onApplyProfile = vm::applyPictureProfilePreset,
+        onRevertProfile = vm::revertCameraProfile,
+        onResetProfileOff = vm::resetPictureProfileToOff,
+        onEditProfile = onEditProfile,
+        onDuplicateProfile = vm::duplicatePictureProfile,
+        onToggleFavoriteProfile = vm::togglePictureProfileFavorite,
+        onDeleteProfile = { vm.deletePictureProfile(it.id) },
         onDismissStatus = vm::clearLookStatus,
-        onEdit = onEditPreset,
-        onDuplicate = vm::duplicatePreset,
-        onToggleFavorite = vm::toggleFavorite,
-        onDelete = { vm.deletePreset(it.id) },
+        onDismissBlocker = vm::clearProfileBlocker,
     )
 }
 
@@ -761,6 +810,10 @@ private fun SettingsTabRoute(vm: MainViewModel) {
         vm.presets.map { it.size }.distinctUntilChanged()
     }
     val presetCount by presetCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+    val profileCountFlow = remember(vm) {
+        vm.pictureProfiles.map { it.size }.distinctUntilChanged()
+    }
+    val profileCount by profileCountFlow.collectAsStateWithLifecycle(initialValue = 0)
     val connection by vm.connection.collectAsStateWithLifecycle()
     val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
     val bleConnection by vm.bleConnection.collectAsStateWithLifecycle()
@@ -769,6 +822,7 @@ private fun SettingsTabRoute(vm: MainViewModel) {
     SettingsAndDiagnosticsScreen(
         modifier = Modifier.fillMaxSize(),
         presetCount = presetCount,
+        profileCount = profileCount,
         connection = connection,
         diagnostics = diagnostics,
         bleConnection = bleConnection,

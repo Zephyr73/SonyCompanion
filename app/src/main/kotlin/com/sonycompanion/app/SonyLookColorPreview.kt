@@ -175,7 +175,7 @@ object SonyLookColorSimulator {
 
         // 4. White balance mode / Kelvin + A-B / G-M live preview
         val effectiveWb = preset.effectiveWbMode
-        val abTerm = (preset.wbShiftAmberBlue / 7f) * 0.10f
+        val abTerm = (preset.wbShiftAmberBlue.toFloat() / 7f) * 0.10f
         val warmShift = when (effectiveWb) {
             WhiteBalanceMode.KEEP_CAMERA -> 0f
             WhiteBalanceMode.KELVIN -> ((preset.whiteBalanceKelvin - 5500) / 3500f).coerceIn(-0.8f, 0.9f) * 0.14f + abTerm
@@ -187,7 +187,7 @@ object SonyLookColorSimulator {
         } + baseProfile.warmBias
 
         val gmShift = if (effectiveWb != WhiteBalanceMode.KEEP_CAMERA) {
-            (preset.wbShiftGreenMagenta / 7f) * 0.10f
+            (preset.wbShiftGreenMagenta.toFloat() / 7f) * 0.10f
         } else {
             0f
         }
@@ -348,12 +348,12 @@ fun LookPaletteComparisonStrip(
         }
 
         if (!compact) {
-            val abTag = signedPreview(preset.wbShiftAmberBlue)
-            val gmTag = signedPreview(preset.wbShiftGreenMagenta)
+            val abTag = CreativeLookPreset.formatAbShift(preset.wbShiftAmberBlue, zeroLabel = "A0")
+            val gmTag = CreativeLookPreset.formatGmShift(preset.wbShiftGreenMagenta, zeroLabel = "G0")
             val wbTag = when (val wb = preset.effectiveWbMode) {
                 WhiteBalanceMode.KEEP_CAMERA -> "WB Keep"
-                WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K A$abTag G$gmTag"
-                else -> "${wb.shortLabel} A$abTag G$gmTag"
+                WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K $abTag $gmTag"
+                else -> "${wb.shortLabel} $abTag $gmTag"
             }
             Text(
                 text = "Contrast ${signedPreview(preset.contrast)}  Highlights ${signedPreview(preset.highlights)}  Shadows ${signedPreview(preset.shadows)}  Fade +${preset.fade}  Sat ${signedPreview(preset.saturation)}  Clarity +${preset.clarity}  |  $wbTag",

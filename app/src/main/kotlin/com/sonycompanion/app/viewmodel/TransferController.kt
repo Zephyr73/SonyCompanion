@@ -203,7 +203,12 @@ internal class TransferController(
         val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
         if (!usbManager.hasPermission(sonyDev)) {
             _state.update { it.copy(statusText = "Waiting for USB permission…") }
-            host.requestUsbPermission(usbManager, sonyDev) { scanSdCardViaUsb() }
+            host.requestUsbPermission(
+                usbManager = usbManager,
+                device = sonyDev,
+                onGranted = { scanSdCardViaUsb() },
+                onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+            )
             return
         }
 
@@ -576,7 +581,14 @@ internal class TransferController(
                     host.refreshUsbDeviceState()
                     val sonyDev = host.usbProbe.findFirstSonyDevice() ?: error("No Sony USB device attached")
                     val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-                    if (!usbManager.hasPermission(sonyDev)) error("USB permission not granted")
+                    if (!usbManager.hasPermission(sonyDev)) {
+                        host.requestUsbPermission(
+                            usbManager = usbManager,
+                            device = sonyDev,
+                            onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+                        )
+                        error("USB permission required — approve prompt and retry.")
+                    }
                     mediaActor.reattachEndpoint { host.usbSession.openMediaEndpoint(sonyDev) }
                 }
                 TransferMethod.WIFI -> {

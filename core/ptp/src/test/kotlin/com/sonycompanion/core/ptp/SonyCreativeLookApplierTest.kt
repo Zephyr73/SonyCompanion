@@ -131,8 +131,8 @@ class SonyCreativeLookApplierTest {
             contrast = 3,
             wbMode = WhiteBalanceMode.KELVIN,
             whiteBalanceKelvin = 6400,
-            wbShiftAmberBlue = 2,
-            wbShiftGreenMagenta = -1,
+            wbShiftAmberBlue = 2.0,
+            wbShiftGreenMagenta = -1.0,
         )
 
         val result = SonyCreativeLookApplier.applyPreset(transport, preset)
@@ -155,8 +155,8 @@ class SonyCreativeLookApplierTest {
             name = "Classic Neg",
             baseLook = CreativeLookBase.FL,
             wbMode = WhiteBalanceMode.DAYLIGHT,
-            wbShiftAmberBlue = 1,
-            wbShiftGreenMagenta = -2,
+            wbShiftAmberBlue = 1.0,
+            wbShiftGreenMagenta = -2.0,
         )
 
         val result = SonyCreativeLookApplier.applyPreset(transport, preset)
@@ -166,6 +166,54 @@ class SonyCreativeLookApplierTest {
         assertEquals(1L, transport.abValue)
         assertEquals(-2L, transport.gmValue)
         assertTrue(transport.writes.none { it.first == PtpConstants.DPC_SONY_COLOR_TEMP })
+    }
+
+    @Test
+    fun `applyPreset and readCurrentLook preserve 0_5 A-B and 0_25 G-M steps on fine-step camera`() {
+        val transport = FakeTransport(
+            abRange = -14L..14L,
+            gmRange = -28L..28L,
+            initialWb = 0x0002L,
+        )
+        val preset = CreativeLookPreset(
+            name = "Fine Shift",
+            baseLook = CreativeLookBase.FL,
+            wbMode = WhiteBalanceMode.AWB,
+            wbShiftAmberBlue = 2.5,
+            wbShiftGreenMagenta = -0.75,
+        )
+
+        val result = SonyCreativeLookApplier.applyPreset(transport, preset)
+
+        assertTrue(result.failedDetails.isEmpty())
+        assertEquals(5L, transport.abValue)
+        assertEquals(-3L, transport.gmValue)
+
+        val imported = SonyCreativeLookApplier.readCurrentLook(transport)
+        assertEquals(2.5, imported.wbShiftAmberBlue, 1e-6)
+        assertEquals(-0.75, imported.wbShiftGreenMagenta, 1e-6)
+    }
+
+    @Test
+    fun `applyPreset and readCurrentLook preserve 0_5 A-B and 0_25 G-M steps on unsigned offset camera`() {
+        val transport = FakeTransport(
+            abRange = 0L..28L,
+            gmRange = 0L..56L,
+            initialWb = 0x8011L,
+            initialAb = 13L, // B0.5
+            initialGm = 29L, // M0.25
+        )
+        transport.lookCode = CreativeLookBase.IN.sdkCode.toLong()
+
+        val imported = SonyCreativeLookApplier.readCurrentLook(transport)
+        assertEquals(-0.5, imported.wbShiftAmberBlue, 1e-6)
+        assertEquals(0.25, imported.wbShiftGreenMagenta, 1e-6)
+
+        val updated = imported.copy(wbShiftAmberBlue = -5.5, wbShiftGreenMagenta = -1.25)
+        val result = SonyCreativeLookApplier.applyPreset(transport, updated)
+        assertTrue(result.failedDetails.isEmpty())
+        assertEquals(3L, transport.abValue) // 14 + (-5.5 * 2) = 3
+        assertEquals(23L, transport.gmValue) // 28 + (-1.25 * 4) = 23
     }
 
     @Test
@@ -210,7 +258,7 @@ class SonyCreativeLookApplierTest {
         assertEquals(CreativeLookBase.IN, imported.baseLook)
         assertEquals(CreativeLookSlot.ACTIVE, imported.targetSlot)
         assertEquals(WhiteBalanceMode.CLOUDY, imported.wbMode)
-        assertEquals(2, imported.wbShiftAmberBlue)
-        assertEquals(-2, imported.wbShiftGreenMagenta)
+        assertEquals(2.0, imported.wbShiftAmberBlue, 1e-6)
+        assertEquals(-2.0, imported.wbShiftGreenMagenta, 1e-6)
     }
 }

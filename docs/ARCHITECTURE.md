@@ -15,7 +15,7 @@ This document describes the module boundaries, state management, concurrency mod
         ┌────────┘       │       └────────┐
         ▼                ▼                ▼
   ┌───────────┐   ┌─────────────┐   ┌───────────┐
-  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v2, Daos, StarterPresets,
+  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v3, Daos, StarterPresets,
   │           │   │             │   │           │  PresetBackupCodec
   └─────┬─────┘   └──────┬──────┘   └─────┬─────┘
         │                │                │
@@ -80,14 +80,15 @@ Whenever the user triggers **Creative Looks** (`Apply`, `Import`, `Undo`, `Reset
 
 ## 4. Persistence & Database
 
-### Room Database (`SonyCompanionDatabase`, v2)
+### Room Database (`SonyCompanionDatabase`, v3)
 - **`creative_look_presets` (`CreativeLookPresetEntity`)**:
-  - Stores all 8 Creative Look parameters (`contrast`, `highlights`, `shadows`, `fade`, `saturation`, `sharpness`, `sharpnessRange`, `clarity`), `baseLook`, `targetSlot`, `wbMode`, legacy `includeWhiteBalance`, `whiteBalanceKelvin`, `wbShiftAmberBlue`, `wbShiftGreenMagenta`, `notes`, `tagsCsv`, `isFavorite`, `isStarter`.
+  - Stores all 8 Creative Look parameters (`contrast`, `highlights`, `shadows`, `fade`, `saturation`, `sharpness`, `sharpnessRange`, `clarity`), `baseLook`, `targetSlot`, `wbMode`, legacy `includeWhiteBalance`, `whiteBalanceKelvin`, fractional `wbShiftAmberBlue` (0.5 steps, `-7.0..+7.0`), `wbShiftGreenMagenta` (0.25 steps, `-7.0..+7.0`), `notes`, `tagsCsv`, `isFavorite`, `isStarter`.
   - **`MIGRATION_1_2`** added `wbMode TEXT NOT NULL DEFAULT 'KEEP_CAMERA'` and backfilled `'KELVIN'` where `includeWhiteBalance = 1`.
+  - **`MIGRATION_2_3`** rebuilds `creative_look_presets` with `REAL` columns for `wbShiftAmberBlue` and `wbShiftGreenMagenta`, preserving existing integer shift values via `CAST(... AS REAL)`.
 - **`paired_cameras` (`PairedCameraEntity`)**:
-  - Retained in schema v2 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
+  - Retained in schema v3 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
 - **`StarterPresets`**:
-  - Public and repository builds intentionally ship `emptyList()` (no pre-existing third-party presets). When `defaults()` is empty, `LooksController.seedStarterPresetsIfNeeded()` removes any legacy `isStarter` / `legacyStarterIds` entries while preserving user-created presets.
+  - Public and repository builds intentionally ship `emptyList()` (no pre-existing third-party presets). `LooksController.seedStarterPresetsIfNeeded()` never deletes or overwrites existing presets in Room when updating, only inserting missing starter IDs when a non-empty `defaults()` list bumps `StarterPresets.CURRENT_VERSION`.
   - Note: `SharedPreferences` (`sony_companion_prefs`) retains `starter_presets_version` so local developer builds using an external `local-creative-looks.md` note can seed presets into a personal device without shipping them in git.
 - **`PresetBackupCodec`**:
   - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 2`) with `ignoreUnknownKeys = true` and v1 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.

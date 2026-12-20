@@ -1,5 +1,6 @@
 package com.sonycompanion.core.ble
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -12,6 +13,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import com.sonycompanion.core.model.DiagChannel
@@ -104,6 +106,7 @@ class SonyBleConnector(
         @SuppressLint("MissingPermission")
         override fun onReceive(ctx: Context, intent: Intent) {
             if (intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            if (!hasConnectPermission()) return
             val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
             } else {
@@ -149,8 +152,16 @@ class SonyBleConnector(
         scope.cancel()
     }
 
+    private fun hasConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
     @SuppressLint("MissingPermission")
     fun pairAndConnect(device: BluetoothDevice, displayName: String? = null, autoConnect: Boolean = false) {
+        if (!hasConnectPermission()) {
+            _state.update { it.copy(statusMessage = "Bluetooth Connect permission required.") }
+            return
+        }
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
         val initialBondState = device.bondState
@@ -300,6 +311,10 @@ class SonyBleConnector(
 
     @SuppressLint("MissingPermission")
     fun connectByAddress(address: String, displayName: String? = null, autoConnect: Boolean = true): Boolean {
+        if (!hasConnectPermission()) {
+            _state.update { it.copy(statusMessage = "Bluetooth Connect permission required.") }
+            return false
+        }
         val dev = adapter?.getRemoteDevice(address) ?: return false
         pairAndConnect(dev, displayName, autoConnect = autoConnect)
         return true
@@ -360,6 +375,9 @@ class SonyBleConnector(
      */
     @SuppressLint("MissingPermission")
     suspend fun wakeCameraWifi(timeoutMs: Long = 16_000L): Result<WifiHotspotCredentials> {
+        if (!hasConnectPermission()) {
+            return Result.failure(SecurityException("Bluetooth Connect permission required."))
+        }
         val gatt = activeGatt
             ?: return Result.failure(IllegalStateException("Camera is not connected over Bluetooth."))
         if (!_state.value.isConnected || !_state.value.isBonded) {
@@ -510,6 +528,7 @@ class SonyBleConnector(
      */
     @SuppressLint("MissingPermission")
     suspend fun turnOffCameraWifi(): Boolean {
+        if (!hasConnectPermission()) return false
         val gatt = activeGatt ?: return false
         if (!_state.value.isConnected || !_state.value.isBonded) return false
         val ccSvc = gatt.getService(SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID) ?: return false

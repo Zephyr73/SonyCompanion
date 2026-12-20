@@ -23,7 +23,31 @@ interface CreativeLookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entities: List<CreativeLookPresetEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(entities: List<CreativeLookPresetEntity>)
+
     @Query("DELETE FROM creative_look_presets WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface PictureProfileDao {
+    @Query("SELECT * FROM picture_profile_presets ORDER BY isFavorite DESC, updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<PictureProfilePresetEntity>>
+
+    @Query("SELECT * FROM picture_profile_presets")
+    suspend fun getAll(): List<PictureProfilePresetEntity>
+
+    @Query("SELECT COUNT(*) FROM picture_profile_presets")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PictureProfilePresetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<PictureProfilePresetEntity>)
+
+    @Query("DELETE FROM picture_profile_presets WHERE id = :id")
     suspend fun deleteById(id: String)
 }
 

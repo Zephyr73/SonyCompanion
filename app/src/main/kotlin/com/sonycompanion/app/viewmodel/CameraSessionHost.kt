@@ -45,7 +45,12 @@ internal interface CameraSessionHost {
     }
 
     fun refreshUsbDeviceState()
-    fun requestUsbPermission(usbManager: UsbManager, device: UsbDevice, onGranted: (() -> Unit)? = null)
+    fun requestUsbPermission(
+        usbManager: UsbManager,
+        device: UsbDevice,
+        onGranted: (() -> Unit)? = null,
+        onDenied: (() -> Unit)? = null,
+    )
     suspend fun resolveWifiPtpConfig(settings: TransferSettings, onProgress: (String) -> Unit = {}): WifiPtpConfig
     fun invalidateResolvedWifiHost()
 

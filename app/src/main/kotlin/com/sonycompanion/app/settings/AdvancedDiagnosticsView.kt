@@ -350,7 +350,7 @@ internal fun AdvancedDiagnosticsView(
                     ) {
                         AlphaButton(text = "Inspect USB", icon = Icons.Default.Usb, onClick = onInspectUsb)
                         AlphaButton(text = "Query USB PTP", onClick = onQueryUsbPtp)
-                        AlphaButton(text = "Probe USB 0x9209", onClick = onProbePcRemote)
+                        AlphaButton(text = "Dump USB 0x9209", onClick = onProbePcRemote)
                         AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, onClick = onProbeUsbSd)
                     }
                     val usbCombined = remember(diagnostics.entries, diagnostics.usbLog) {
@@ -383,7 +383,7 @@ internal fun AdvancedDiagnosticsView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        AlphaButton(text = "Probe Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
+                        AlphaButton(text = "Dump Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
                         AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, onClick = onProbeWifiSd)
                         AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = onClearThumbnailCache)
                     }

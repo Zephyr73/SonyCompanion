@@ -2,14 +2,24 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
-## [0.1.29] - 2026-12-18
+## [Unreleased]
 
 ### Added
+- **Picture Profiles Support (`0xD23F`) & Looks Toggle**:
+  - Added a **CREATIVE LOOKS / PICTURE PROFILES** toggle on the **Looks** screen, reusing shared card shells, spec cells, filter bars, empty states, confirmation/connection modals, and the White Balance editor section.
+  - Added `PictureProfileSlot` (`Off`, `PP1`–`PP11`, `PPLUT1`–`PPLUT4`), `PictureProfilePreset`, Room DB schema v4 (`MIGRATION_3_4` adding `picture_profile_presets`), and v3 JSON backup support (preserving v1/v2 backup import compatibility).
+  - Added `SonyPictureProfileApplier` with camera-side availability checks (`evaluateAvailability`) that explain exact blockers before/after writing: active movie recording (`0xD21F`), Auto/Auto+/Movie Auto/S&Q Auto modes (`0xD201`/`0x500E`), `PPLUT1–4` in still mode, missing or locked/disabled `0xD23F` (with guidance on Log Shooting Setting, HLG Still Image, Scene/USB Streaming/Playback, and card writes), omitted/unadvertised slots (e.g., `PP7–9` on α6700), ISO 15740 write rejection codes, and silent-ignore verification.
+  - Expanded USB/Wi-Fi `0x9209` diagnostics (`Dump USB 0x9209` / `Dump Wi-Fi 0x9209`) to print full property metadata (including array values) and Picture Profile readiness.
+  - Added `SonyPictureProfileApplierTest` and v3 round-trip coverage in `PresetBackupCodecTest`.
 - **Gallery Viewer Pinch-to-Zoom & EXIF Auto-Rotation**: Added multi-touch pinch-to-zoom (`1x–5x`), pan, and double-tap zoom (`1x ↔ 2.5x`) in `MediaViewerOverlay`, plus EXIF orientation correction in `MediaBitmapStore` so portrait thumbnails and previews display upright.
 - **Event-Driven PTP/IP & USB Property Sync**: Parsed asynchronous `PKT_EVENT` (`0xC203` / `0x4006`) notifications in `PtpIpSession` and USB Interrupt IN events in `UsbPtpSession` to trigger immediate `0x9209` refreshes in `SonyRemoteSession` while reducing blind polling intervals (`1.5s → 3.5s`).
 - **Static Analysis & Expanded Test Suite**: Added `.editorconfig`, `Detekt` (`1.23.8`) + `compose-rules` (`0.6.10`) (`config/detekt/detekt.yml`) in Gradle & CI, `StrictMode.VmPolicy` leak detection in debug builds, SHA-256 checksum artifact publishing in CI, and new unit tests (`SonyLookColorSimulatorTest`, `PtpIpSessionTest` loopback + `0xC203`, `SonyRemoteSessionTest`, `MediaThumbnailCacheTest`).
 
 ### Changed
+- **Shared White Balance Applier & Controller Refactor**:
+  - Extracted `SonyWhiteBalanceApplier` from `SonyCreativeLookApplier` so both Creative Looks and Picture Profiles enforce Sony's `0x5005` → 80 ms → re-fetch `0x9209` → `0xD20F` / `0xD21C` / `0xD210` sequence from a single implementation.
+  - Consolidated USB/Wi-Fi execution inside `LooksController` behind a shared `executeCameraOp` helper.
+  - Preserved array elements inside `SonyExtPropParser` (`arrayValues`) for full diagnostic visibility.
 - **Protocol & BLE Modularization**: Extracted shared `SonySdioProtocol` & `PreSizedByteArrayOutputStream` helpers (`:core:ptp`), extracted `PtpIpDiscovery` from `PtpIpSession`, and separated `BleGattQueue` from `SonyBleConnector` (`:core:ble`) to eliminate duplicated handshake/transport code and reduce 30fps Live View frame buffer reallocations.
 - **Compose Stability & Zero-ByteArray Transfer State**: Removed raw `ByteArray` previews from `TransferUiState` (moving decoded `ImageBitmap` caching into `MediaBitmapStore`) and unused `thumbnailBytes` from `CameraMediaItem`, adopted `kotlinx.collections.immutable` (`ImmutableList`/`ImmutableSet`/`ImmutableMap`) across UI state models, decomposed `TransferScreen` into `app/.../transfer/` and `SettingsScreen` into `app/.../settings/`, and removed unused `navigation-compose` and `CameraModels.kt`.
 - **Security & Lint Hygiene**: Added explicit `KeyPermanentlyInvalidatedException` recovery in `SecretPrefsCipher`, added `data_extraction_rules.xml` / `backup_rules.xml`, enforced trusted GitHub host checks across redirect hops in `AppUpdater`, and resolved all Android Lint code warnings and Compose hints across all modules.
@@ -18,6 +28,18 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **LocationSyncService Battery & Restart Safety**: Switched `onStartCommand` to `START_NOT_STICKY` and consolidated API 31+ GPS updates onto `FUSED_PROVIDER` with a `5m` displacement filter and `15s` keepalive.
 - **LiveViewController Optimistic Rollback & Pool Cleanup**: Fixed `setPropValue` rejection/error rollback so it restores only the rejected property instead of overwriting concurrent telemetry/state updates, and cleared the 3-slot `bitmapPool` when Live View stops.
 - **BLE Double-Discovery & Thumbnail Cache Churn**: Guarded `SonyBleConnector` service discovery and cancelled stale `serviceInitJob` coroutines on rediscovery/disconnect, and tracked `MediaThumbnailCache` disk size in memory to avoid `O(N log N)` directory scans on every thumbnail write.
+
+## [0.1.29] - 2026-12-20
+
+### Fixed
+- **Creative Look Preset Preservation Across App Updates**:
+  - Stopped `LooksController.seedStarterPresetsIfNeeded()` from deleting existing `isStarter` or legacy starter presets on launch/update when `StarterPresets.defaults()` is empty, and switched non-empty starter seeding to insert only missing preset IDs (`OnConflictStrategy.IGNORE`) instead of overwriting existing user-modified presets.
+  - Marked user-edited presets with `isStarter = false` in `LooksController.savePreset()`.
+  - Added a one-tap **Export Looks** action directly inside the Settings signing-mismatch card so one-time signature transitions don't require hunting for backup export.
+
+### Changed
+- **Fine-Grained White Balance Shift Increments (`0.5` A–B / `0.25` G–M)**:
+  - Updated `CreativeLookPreset`, Room database schema v3 (`MIGRATION_2_3` preserving existing presets), `SonyCreativeLookApplier`, `SonyLookColorPreview`, and `CreativeLookEditorDialog` to store and apply `wbShiftAmberBlue` in `0.5` steps (`B7` to `A7`) and `wbShiftGreenMagenta` in `0.25` steps (`G7` to `M7`), with `-` / `+` fine-step nudge buttons on both WB sliders.
 
 ## [0.1.28] - 2026-12-18
 

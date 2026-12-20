@@ -5,6 +5,8 @@ import androidx.room.PrimaryKey
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.PictureProfilePreset
+import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 
 @Entity(tableName = "creative_look_presets")
@@ -24,8 +26,8 @@ data class CreativeLookPresetEntity(
     val wbMode: String = WhiteBalanceMode.KEEP_CAMERA.name,
     val includeWhiteBalance: Boolean,
     val whiteBalanceKelvin: Int,
-    val wbShiftAmberBlue: Int,
-    val wbShiftGreenMagenta: Int,
+    val wbShiftAmberBlue: Double,
+    val wbShiftGreenMagenta: Double,
     val notes: String,
     val tagsCsv: String,
     val isFavorite: Boolean,
@@ -79,6 +81,57 @@ data class CreativeLookPresetEntity(
                 clarity = clean.clarity,
                 wbMode = clean.effectiveWbMode.name,
                 includeWhiteBalance = clean.effectiveWbMode != WhiteBalanceMode.KEEP_CAMERA,
+                whiteBalanceKelvin = clean.whiteBalanceKelvin,
+                wbShiftAmberBlue = clean.wbShiftAmberBlue,
+                wbShiftGreenMagenta = clean.wbShiftGreenMagenta,
+                notes = clean.notes,
+                tagsCsv = clean.tags.joinToString(","),
+                isFavorite = clean.isFavorite,
+                isStarter = clean.isStarter,
+                updatedAtEpochMs = clean.updatedAtEpochMs,
+            )
+        }
+    }
+}
+
+@Entity(tableName = "picture_profile_presets")
+data class PictureProfilePresetEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val slot: String,
+    val wbMode: String = WhiteBalanceMode.KEEP_CAMERA.name,
+    val whiteBalanceKelvin: Int,
+    val wbShiftAmberBlue: Double,
+    val wbShiftGreenMagenta: Double,
+    val notes: String,
+    val tagsCsv: String,
+    val isFavorite: Boolean,
+    val isStarter: Boolean,
+    val updatedAtEpochMs: Long,
+) {
+    fun toModel(): PictureProfilePreset = PictureProfilePreset(
+        id = id,
+        name = name,
+        slot = PictureProfileSlot.entries.firstOrNull { it.name == slot } ?: PictureProfileSlot.PP11,
+        wbMode = WhiteBalanceMode.entries.firstOrNull { it.name == wbMode } ?: WhiteBalanceMode.KEEP_CAMERA,
+        whiteBalanceKelvin = whiteBalanceKelvin,
+        wbShiftAmberBlue = wbShiftAmberBlue,
+        wbShiftGreenMagenta = wbShiftGreenMagenta,
+        notes = notes,
+        tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+        isFavorite = isFavorite,
+        isStarter = isStarter,
+        updatedAtEpochMs = updatedAtEpochMs,
+    ).clamped()
+
+    companion object {
+        fun fromModel(preset: PictureProfilePreset): PictureProfilePresetEntity {
+            val clean = preset.clamped()
+            return PictureProfilePresetEntity(
+                id = clean.id,
+                name = clean.name,
+                slot = clean.slot.name,
+                wbMode = clean.wbMode.name,
                 whiteBalanceKelvin = clean.whiteBalanceKelvin,
                 wbShiftAmberBlue = clean.wbShiftAmberBlue,
                 wbShiftGreenMagenta = clean.wbShiftGreenMagenta,

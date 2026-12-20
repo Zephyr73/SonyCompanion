@@ -160,7 +160,12 @@ internal class DiagnosticsController(
             startMessage = "Probing PC Remote properties (0x9201 -> 0x9209)…",
             onRetryAfterPermission = ::probePcRemoteProperties,
         ) { sonyDev ->
-            host.usbSession.probePcRemoteProperties(sonyDev).getOrElse { err -> "PC Remote probe error: ${err.message}" }
+            val text = host.usbSession.probePcRemoteProperties(sonyDev).getOrElse { err -> "PC Remote probe error: ${err.message}" }
+            android.util.Log.i("SonyProbe", "USB_0x9209:\n$text")
+            withContext(Dispatchers.IO) {
+                runCatching { File(host.app.filesDir, "last_usb_0x9209.txt").writeText(text) }
+            }
+            text
         }
     }
 
@@ -188,8 +193,13 @@ internal class DiagnosticsController(
                 appendPtpLog("Wi-Fi probe error: ${err.message}")
                 return@launch
             }
-            val res = host.ptpIpSession.probeCreativeLookProperties(config)
-            appendPtpLog(res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" })
+            val res = host.ptpIpSession.probeAllExtProperties(config)
+            val text = res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" }
+            android.util.Log.i("SonyProbe", "WIFI_0x9209:\n$text")
+            withContext(Dispatchers.IO) {
+                runCatching { File(host.app.filesDir, "last_wifi_0x9209.txt").writeText(text) }
+            }
+            appendPtpLog(text)
         }
     }
 
@@ -297,7 +307,12 @@ internal class DiagnosticsController(
         }
         val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
         if (!usbManager.hasPermission(sonyDev)) {
-            host.requestUsbPermission(usbManager, sonyDev, onRetryAfterPermission)
+            host.requestUsbPermission(
+                usbManager = usbManager,
+                device = sonyDev,
+                onGranted = onRetryAfterPermission,
+                onDenied = { appendUsbLog("USB permission denied by user.", title = title) },
+            )
             return
         }
         host.scope.launch {

@@ -2,9 +2,16 @@ package com.sonycompanion.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -28,7 +35,9 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -46,6 +58,11 @@ import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.ble.SonyBleScanner
 import kotlinx.collections.immutable.ImmutableList
+
+private data class PermissionDialogState(
+    val message: String,
+    val openSettings: Boolean = false,
+)
 
 @SuppressLint("MissingPermission")
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,99 +87,161 @@ fun CameraHomeScreen(
     onOpenWifiSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var qrFeedback by remember { mutableStateOf<String?>(null) }
-    var permissionWarningMessage by remember { mutableStateOf<String?>(null) }
+    var permissionDialog by remember { mutableStateOf<PermissionDialogState?>(null) }
     var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingBtEnableAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var permRefreshTick by remember { mutableIntStateOf(0) }
 
-    fun hasBleScanPermissions(): Boolean =
-        SonyBleScanner.requiredRuntimePermissions().all { perm ->
-            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
+        }
+        val locationModeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                if (intent.action == LocationManager.MODE_CHANGED_ACTION) {
+                    permRefreshTick++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        ContextCompat.registerReceiver(
+            context,
+            locationModeReceiver,
+            IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(locationModeReceiver) }
+        }
+    }
+
+    val hasBleConnect = remember(context, permRefreshTick) { AppPermissions.hasBleConnectPermission(context) }
+    val hasFineLocation = remember(context, permRefreshTick) { AppPermissions.hasFineLocationPermission(context) }
+    val hasAnyLocation = remember(context, permRefreshTick) { AppPermissions.hasAnyLocationPermission(context) }
+    val hasNotifications = remember(context, permRefreshTick) { AppPermissions.hasNotificationPermission(context) }
+    val locationServicesOn = remember(context, permRefreshTick) { AppPermissions.isLocationServicesEnabled(context) }
+
+    fun isPermanentlyDenied(perms: Collection<String>): Boolean =
+        activity != null && perms.any { perm ->
+            !activity.shouldShowRequestPermissionRationale(perm)
         }
 
-    fun hasBleConnectPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
+    val btEnableLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val action = pendingBtEnableAction
+        pendingBtEnableAction = null
+        if (AppPermissions.isBluetoothEnabled(context)) {
+            action?.invoke()
+        }
+    }
+
+    fun runWithBtEnabled(action: () -> Unit) {
+        if (AppPermissions.isBluetoothEnabled(context)) {
+            action()
         } else {
-            true
+            pendingBtEnableAction = action
+            runCatching { btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+                .onFailure {
+                    pendingBtEnableAction = null
+                    permissionDialog = PermissionDialogState(
+                        message = "Bluetooth is turned off or unavailable on this device.",
+                        openSettings = false,
+                    )
+                }
         }
+    }
 
     val blePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val scanGranted = SonyBleScanner.requiredRuntimePermissions().all { perm ->
-            results[perm] == true ||
-                ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-        }
-        if (scanGranted) {
-            onStartBleScan()
+    ) {
+        permRefreshTick++
+        if (AppPermissions.hasBleScanPermissions(context)) {
+            runWithBtEnabled(onStartBleScan)
         } else {
-            permissionWarningMessage = "Bluetooth permission is required to scan for nearby Sony cameras."
+            val missing = SonyBleScanner.requiredRuntimePermissions().filter { perm ->
+                ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+            }
+            permissionDialog = PermissionDialogState(
+                message = "Nearby Devices permission is required to scan for nearby Sony cameras.",
+                openSettings = isPermanentlyDenied(missing),
+            )
         }
     }
 
     val bleConnectPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val connectPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            results[Manifest.permission.BLUETOOTH_CONNECT] == true || hasBleConnectPermission()
-        } else {
-            true
-        }
+    ) {
+        permRefreshTick++
         val action = pendingConnectAction
         pendingConnectAction = null
-        if (connectPerm) {
-            action?.invoke()
+        if (AppPermissions.hasBleConnectPermission(context)) {
+            action?.let(::runWithBtEnabled)
         } else {
-            permissionWarningMessage = "Bluetooth Connect permission is required to communicate with your paired camera."
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                listOf(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                emptyList()
+            }
+            permissionDialog = PermissionDialogState(
+                message = "Nearby Devices permission is required to communicate with your paired camera.",
+                openSettings = isPermanentlyDenied(perms),
+            )
         }
     }
 
     val gpsPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permRefreshTick++
+        if (AppPermissions.hasAnyLocationPermission(context)) {
             onToggleGpsSync(true)
         } else {
-            permissionWarningMessage = "Fine Location permission is required before GPS coordinates can be sent to your camera."
+            permissionDialog = PermissionDialogState(
+                message = "Location permission is required before GPS coordinates can be sent to your camera.",
+                openSettings = isPermanentlyDenied(AppPermissions.LOCATION_PERMISSIONS.toList()),
+            )
+        }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permRefreshTick++
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionDialog = PermissionDialogState(
+                message = "Notifications permission lets SonyCompanion show live GPS sync status and a quick Disconnect button.",
+                openSettings = isPermanentlyDenied(listOf(Manifest.permission.POST_NOTIFICATIONS)),
+            )
         }
     }
 
     fun launchBleScanWithPerms() {
-        val perms = buildList {
-            addAll(SonyBleScanner.requiredRuntimePermissions())
-            add(Manifest.permission.ACCESS_FINE_LOCATION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.distinct()
-        if (hasBleScanPermissions()) {
-            onStartBleScan()
+        val required = SonyBleScanner.requiredRuntimePermissions()
+        if (AppPermissions.hasBleScanPermissions(context)) {
+            runWithBtEnabled(onStartBleScan)
         } else {
-            blePermLauncher.launch(perms.toTypedArray())
+            blePermLauncher.launch(required.toTypedArray())
         }
     }
 
     fun runWithBleConnectPerm(action: () -> Unit) {
-        if (hasBleConnectPermission()) {
-            action()
+        if (AppPermissions.hasBleConnectPermission(context)) {
+            runWithBtEnabled(action)
         } else {
             pendingConnectAction = action
-            val perms = buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    add(Manifest.permission.BLUETOOTH_CONNECT)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    add(Manifest.permission.POST_NOTIFICATIONS)
-                }
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                emptyArray()
             }
-            bleConnectPermLauncher.launch(perms.toTypedArray())
+            bleConnectPermLauncher.launch(perms)
         }
     }
-
-    fun hasFineLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
 
     val isBleActive = bleConnection.connectedAddress != null
 
@@ -218,6 +297,8 @@ fun CameraHomeScreen(
                                 isBleActive && !bleConnection.isBonded -> "Confirm on camera"
                                 isBleActive -> bleConnection.statusMessage.ifBlank { "Connecting…" }
                                 isScanningBle -> "Searching nearby…"
+                                connection.savedCameraAddress != null && !hasBleConnect ->
+                                    "Nearby Devices permission needed"
                                 connection.savedCameraAddress != null &&
                                     bleConnection.statusMessage.equals("Camera offline", ignoreCase = true) ->
                                     "Camera offline. Turn camera on and tap Connect."
@@ -270,6 +351,32 @@ fun CameraHomeScreen(
                     )
                 }
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasNotifications &&
+                    (isBleActive || connection.savedCameraAddress != null)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SonyAlphaPalette.PanelDark)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Notifications off — background GPS status hidden.",
+                            fontSize = 11.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        AlphaTextLink(
+                            text = "Enable",
+                            accent = true,
+                            onClick = { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                        )
+                    }
+                }
+
                 if (!isBleActive && connection.savedCameraAddress != null) {
                     AlphaTextLink(
                         text = if (isScanningBle) "Stop scanning" else "Scan for another camera",
@@ -314,7 +421,7 @@ fun CameraHomeScreen(
                                 }
                                 AlphaButton(
                                     text = if (alreadyBonded) "Connect" else "Pair",
-                                    onClick = { onPairOrConnectDevice(dev) },
+                                    onClick = { runWithBleConnectPerm { onPairOrConnectDevice(dev) } },
                                 )
                             }
                         }
@@ -341,13 +448,18 @@ fun CameraHomeScreen(
                     AlphaStatusBadge(
                         text = when {
                             !connection.gpsSyncEnabled -> "PAUSED"
+                            !hasAnyLocation -> "PERM NEEDED"
+                            !locationServicesOn -> "GPS OFF"
+                            bleConnection.isLocationReady && !hasFineLocation -> "APPROX"
                             bleConnection.isLocationReady -> "SYNCING"
                             else -> "STANDBY"
                         },
-                        accentColor = if (connection.gpsSyncEnabled && bleConnection.isLocationReady) {
-                            SonyAlphaPalette.ReadyGreen
-                        } else {
-                            SonyAlphaPalette.TextMuted
+                        accentColor = when {
+                            !connection.gpsSyncEnabled -> SonyAlphaPalette.TextMuted
+                            !hasAnyLocation || !locationServicesOn -> SonyAlphaPalette.BusyAmber
+                            bleConnection.isLocationReady && !hasFineLocation -> SonyAlphaPalette.BusyAmber
+                            bleConnection.isLocationReady -> SonyAlphaPalette.ReadyGreen
+                            else -> SonyAlphaPalette.TextMuted
                         },
                     )
                 }
@@ -369,6 +481,10 @@ fun CameraHomeScreen(
                         Text(
                             text = when {
                                 !connection.gpsSyncEnabled -> "Paused — phone GPS will not be sent"
+                                !hasAnyLocation -> "Location permission required to send GPS"
+                                !locationServicesOn -> "Turn on phone Location services"
+                                !hasFineLocation && bleConnection.isLocationReady ->
+                                    "Approximate location active — enable Precise for exact geotags"
                                 bleConnection.isLocationReady && bleConnection.gpsWriteCount > 0 ->
                                     "${bleConnection.gpsWriteCount} location updates sent"
                                 bleConnection.isLocationReady -> "Waiting for phone GPS fix…"
@@ -376,19 +492,49 @@ fun CameraHomeScreen(
                                 else -> "Starts automatically on connect"
                             },
                             fontSize = 12.sp,
-                            color = SonyAlphaPalette.TextMuted,
+                            color = if (connection.gpsSyncEnabled && (!hasAnyLocation || !locationServicesOn)) {
+                                SonyAlphaPalette.BusyAmber
+                            } else {
+                                SonyAlphaPalette.TextMuted
+                            },
                         )
                     }
                     SonyToggleSwitch(
                         checked = connection.gpsSyncEnabled,
                         onCheckedChange = { enable ->
-                            if (enable && !hasFineLocationPermission()) {
-                                gpsPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            if (enable && !hasAnyLocation) {
+                                gpsPermLauncher.launch(AppPermissions.LOCATION_PERMISSIONS)
                             } else {
                                 onToggleGpsSync(enable)
                             }
                         },
                     )
+                }
+                if (connection.gpsSyncEnabled && (!hasAnyLocation || !locationServicesOn || !hasFineLocation)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!hasAnyLocation) {
+                            AlphaTextLink(
+                                text = "Grant Location",
+                                accent = true,
+                                onClick = { gpsPermLauncher.launch(AppPermissions.LOCATION_PERMISSIONS) },
+                                modifier = Modifier.offset(x = (-8).dp),
+                            )
+                        } else if (!locationServicesOn) {
+                            AlphaTextLink(
+                                text = "Open Location Settings",
+                                accent = true,
+                                onClick = { context.startActivity(AppPermissions.buildLocationSettingsIntent()) },
+                                modifier = Modifier.offset(x = (-8).dp),
+                            )
+                        } else if (!hasFineLocation) {
+                            AlphaTextLink(
+                                text = "Enable Precise Location",
+                                accent = true,
+                                onClick = { context.startActivity(AppPermissions.buildAppSettingsIntent(context)) },
+                                modifier = Modifier.offset(x = (-8).dp),
+                            )
+                        }
+                    }
                 }
             }
             AlphaDivider()
@@ -537,22 +683,41 @@ fun CameraHomeScreen(
         }
     }
 
-    permissionWarningMessage?.let { msg ->
+    permissionDialog?.let { dialog ->
         AlphaModal(
             title = "Permission Required",
-            onDismiss = { permissionWarningMessage = null },
+            onDismiss = { permissionDialog = null },
             footer = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    AlphaButton(
-                        text = "OK",
-                        primary = true,
-                        onClick = { permissionWarningMessage = null },
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dialog.openSettings) {
+                        AlphaTextLink(
+                            text = "Cancel",
+                            onClick = { permissionDialog = null },
+                        )
+                        AlphaButton(
+                            text = "Open Settings",
+                            primary = true,
+                            onClick = {
+                                permissionDialog = null
+                                context.startActivity(AppPermissions.buildAppSettingsIntent(context))
+                            },
+                        )
+                    } else {
+                        AlphaButton(
+                            text = "OK",
+                            primary = true,
+                            onClick = { permissionDialog = null },
+                        )
+                    }
                 }
             },
         ) {
             Text(
-                text = msg,
+                text = dialog.message,
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextPrimary,
                 modifier = Modifier.padding(16.dp),

@@ -36,6 +36,7 @@ import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.ble.WifiHotspotCredentials
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.WifiPtpConfig
@@ -66,6 +67,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preferencesStore = container.preferencesStore
     private val sshKnownHostsFile = File(application.filesDir, "ssh_known_hosts")
     private val lookDao = container.database.creativeLookDao()
+    private val pictureProfileDao = container.database.pictureProfileDao()
     private val bleScanner = container.bleScanner
     private val bleConnector = container.bleConnector
     private val usbProbe = container.usbProbe
@@ -75,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bitmapStore: MediaBitmapStore = container.bitmapStore
 
     private var pendingUsbAction: (() -> Unit)? = null
+    private var pendingUsbDeniedAction: (() -> Unit)? = null
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
     private var activeWifiNetwork: Network? = null
@@ -107,8 +110,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override suspend fun closeMediaSessionAndWait() = transferController.closeSessionAndWait()
         override suspend fun ensureRemoteSessionClosed() = liveViewController.ensureSessionClosed()
         override fun refreshUsbDeviceState() = this@MainViewModel.refreshUsbDeviceState()
-        override fun requestUsbPermission(usbManager: UsbManager, device: UsbDevice, onGranted: (() -> Unit)?) =
-            this@MainViewModel.requestUsbPermission(usbManager, device, onGranted)
+        override fun requestUsbPermission(
+            usbManager: UsbManager,
+            device: UsbDevice,
+            onGranted: (() -> Unit)?,
+            onDenied: (() -> Unit)?,
+        ) = this@MainViewModel.requestUsbPermission(usbManager, device, onGranted, onDenied)
 
         override suspend fun resolveWifiPtpConfig(settings: TransferSettings, onProgress: (String) -> Unit): WifiPtpConfig =
             this@MainViewModel.resolveWifiPtpConfig(settings, onProgress)
@@ -133,11 +140,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val diagnosticsController = DiagnosticsController(host, bleScanner)
     private val updateController = UpdateController(host)
-    private val looksController = LooksController(host, lookDao)
+    private val looksController = LooksController(host, lookDao, pictureProfileDao)
     private val transferController = TransferController(host)
     private val liveViewController = LiveViewController(host)
 
     val presets: StateFlow<ImmutableList<CreativeLookPreset>> = looksController.presets
+    val pictureProfiles: StateFlow<List<PictureProfilePreset>> = looksController.pictureProfiles
     val transfer: StateFlow<TransferUiState> = transferController.state
     val looks: StateFlow<CreativeLooksUiState> = looksController.state
     val diagnostics: StateFlow<DiagnosticsUiState> = diagnosticsController.state
@@ -159,10 +167,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (dev != null && dev.vendorId != PtpConstants.SONY_USB_VENDOR_ID) {
                         return
                     }
-                    val action = pendingUsbAction
+                    val onGranted = pendingUsbAction
+                    val onDenied = pendingUsbDeniedAction
                     pendingUsbAction = null
+                    pendingUsbDeniedAction = null
                     if (granted) {
-                        action?.invoke()
+                        onGranted?.invoke()
+                    } else if (onDenied != null) {
+                        onDenied.invoke()
+                    } else {
+                        diagnosticsController.showStatusBanner("USB permission denied.")
                     }
                     diagnosticsController.appendUsbLog(
                         if (granted) "USB permission granted." else "USB permission denied by user.",
@@ -304,7 +318,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     runCatching { ptpIpSession.turnOffCameraWifi(cfg) }
                 }
-                if (bleConnector.state.value.isConnected && bleConnector.state.value.isBonded) {
+                if (hasBleConnectPermission() && bleConnector.state.value.isConnected && bleConnector.state.value.isBonded) {
                     runCatching { bleConnector.turnOffCameraWifi() }
                 }
                 true
@@ -692,23 +706,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _connection.update { it.copy(savedCameraAddress = address, savedCameraName = name) }
     }
 
-    private fun hasBleConnectPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(appInstance, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-    }
+    private fun hasBleConnectPermission(): Boolean = AppPermissions.hasBleConnectPermission(appInstance)
 
     private fun requestUsbPermission(
         usbManager: UsbManager,
         device: UsbDevice,
         onGranted: (() -> Unit)? = null,
+        onDenied: (() -> Unit)? = null,
     ) {
         pendingUsbAction = onGranted
+        pendingUsbDeniedAction = onDenied
         val intent = Intent(ACTION_USB_PERMISSION).setPackage(appInstance.packageName)
-        val pending = PendingIntent.getBroadcast(appInstance, 0, intent, PendingIntent.FLAG_MUTABLE)
+        val pending = PendingIntent.getBroadcast(
+            appInstance,
+            0,
+            intent,
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         usbManager.requestPermission(device, pending)
     }
 
@@ -732,18 +746,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun probeWifiContentsProtocolForDiagnostics() = diagnosticsController.probeWifiContentsProtocolForDiagnostics()
     fun probeUsbContentsProtocolForDiagnostics() = diagnosticsController.probeUsbContentsProtocolForDiagnostics()
 
+    fun setLooksSection(section: LooksSection) = looksController.setActiveSection(section)
     fun savePreset(preset: CreativeLookPreset) = looksController.savePreset(preset)
     fun toggleFavorite(preset: CreativeLookPreset) = looksController.toggleFavorite(preset)
     fun deletePreset(id: String) = looksController.deletePreset(id)
     fun duplicatePreset(preset: CreativeLookPreset) = looksController.duplicatePreset(preset)
+    fun savePictureProfile(profile: PictureProfilePreset) = looksController.savePictureProfile(profile)
+    fun togglePictureProfileFavorite(profile: PictureProfilePreset) = looksController.togglePictureProfileFavorite(profile)
+    fun deletePictureProfile(id: String) = looksController.deletePictureProfile(id)
+    fun duplicatePictureProfile(profile: PictureProfilePreset) = looksController.duplicatePictureProfile(profile)
     fun setLookApplyTarget(target: LookApplyTarget) = looksController.setLookApplyTarget(target)
     fun clearLookStatus() = looksController.clearLookStatus()
+    fun clearProfileBlocker() = looksController.clearProfileBlocker()
     fun probeCreativeLookOnCamera() = looksController.probeCreativeLookOnCamera()
     fun applyCreativeLookPreset(preset: CreativeLookPreset) = looksController.applyCreativeLookPreset(preset)
     fun revertCameraLook() = looksController.revertCameraLook()
     fun resetCreativeLookToDefaults() = looksController.resetCreativeLookToDefaults()
     fun importCreativeLookFromCamera(onLoaded: (CreativeLookPreset) -> Unit) =
         looksController.importCreativeLookFromCamera(onLoaded)
+    fun applyPictureProfilePreset(profile: PictureProfilePreset) = looksController.applyPictureProfilePreset(profile)
+    fun revertCameraProfile() = looksController.revertCameraProfile()
+    fun resetPictureProfileToOff() = looksController.resetPictureProfileToOff()
+    fun importPictureProfileFromCamera(onLoaded: (PictureProfilePreset) -> Unit) =
+        looksController.importPictureProfileFromCamera(onLoaded)
     suspend fun exportBackupJson(): String = looksController.exportBackupJson()
     fun importBackupJson(rawJson: String) = looksController.importBackupJson(rawJson)
 

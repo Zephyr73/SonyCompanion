@@ -56,15 +56,20 @@ class LocationSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val connector = (application as SonyCompanionApp).bleConnector
+        if (intent == null && connector.state.value.connectedAddress == null) {
+            stopLocationUpdates()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             stopLocationUpdates()
-            (application as SonyCompanionApp).bleConnector.disconnect()
+            connector.disconnect()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val connector = (application as SonyCompanionApp).bleConnector
         if (intent?.action == ACTION_SET_GPS_ENABLED) {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
             startForegroundCompat(buildNotification(connector.state.value.statusMessage))
@@ -155,6 +160,10 @@ class LocationSyncService : Service() {
                 "Connected to $camLabel • Location paused"
             !gpsEnabled ->
                 "Waiting for $camLabel • Location paused"
+            !hasLocationPermission() ->
+                "Connected to $camLabel • Location permission needed"
+            !AppPermissions.isLocationServicesEnabled(this) ->
+                "Connected to $camLabel • Phone Location is off"
             bleState.gpsWriteCount > 0 && lastLocation != null ->
                 "Synced #${bleState.gpsWriteCount} • $camLabel (±${lastLocation!!.accuracy.toInt()}m)"
             bleState.isLocationReady && lastLocation == null ->
@@ -167,13 +176,7 @@ class LocationSyncService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
-    private fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        return fine || coarse
-    }
+    private fun hasLocationPermission(): Boolean = AppPermissions.hasAnyLocationPermission(this)
 
     private fun startForegroundCompat(notification: Notification) {
         val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
@@ -314,6 +317,9 @@ class LocationSyncService : Service() {
                 putExtra(EXTRA_GPS_ENABLED, gpsEnabled)
             }
             runCatching { context.startForegroundService(intent) }
+                .onFailure { err ->
+                    android.util.Log.w("LocationSyncService", "Failed to start foreground service", err)
+                }
         }
 
         fun setGpsEnabled(context: Context, enabled: Boolean) {

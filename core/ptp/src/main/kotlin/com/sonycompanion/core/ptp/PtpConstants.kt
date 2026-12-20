@@ -34,6 +34,12 @@ object PtpConstants {
     const val RESP_GENERAL_ERROR = 0x2002
     const val RESP_SESSION_NOT_OPEN = 0x2003
     const val RESP_OPERATION_NOT_SUPPORTED = 0x2005
+    const val RESP_DEVICE_PROP_NOT_SUPPORTED = 0x200A
+    const val RESP_ACCESS_DENIED = 0x200F
+    const val RESP_DEVICE_BUSY = 0x2019
+    const val RESP_INVALID_DEVICE_PROP_FORMAT = 0x201B
+    const val RESP_INVALID_DEVICE_PROP_VALUE = 0x201C
+    const val RESP_INVALID_PARAMETER = 0x201D
     const val RESP_SESSION_ALREADY_OPEN = 0x201E
 
     // Common Object Format Codes
@@ -103,6 +109,7 @@ object PtpConstants {
     const val DPC_SONY_FOCUS_AREA = 0xD226
     const val DPC_SONY_TOUCH_FOCUS_LEGACY = 0xD2CE
     const val DPC_SONY_TOUCH_FOCUS = 0xD2DC
+    const val DPC_SONY_PICTURE_PROFILE = 0xD23F
     const val DPC_SONY_CREATIVE_STYLE = 0xD240
 
     // Sony SDIO_ControlDeviceB (0x9207) Remote & Wi-Fi Control Codes

@@ -8,6 +8,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,15 @@ class SonyBleScanner(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun scanSonyCameras(): Flow<List<DiscoveredSonyBleDevice>> = callbackFlow {
+        val missingPerm = requiredRuntimePermissions().firstOrNull { perm ->
+            context.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingPerm != null) {
+            trySend(emptyList())
+            close(SecurityException("Missing Bluetooth scan permission ($missingPerm)"))
+            return@callbackFlow
+        }
+
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = manager?.adapter
         val scanner = adapter?.bluetoothLeScanner
@@ -80,7 +90,12 @@ class SonyBleScanner(private val context: Context) {
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
-        scanner.startScan(listOf(filter), settings, callback)
+        try {
+            scanner.startScan(listOf(filter), settings, callback)
+        } catch (e: SecurityException) {
+            close(e)
+            return@callbackFlow
+        }
 
         awaitClose {
             runCatching { scanner.stopScan(callback) }

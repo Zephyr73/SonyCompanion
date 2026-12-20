@@ -28,7 +28,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -531,6 +533,7 @@ fun AlphaSlider(
     range: IntRange,
     modifier: Modifier = Modifier,
     stepSize: Int = 1,
+    showStepButtons: Boolean = false,
     valueFormatter: ((Int) -> String)? = null,
     onValueChange: (Int) -> Unit,
 ) {
@@ -541,6 +544,18 @@ fun AlphaSlider(
     val fraction = ((value - range.first).toFloat() / span.toFloat()).coerceIn(0f, 1f)
     val displayText = valueFormatter?.invoke(value)
         ?: if (range.first < 0 && value > 0) "+$value" else value.toString()
+
+    fun updateFromX(x: Float, widthPx: Int) {
+        val width = widthPx.toFloat().coerceAtLeast(1f)
+        val frac = (x / width).coerceIn(0f, 1f)
+        val raw = range.first + (frac * span)
+        val stepCount = ((raw - range.first) / stepSize).roundToInt()
+        val stepped = (range.first + stepCount * stepSize).coerceIn(range.first, range.last)
+        if (stepped != currentValue) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            currentOnChange(stepped)
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -560,74 +575,92 @@ fun AlphaSlider(
             )
         }
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                // 44dp tall touch target so fingers don't have to be precise
-                .height(44.dp)
-                .pointerInput(range, stepSize) {
-                    fun updateFromX(x: Float) {
-                        val width = size.width.toFloat().coerceAtLeast(1f)
-                        val frac = (x / width).coerceIn(0f, 1f)
-                        val raw = range.first + (frac * span)
-                        val stepped = ((raw / stepSize).roundToInt() * stepSize)
-                            .coerceIn(range.first, range.last)
-                        if (stepped != currentValue) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentOnChange(stepped)
-                        }
-                    }
-                    // Tap: jump to position
-                    detectTapGestures { offset -> updateFromX(offset.x) }
-                }
-                .pointerInput(range, stepSize) {
-                    fun updateFromX(x: Float) {
-                        val width = size.width.toFloat().coerceAtLeast(1f)
-                        val frac = (x / width).coerceIn(0f, 1f)
-                        val raw = range.first + (frac * span)
-                        val stepped = ((raw / stepSize).roundToInt() * stepSize)
-                            .coerceIn(range.first, range.last)
-                        if (stepped != currentValue) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentOnChange(stepped)
-                        }
-                    }
-                    // Only consume HORIZONTAL drags — vertical drags pass to the scroll parent
-                    detectHorizontalDragGestures(
-                        onDragStart = {},
-                        onDragEnd = {},
-                        onDragCancel = {},
-                    ) { change, _ ->
-                        change.consume()
-                        updateFromX(change.position.x)
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (showStepButtons) 8.dp else 0.dp),
         ) {
-            val density = LocalDensity.current
-            val widthPx = with(density) { maxWidth.toPx() }
-            val thumbWidthPx = with(density) { 4.dp.toPx() }
-            val thumbOffsetX = ((widthPx - thumbWidthPx) * fraction).roundToInt()
+            if (showStepButtons) {
+                AlphaIconButton(
+                    icon = Icons.Default.Remove,
+                    contentDescription = "Decrease $label",
+                    bordered = true,
+                    enabled = value > range.first,
+                    onClick = {
+                        val next = (currentValue - stepSize).coerceIn(range.first, range.last)
+                        if (next != currentValue) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnChange(next)
+                        }
+                    },
+                    modifier = Modifier.size(32.dp),
+                )
+            }
 
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(SonyAlphaPalette.PanelHighest),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .height(2.dp)
-                    .background(SonyAlphaPalette.AlphaOrange),
-            )
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(thumbOffsetX, 0) }
-                    .width(4.dp)
-                    .height(16.dp)
-                    .background(SonyAlphaPalette.TextPrimary),
-            )
+                    .weight(1f)
+                    // 44dp tall touch target so fingers don't have to be precise
+                    .height(44.dp)
+                    .pointerInput(range, stepSize) {
+                        // Tap: jump to position
+                        detectTapGestures { offset -> updateFromX(offset.x, size.width) }
+                    }
+                    .pointerInput(range, stepSize) {
+                        // Only consume HORIZONTAL drags — vertical drags pass to the scroll parent
+                        detectHorizontalDragGestures(
+                            onDragStart = {},
+                            onDragEnd = {},
+                            onDragCancel = {},
+                        ) { change, _ ->
+                            change.consume()
+                            updateFromX(change.position.x, size.width)
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val density = LocalDensity.current
+                val widthPx = with(density) { maxWidth.toPx() }
+                val thumbWidthPx = with(density) { 4.dp.toPx() }
+                val thumbOffsetX = ((widthPx - thumbWidthPx) * fraction).roundToInt()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(SonyAlphaPalette.PanelHighest),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(2.dp)
+                        .background(SonyAlphaPalette.AlphaOrange),
+                )
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(thumbOffsetX, 0) }
+                        .width(4.dp)
+                        .height(16.dp)
+                        .background(SonyAlphaPalette.TextPrimary),
+                )
+            }
+
+            if (showStepButtons) {
+                AlphaIconButton(
+                    icon = Icons.Default.Add,
+                    contentDescription = "Increase $label",
+                    bordered = true,
+                    enabled = value < range.last,
+                    onClick = {
+                        val next = (currentValue + stepSize).coerceIn(range.first, range.last)
+                        if (next != currentValue) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnChange(next)
+                        }
+                    },
+                    modifier = Modifier.size(32.dp),
+                )
+            }
         }
     }
 }

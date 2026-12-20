@@ -4,8 +4,6 @@ import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
-import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 data class CreativeLookPropMap(
     val totalProps: Int,
@@ -163,40 +161,20 @@ object SonyCreativeLookApplier {
 
             val wbMode = clean.effectiveWbMode
             if (wbMode != WhiteBalanceMode.KEEP_CAMERA) {
-                val wbDesc = map.whiteBalance
-                if (wbDesc == null) {
-                    failed.add("WB Mode (missing code)")
-                } else {
-                    val targetWbCode = resolveWbEnumCode(wbDesc, wbMode)
-                    if (targetWbCode == null) {
-                        failed.add("WB Mode (unsupported ${wbMode.shortLabel})")
-                    } else {
-                        writeIfNeeded("WB Mode", wbDesc, targetWbCode)
-                        Thread.sleep(80)
-                        props = transport.fetchAllExtProps()
-                        map = resolveMap(props)
-                    }
-                }
-
-                if (wbMode == WhiteBalanceMode.KELVIN) {
-                    val colorTempDesc = map.colorTemp
-                    if (colorTempDesc == null) {
-                        failed.add("ColorTemp (missing code)")
-                    } else {
-                        val targetKelvin = encodeColorTemp(colorTempDesc, clean.whiteBalanceKelvin)
-                        writeIfNeeded("ColorTemp", colorTempDesc, targetKelvin)
-                        Thread.sleep(25)
-                    }
-                }
-
-                map.abFilter?.let { abDesc ->
-                    writeIfNeeded("WB A-B", abDesc, encodeFilterShift(abDesc, clean.wbShiftAmberBlue))
-                    Thread.sleep(25)
-                } ?: failed.add("WB A-B (missing code)")
-
-                map.gmFilter?.let { gmDesc ->
-                    writeIfNeeded("WB G-M", gmDesc, encodeFilterShift(gmDesc, clean.wbShiftGreenMagenta))
-                } ?: failed.add("WB G-M (missing code)")
+                SonyWhiteBalanceApplier.applyWhiteBalance(
+                    transport = transport,
+                    initialWbProps = WhiteBalanceProps(
+                        whiteBalance = map.whiteBalance,
+                        colorTemp = map.colorTemp,
+                        abFilter = map.abFilter,
+                        gmFilter = map.gmFilter,
+                    ),
+                    wbMode = wbMode,
+                    kelvin = clean.whiteBalanceKelvin,
+                    abShift = clean.wbShiftAmberBlue,
+                    gmShift = clean.wbShiftGreenMagenta,
+                    writeIfNeeded = ::writeIfNeeded,
+                )
             }
 
             val summary = buildString {
@@ -262,8 +240,8 @@ object SonyCreativeLookApplier {
             clarity = 0,
             wbMode = WhiteBalanceMode.AWB,
             includeWhiteBalance = true,
-            wbShiftAmberBlue = 0,
-            wbShiftGreenMagenta = 0,
+            wbShiftAmberBlue = 0.0,
+            wbShiftGreenMagenta = 0.0,
         )
         return applyPreset(transport, neutral, capturePrevious = false)
     }
@@ -278,11 +256,14 @@ object SonyCreativeLookApplier {
             map.customLook?.currentValue?.toInt() ?: CreativeLookBase.ST.sdkCode
         }
         val base = CreativeLookBase.entries.firstOrNull { it.sdkCode == baseCode } ?: CreativeLookBase.ST
-        val detectedWbMode = WhiteBalanceMode.fromPtpCode(map.whiteBalance?.currentValue)
-            ?: WhiteBalanceMode.KEEP_CAMERA
-        val kelvin = map.colorTemp?.currentValue?.toInt()?.takeIf { it in 2500..9900 } ?: 5500
-        val ab = decodeFilterShift(map.abFilter)
-        val gm = decodeFilterShift(map.gmFilter)
+        val wbSnap = SonyWhiteBalanceApplier.captureSnapshot(
+            WhiteBalanceProps(
+                whiteBalance = map.whiteBalance,
+                colorTemp = map.colorTemp,
+                abFilter = map.abFilter,
+                gmFilter = map.gmFilter,
+            ),
+        )
         return CreativeLookPreset(
             name = "Previous Camera Look (${base.code})",
             baseLook = base,
@@ -295,71 +276,27 @@ object SonyCreativeLookApplier {
             sharpness = map.sharpness?.currentValue?.toInt() ?: 3,
             sharpnessRange = map.sharpnessRange?.currentValue?.toInt() ?: 3,
             clarity = map.clarity?.currentValue?.toInt() ?: 0,
-            wbMode = detectedWbMode,
-            includeWhiteBalance = detectedWbMode != WhiteBalanceMode.KEEP_CAMERA,
-            whiteBalanceKelvin = kelvin,
-            wbShiftAmberBlue = ab,
-            wbShiftGreenMagenta = gm,
+            wbMode = wbSnap.mode,
+            includeWhiteBalance = wbSnap.mode != WhiteBalanceMode.KEEP_CAMERA,
+            whiteBalanceKelvin = wbSnap.kelvin,
+            wbShiftAmberBlue = wbSnap.abShift,
+            wbShiftGreenMagenta = wbSnap.gmShift,
         ).clamped()
     }
 
-    internal fun resolveWbEnumCode(wbDesc: SonyExtPropDesc, mode: WhiteBalanceMode): Long? {
-        if (mode == WhiteBalanceMode.KEEP_CAMERA) return null
-        return if (wbDesc.enumValues.isNotEmpty()) {
-            mode.ptpCodes.firstOrNull { it in wbDesc.enumValues }
-        } else {
-            mode.ptpCodes.firstOrNull()
-        }
-    }
+    internal fun resolveWbEnumCode(wbDesc: SonyExtPropDesc, mode: WhiteBalanceMode): Long? =
+        SonyWhiteBalanceApplier.resolveWbEnumCode(wbDesc, mode)
 
-    internal fun encodeColorTemp(desc: SonyExtPropDesc, kelvin: Int): Long {
-        val min = desc.minValue ?: 2500L
-        val max = desc.maxValue ?: 9900L
-        val step = desc.stepValue?.takeIf { it > 1L } ?: 100L
-        val clamped = kelvin.toLong().coerceIn(min, max)
-        return (min + (((clamped - min).toDouble() / step).roundToLong() * step)).coerceIn(min, max)
-    }
+    internal fun encodeColorTemp(desc: SonyExtPropDesc, kelvin: Int): Long =
+        SonyWhiteBalanceApplier.encodeColorTemp(desc, kelvin)
 
-    internal fun encodeFilterShift(desc: SonyExtPropDesc, shift: Int): Long {
-        val clamped = shift.coerceIn(-7, 7)
-        val min = desc.minValue
-        val max = desc.maxValue
-        if (min == null || max == null || min >= max) return clamped.toLong()
-        val step = desc.stepValue?.takeIf { it > 1L }
-        return if (min < 0L && min == -max) {
-            var scaled = (clamped * (max / 7.0)).roundToLong().coerceIn(min, max)
-            if (step != null) {
-                scaled = ((scaled.toDouble() / step).roundToLong() * step).coerceIn(min, max)
-            }
-            scaled
-        } else if (min >= 0L) {
-            val mid = (min + max) / 2.0
-            val halfSpan = (max - min) / 2.0
-            var encoded = (mid + (clamped / 7.0) * halfSpan).roundToLong().coerceIn(min, max)
-            if (step != null) {
-                encoded = (min + (((encoded - min).toDouble() / step).roundToLong() * step)).coerceIn(min, max)
-            }
-            encoded
-        } else {
-            clamped.toLong().coerceIn(min, max)
-        }
-    }
+    internal fun encodeFilterShift(desc: SonyExtPropDesc, shift: Double): Long =
+        SonyWhiteBalanceApplier.encodeFilterShift(desc, shift)
 
-    internal fun decodeFilterShift(desc: SonyExtPropDesc?): Int {
-        val raw = desc?.currentValue ?: return 0
-        val min = desc.minValue
-        val max = desc.maxValue
-        if (min == null || max == null || min >= max) return raw.toInt().coerceIn(-7, 7)
-        return if (min < 0L && min == -max) {
-            (raw.toDouble() / (max / 7.0)).roundToInt().coerceIn(-7, 7)
-        } else if (min >= 0L) {
-            val mid = (min + max) / 2.0
-            val halfSpan = (max - min) / 2.0
-            (((raw - mid) / halfSpan) * 7.0).roundToInt().coerceIn(-7, 7)
-        } else {
-            raw.toInt().coerceIn(-7, 7)
-        }
-    }
+    internal fun decodeFilterShift(
+        desc: SonyExtPropDesc?,
+        stepIncrement: Double = CreativeLookPreset.WB_AB_STEP,
+    ): Double = SonyWhiteBalanceApplier.decodeFilterShift(desc, stepIncrement)
 
     fun resolveMap(props: List<SonyExtPropDesc>): CreativeLookPropMap {
         val byCode = props.associateBy { it.propCode }
@@ -390,14 +327,7 @@ object SonyCreativeLookApplier {
         val sharpnessRange = byCode[PtpConstants.DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE] ?: sliders?.get(6)
         val clarity = byCode[PtpConstants.DPC_SONY_CREATIVE_LOOK_CLARITY] ?: sliders?.get(7)
 
-        val wb = byCode[PtpConstants.DPC_WHITE_BALANCE]
-        val colorTemp = byCode[PtpConstants.DPC_SONY_COLOR_TEMP] ?: props.firstOrNull {
-            it.dataType == SonyExtPropParser.DTC_UINT16 &&
-                it.minValue != null && it.maxValue != null &&
-                it.minValue in 2000L..2500L && it.maxValue in 9000L..10000L
-        }
-        val abFilter = byCode[PtpConstants.DPC_SONY_WB_AB]
-        val gmFilter = byCode[PtpConstants.DPC_SONY_WB_GM]
+        val wbProps = SonyWhiteBalanceApplier.resolveProps(props)
 
         return CreativeLookPropMap(
             totalProps = props.size,
@@ -411,10 +341,10 @@ object SonyCreativeLookApplier {
             sharpness = sharpness,
             sharpnessRange = sharpnessRange,
             clarity = clarity,
-            whiteBalance = wb,
-            colorTemp = colorTemp,
-            abFilter = abFilter,
-            gmFilter = gmFilter,
+            whiteBalance = wbProps.whiteBalance,
+            colorTemp = wbProps.colorTemp,
+            abFilter = wbProps.abFilter,
+            gmFilter = wbProps.gmFilter,
         )
     }
 

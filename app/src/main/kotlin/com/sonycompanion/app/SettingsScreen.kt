@@ -1,5 +1,7 @@
 package com.sonycompanion.app
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,6 +58,7 @@ import kotlinx.coroutines.withContext
 fun SettingsAndDiagnosticsScreen(
     modifier: Modifier = Modifier,
     presetCount: Int,
+    profileCount: Int = 0,
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
     bleConnection: BleConnectionState,
@@ -86,6 +89,28 @@ fun SettingsAndDiagnosticsScreen(
     val scope = rememberCoroutineScope()
     var inAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+    var pendingBlePermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val bleConnectPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingBlePermAction
+        pendingBlePermAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            onShowBanner("Nearby Devices permission is required for Bluetooth camera links.")
+        }
+    }
+
+    fun runWithBleConnectPerm(action: () -> Unit) {
+        if (AppPermissions.hasBleConnectPermission(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            action()
+        } else {
+            pendingBlePermAction = action
+            bleConnectPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
 
     DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {
         val observer = LifecycleEventObserver { _, event ->
@@ -108,7 +133,7 @@ fun SettingsAndDiagnosticsScreen(
                         out.write(payload.toByteArray(Charsets.UTF_8))
                     } ?: error("Unable to open destination file")
                 }.onSuccess {
-                    onShowBanner("Exported $presetCount Creative Look preset(s).")
+                    onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
                 }.onFailure { err ->
                     onShowBanner("Export failed: ${err.message}")
                 }
@@ -158,7 +183,7 @@ fun SettingsAndDiagnosticsScreen(
                 onProbeWifiProps = onProbeWifiProps,
                 onProbeWifiSd = onProbeWifiSd,
                 onProbeUsbSd = onProbeUsbSd,
-                onWakeWifiViaBle = onWakeWifiViaBle,
+                onWakeWifiViaBle = { runWithBleConnectPerm(onWakeWifiViaBle) },
                 onBuildDiagnosticsReport = onBuildDiagnosticsReport,
                 onClearDiagnostics = onClearDiagnostics,
                 onClearThumbnailCache = onClearThumbnailCache,
@@ -197,7 +222,13 @@ fun SettingsAndDiagnosticsScreen(
                         }
                         SonyToggleSwitch(
                             checked = connection.autoConnectEnabled,
-                            onCheckedChange = onToggleAutoConnect,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    runWithBleConnectPerm { onToggleAutoConnect(true) }
+                                } else {
+                                    onToggleAutoConnect(false)
+                                }
+                            },
                         )
                     }
 
@@ -226,9 +257,9 @@ fun SettingsAndDiagnosticsScreen(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AlphaSectionLabel("Creative Looks Library")
+                    AlphaSectionLabel("Looks & Profiles Library")
                     Text(
-                        text = "$presetCount preset(s) saved locally on this device.",
+                        text = "$presetCount look(s) and $profileCount picture profile(s) saved locally on this device.",
                         fontSize = 13.sp,
                         color = SonyAlphaPalette.TextMuted,
                     )
@@ -314,6 +345,13 @@ fun SettingsAndDiagnosticsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                if (presetCount > 0) {
+                                    AlphaButton(
+                                        text = "Export Looks ($presetCount)",
+                                        icon = Icons.Default.UploadFile,
+                                        onClick = { exportPresetsLauncher.launch("sonycompanion-looks-backup.json") },
+                                    )
+                                }
                                 AlphaButton(
                                     text = "Save APK to Downloads",
                                     icon = Icons.Default.Download,
@@ -335,13 +373,13 @@ fun SettingsAndDiagnosticsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AlphaButton(
-                            text = if (updateState.isChecking) "Checking…" else "Check for Updates",
+                            text = if (updateState.isChecking) "Checkingâ€¦" else "Check for Updates",
                             enabled = !updateState.isChecking && !updateState.isDownloading,
                             onClick = onCheckForUpdates,
                         )
                         if (release != null) {
                             val installLabel = when {
-                                updateState.isDownloading -> "Downloading…"
+                                updateState.isDownloading -> "Downloadingâ€¦"
                                 updateState.downloadedApkPath != null -> "Install ${release.tagName}"
                                 else -> "Download & Install ${release.tagName}"
                             }

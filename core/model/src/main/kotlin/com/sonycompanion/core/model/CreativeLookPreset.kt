@@ -2,6 +2,8 @@ package com.sonycompanion.core.model
 
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Base Creative Look profiles supported by compatible Sony Alpha cameras.
@@ -79,8 +81,8 @@ data class CreativeLookPreset(
     val wbMode: WhiteBalanceMode = WhiteBalanceMode.KEEP_CAMERA,
     val includeWhiteBalance: Boolean = false,
     val whiteBalanceKelvin: Int = 5500,
-    val wbShiftAmberBlue: Int = 0,
-    val wbShiftGreenMagenta: Int = 0,
+    val wbShiftAmberBlue: Double = 0.0,
+    val wbShiftGreenMagenta: Double = 0.0,
     val notes: String = "",
     val tags: List<String> = emptyList(),
     val isFavorite: Boolean = false,
@@ -114,9 +116,51 @@ data class CreativeLookPreset(
             wbMode = resolvedWbMode,
             includeWhiteBalance = resolvedWbMode != WhiteBalanceMode.KEEP_CAMERA,
             whiteBalanceKelvin = whiteBalanceKelvin.coerceIn(2500, 9900),
-            wbShiftAmberBlue = wbShiftAmberBlue.coerceIn(-7, 7),
-            wbShiftGreenMagenta = wbShiftGreenMagenta.coerceIn(-7, 7),
+            wbShiftAmberBlue = snapShift(wbShiftAmberBlue, WB_AB_STEP),
+            wbShiftGreenMagenta = snapShift(wbShiftGreenMagenta, WB_GM_STEP),
         )
+    }
+
+    companion object {
+        const val WB_SHIFT_MIN = -7.0
+        const val WB_SHIFT_MAX = 7.0
+        const val WB_AB_STEP = 0.5
+        const val WB_GM_STEP = 0.25
+
+        fun snapShift(value: Double, step: Double): Double {
+            if (!value.isFinite() || step <= 0.0) return 0.0
+            val clamped = value.coerceIn(WB_SHIFT_MIN, WB_SHIFT_MAX)
+            val snapped = ((clamped / step).roundToInt() * step).coerceIn(WB_SHIFT_MIN, WB_SHIFT_MAX)
+            return if (snapped == 0.0) 0.0 else snapped
+        }
+
+        fun formatShiftMagnitude(magnitude: Double): String {
+            val quarterSteps = (abs(magnitude).coerceIn(0.0, WB_SHIFT_MAX) * 4.0).roundToInt()
+            val whole = quarterSteps / 4
+            return when (val rem = quarterSteps % 4) {
+                0 -> whole.toString()
+                2 -> "$whole.5"
+                else -> "$whole.${rem * 25}"
+            }
+        }
+
+        fun formatAbShift(shift: Double, zeroLabel: String = "A0"): String {
+            val snapped = snapShift(shift, WB_AB_STEP)
+            return when {
+                snapped > 0.0 -> "A${formatShiftMagnitude(snapped)}"
+                snapped < 0.0 -> "B${formatShiftMagnitude(-snapped)}"
+                else -> zeroLabel
+            }
+        }
+
+        fun formatGmShift(shift: Double, zeroLabel: String = "G0"): String {
+            val snapped = snapShift(shift, WB_GM_STEP)
+            return when {
+                snapped > 0.0 -> "M${formatShiftMagnitude(snapped)}"
+                snapped < 0.0 -> "G${formatShiftMagnitude(-snapped)}"
+                else -> zeroLabel
+            }
+        }
     }
 }
 
@@ -129,8 +173,9 @@ data class CreativeLookBackupBundle(
     val cameraModel: String = "Sony Camera",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val presets: List<CreativeLookPreset>,
+    val pictureProfiles: List<PictureProfilePreset> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
