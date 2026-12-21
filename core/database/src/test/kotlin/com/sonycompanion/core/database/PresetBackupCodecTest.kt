@@ -130,13 +130,14 @@ class PresetBackupCodecTest {
     }
 
     @Test
-    fun `any configured starter presets specify explicit white balance`() {
+    fun `public builds keep StarterPresets empty and room migrations cover versions 1 to 4`() {
         val starters = StarterPresets.defaults()
-        starters.forEach { preset ->
-            assertTrue(
-                "Starter ${preset.name} should have explicit WB mode",
-                preset.effectiveWbMode != WhiteBalanceMode.KEEP_CAMERA,
-            )
-        }
+        assertTrue("Repository/FOSS builds must keep StarterPresets empty", starters.isEmpty())
+        assertEquals(1, SonyCompanionDatabase.MIGRATION_1_2.startVersion)
+        assertEquals(2, SonyCompanionDatabase.MIGRATION_1_2.endVersion)
+        assertEquals(2, SonyCompanionDatabase.MIGRATION_2_3.startVersion)
+        assertEquals(3, SonyCompanionDatabase.MIGRATION_2_3.endVersion)
+        assertEquals(3, SonyCompanionDatabase.MIGRATION_3_4.startVersion)
+        assertEquals(4, SonyCompanionDatabase.MIGRATION_3_4.endVersion)
     }
 }

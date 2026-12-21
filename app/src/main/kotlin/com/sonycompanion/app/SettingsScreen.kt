@@ -2,8 +2,10 @@ package com.sonycompanion.app
 
 import android.Manifest
 import android.os.Build
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.sonycompanion.app.ui.rememberPermissionFlow
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -48,11 +50,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.core.ble.BleConnectionState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,27 +90,34 @@ fun SettingsAndDiagnosticsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var inAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
-    var showForgetConfirm by remember { mutableStateOf(false) }
+    var showForgetConfirm by rememberSaveable { mutableStateOf(false) }
     var pendingBlePermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val bleConnectPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        val action = pendingBlePermAction
-        pendingBlePermAction = null
-        if (granted) {
-            action?.invoke()
+    val bleConnectPermissions = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
-            onShowBanner("Nearby Devices permission is required for Bluetooth camera links.")
+            emptyList()
         }
     }
+    val bleConnectPermFlow = rememberPermissionFlow(
+        permissions = bleConnectPermissions,
+        title = "Permission Required",
+        rationaleMessage = "Nearby Devices permission is required to communicate with your paired Sony camera.",
+        onGranted = {
+            val action = pendingBlePermAction
+            pendingBlePermAction = null
+            action?.invoke()
+        },
+        onDeniedFeedback = { pendingBlePermAction = null },
+    )
 
     fun runWithBleConnectPerm(action: () -> Unit) {
-        if (AppPermissions.hasBleConnectPermission(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        if (AppPermissions.hasBleConnectPermission(context) || bleConnectPermissions.isEmpty()) {
             action()
         } else {
             pendingBlePermAction = action
-            bleConnectPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            bleConnectPermFlow.launch()
         }
     }
 
@@ -130,9 +138,7 @@ fun SettingsAndDiagnosticsScreen(
             scope.launch {
                 runCatching {
                     val payload = onExportPresetsJson()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
-                    } ?: error("Unable to open destination file")
+                    SafTextIo.writeUtf8(context, uri, payload)
                 }.onSuccess {
                     onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
                 }.onFailure { err ->
@@ -148,10 +154,7 @@ fun SettingsAndDiagnosticsScreen(
         if (uri != null) {
             scope.launch {
                 runCatching {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                            ?: error("Unable to open selected JSON file")
-                    }
+                    SafTextIo.readUtf8(context, uri)
                 }.onSuccess { raw ->
                     onImportPresetsJson(raw)
                 }.onFailure { err ->
@@ -161,8 +164,13 @@ fun SettingsAndDiagnosticsScreen(
         }
     }
 
-    BackHandler(enabled = inAdvancedDiagnostics) {
-        inAdvancedDiagnostics = false
+    PredictiveBackHandler(enabled = inAdvancedDiagnostics) { progress ->
+        try {
+            progress.collect { }
+            inAdvancedDiagnostics = false
+        } catch (_: CancellationException) {
+            // System predictive back cancelled by user
+        }
     }
 
     Crossfade(
@@ -374,13 +382,13 @@ fun SettingsAndDiagnosticsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AlphaButton(
-                            text = if (updateState.isChecking) "Checkingâ€¦" else "Check for Updates",
+                            text = if (updateState.isChecking) "Checking…" else "Check for Updates",
                             enabled = !updateState.isChecking && !updateState.isDownloading,
                             onClick = onCheckForUpdates,
                         )
                         if (release != null) {
                             val installLabel = when {
-                                updateState.isDownloading -> "Downloadingâ€¦"
+                                updateState.isDownloading -> "Downloading…"
                                 updateState.downloadedApkPath != null -> "Install ${release.tagName}"
                                 else -> "Download & Install ${release.tagName}"
                             }

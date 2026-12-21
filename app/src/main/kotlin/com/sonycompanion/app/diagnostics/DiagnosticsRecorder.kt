@@ -7,8 +7,9 @@ import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -62,19 +63,24 @@ class DiagnosticsRecorder(
     fun formatEntries(
         channel: DiagChannel? = null,
         redactSensitive: Boolean = false,
-    ): String {
-        val list = snapshot(channel)
-        if (list.isEmpty()) return ""
-        val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-        return list.joinToString("\n") { e ->
-            val ts = fmt.format(Date(e.timestampMs))
-            val body = if (redactSensitive) redact(e.message) else e.message
-            "[$ts] [${e.channel.name}/${e.severity.tag}] ${e.tag}: $body"
-        }
-    }
+    ): String = formatEntryList(snapshot(channel), redactSensitive)
 
     companion object {
         const val DEFAULT_MAX_ENTRIES = 500
+        private val ENTRY_TIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US).withZone(ZoneId.systemDefault())
+
+        fun formatEntryList(
+            list: List<DiagEntry>,
+            redactSensitive: Boolean = false,
+        ): String {
+            if (list.isEmpty()) return ""
+            return list.joinToString("\n") { e ->
+                val ts = ENTRY_TIME_FORMATTER.format(Instant.ofEpochMilli(e.timestampMs))
+                val body = if (redactSensitive) redact(e.message) else e.message
+                "[$ts] [${e.channel.name}/${e.severity.tag}] ${e.tag}: $body"
+            }
+        }
 
         private val MAC_REGEX = Regex("""\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b""")
         private val COORD_REGEX = Regex("""-?\d{1,3}\.\d{4,},\s*-?\d{1,3}\.\d{4,}""")

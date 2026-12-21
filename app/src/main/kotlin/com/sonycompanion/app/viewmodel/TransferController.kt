@@ -6,18 +6,16 @@ import com.sonycompanion.app.MediaGroupBy
 import com.sonycompanion.app.TransferMethod
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.TransferUiState
+import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaSessionActor
 import com.sonycompanion.core.ptp.MediaStoreSaver
 import kotlinx.collections.immutable.ImmutableMap
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +40,9 @@ internal class TransferController(
 
     @Volatile
     private var itemsByHandle: Map<Int, CameraMediaItem> = emptyMap()
+
+    @Volatile
+    private var lastVisibleHandles: List<Int> = emptyList()
 
     @Volatile
     private var settingsModifiedByCaller = false
@@ -76,7 +77,7 @@ internal class TransferController(
                         inputs.sortDescending,
                     )
                 }
-                .flowOn(Dispatchers.Default)
+                .flowOn(host.dispatchers.default)
                 .collect { (items, computed) ->
                     itemsByHandle = items.associateBy { it.objectHandle }
                     _state.update { cur ->
@@ -220,7 +221,7 @@ internal class TransferController(
                 it.copy(
                     activeMethod = TransferMethod.USB,
                     isScanning = true,
-                    items = persistentListOf(),
+                    items = emptyList(),
                     selectedHandles = persistentSetOf(),
                     viewerHandle = null,
                     viewerPreviewVersions = persistentMapOf(),
@@ -237,7 +238,7 @@ internal class TransferController(
                     onCatalogUpdate = { partial, scanned, total ->
                         _state.update {
                             it.copy(
-                                items = partial.toImmutableList(),
+                                items = partial,
                                 statusText = "USB: Scanning $scanned/$total (${partial.size} media)…",
                             )
                         }
@@ -246,7 +247,7 @@ internal class TransferController(
                         _state.update {
                             it.copy(
                                 isScanning = false,
-                                items = list.toImmutableList(),
+                                items = list,
                                 statusText = if (list.isEmpty()) {
                                     "0 media files found on SD card."
                                 } else {
@@ -282,7 +283,7 @@ internal class TransferController(
                 it.copy(
                     activeMethod = TransferMethod.WIFI,
                     isScanning = true,
-                    items = persistentListOf(),
+                    items = emptyList(),
                     selectedHandles = persistentSetOf(),
                     viewerHandle = null,
                     viewerPreviewVersions = persistentMapOf(),
@@ -319,7 +320,7 @@ internal class TransferController(
                     onCatalogUpdate = { partial, scanned, total ->
                         _state.update {
                             it.copy(
-                                items = partial.toImmutableList(),
+                                items = partial,
                                 statusText = "Wi-Fi ($resolvedHost): Scanning $scanned/$total (${partial.size} media)…",
                             )
                         }
@@ -328,7 +329,7 @@ internal class TransferController(
                         _state.update {
                             it.copy(
                                 isScanning = false,
-                                items = list.toImmutableList(),
+                                items = list,
                                 statusText = if (list.isEmpty()) {
                                     "0 media files found on SD card."
                                 } else {
@@ -393,6 +394,7 @@ internal class TransferController(
 
     fun onVisibleMediaHandlesChanged(visibleHandles: List<Int>) {
         if (visibleHandles.isEmpty()) return
+        lastVisibleHandles = visibleHandles
         val map = itemsByHandle
         if (map.isEmpty()) return
         val visibleItems = visibleHandles.mapNotNull { map[it] }
@@ -422,9 +424,9 @@ internal class TransferController(
     fun loadViewerDetails(handle: Int) {
         val snapshot = _state.value
         val item = itemsByHandle[handle] ?: snapshot.items.firstOrNull { it.objectHandle == handle } ?: return
-        if (handle in snapshot.viewerMetadata &&
-            (item.kind != CameraMediaKind.JPEG || host.bitmapStore.peekViewerPreview(handle) != null)
-        ) {
+        val needsPreviewReload = item.kind != CameraMediaKind.VIDEO &&
+            host.bitmapStore.peekViewerPreview(handle) == null
+        if (handle in snapshot.viewerMetadata && !needsPreviewReload) {
             _state.update { it.copy(viewerError = null) }
             return
         }
@@ -490,21 +492,6 @@ internal class TransferController(
                 }
             }
         }
-    }
-
-    private fun putBoundedPreviewVersion(
-        existing: Map<Int, Int>,
-        handle: Int,
-        version: Int,
-    ): ImmutableMap<Int, Int> {
-        val next = LinkedHashMap<Int, Int>(existing)
-        val prev = next.remove(handle)
-        next[handle] = if (prev != null) maxOf(prev, version) else version
-        while (next.size > MAX_VIEWER_PREVIEW_ENTRIES) {
-            val eldestKey = next.keys.firstOrNull() ?: break
-            next.remove(eldestKey)
-        }
-        return next.toImmutableMap()
     }
 
     fun downloadSingleItem(item: CameraMediaItem) {
@@ -575,7 +562,7 @@ internal class TransferController(
         val method = _state.value.activeMethod ?: return false
         host.ensureRemoteSessionClosed()
         val loadedSettings = awaitLoadedSettings()
-        return runCatching {
+        return runCatchingCancellable {
             when (method) {
                 TransferMethod.USB -> {
                     host.refreshUsbDeviceState()
@@ -596,6 +583,10 @@ internal class TransferController(
                     mediaActor.reattachEndpoint { host.ptpIpSession.openMediaEndpoint(cfg) }
                 }
             }
+            val visibleItems = lastVisibleHandles.mapNotNull { itemsByHandle[it] }
+            if (visibleItems.isNotEmpty()) {
+                mediaActor.updateVisibleItems(visibleItems)
+            }
             true
         }.getOrElse { false }
     }
@@ -609,5 +600,20 @@ internal class TransferController(
 
     companion object {
         private const val MAX_VIEWER_PREVIEW_ENTRIES = 5
+
+        internal fun putBoundedPreviewVersion(
+            existing: Map<Int, Int>,
+            handle: Int,
+            version: Int,
+        ): ImmutableMap<Int, Int> {
+            val next = LinkedHashMap<Int, Int>(existing)
+            val prev = next.remove(handle)
+            next[handle] = if (prev != null) maxOf(prev, version) else version
+            while (next.size > MAX_VIEWER_PREVIEW_ENTRIES) {
+                val eldestKey = next.keys.firstOrNull() ?: break
+                next.remove(eldestKey)
+            }
+            return next.toImmutableMap()
+        }
     }
 }

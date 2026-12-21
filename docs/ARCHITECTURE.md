@@ -15,37 +15,38 @@ This document describes the module boundaries, state management, concurrency mod
         ┌────────┘       │       └────────┐
         ▼                ▼                ▼
   ┌───────────┐   ┌─────────────┐   ┌───────────┐
-  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v3, Daos, StarterPresets,
+  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v4, Daos, StarterPresets,
   │           │   │             │   │           │  PresetBackupCodec
   └─────┬─────┘   └──────┬──────┘   └─────┬─────┘
         │                │                │
         └────────────────┼────────────────┘
                          ▼
                  ┌───────────────┐
-                 │  :core:model  │  Pure Kotlin @Serializable models
+                 │  :core:model  │  Pure Kotlin @Serializable models & AppDispatchers
                  └───────────────┘
 ```
 
-- **`:core:model`** has zero Android framework dependencies (`org.jetbrains.kotlin.jvm`)—only `kotlinx.serialization.json` and standard Kotlin/Java types. Includes `DiagnosticsModels` (`DiagChannel`, `DiagSeverity`, `DiagEntry`, `DiagnosticsSink`).
+- **`:core:model`** has zero Android framework dependencies (`kotlin("jvm")`)—only `kotlinx.serialization.json`, `AppDispatchers` (with lazy `Dispatchers.Main.immediate` resolution), `runCatchingCancellable`, and domain/diagnostics models (`CameraModels`, `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`).
 - **`:core:database`** depends only on `:core:model`, Room (`2.7.1` via KSP with `exportSchema = true` into `core/database/schemas/`), and `kotlinx.serialization`.
-- **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`), emitting `StateFlow<BleConnectionState>` and structured events to `DiagnosticsSink`.
-- **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, and `SonyCreativeLookApplier`.
-- **`:app`** wires everything together in `AppContainer` (`SonyCompanionApp.container`) and `MainViewModel` (`MainViewModel.factory`), sharing `database`, `bleConnector`, `diagnosticsRecorder`, `preferencesStore`, and `bitmapStore` across `MainActivity` and `LocationSyncService`.
+- **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`, `BleCredentialParser`, `BleGattQueue`), emitting `StateFlow<BleConnectionState>` and structured events to `DiagnosticsSink`.
+- **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`, `PtpIpDiscovery`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, `SonyCreativeLookApplier`, and `SonyPictureProfileApplier`.
+- **`:app`** wires everything together in `AppContainer` (`SonyCompanionApp.container`, `SafTextIo`, `CameraPreferencesStore`) and `MainViewModel` (`MainViewModel.factory`), organizing UI into modular files (`AlphaComponents.kt`, `PermissionRequester.kt`, `navigation/{SonyCompanionRoot,RootNavigationChrome,TabRoutes}.kt`, `camera/ConnectionCards.kt`, `looks/`, `transfer/`, `settings/`).
 
 ---
 
 ## 2. State Management (`MainViewModel` & Controllers)
 
-Reactive UI state is exposed via `MainViewModel` (`AndroidViewModel`) as `StateFlow`s collected in Compose via `collectAsStateWithLifecycle()`. Domain logic is split across focused internal controllers in `com.sonycompanion.app.viewmodel` sharing a `CameraSessionHost` interface (`LiveViewController`, `TransferController`, `LooksController`, `DiagnosticsController`, `UpdateController`), while `MainViewModel` owns BLE/Wi-Fi/USB session coordination:
+Reactive UI state is exposed via `MainViewModel` (`AndroidViewModel`) as `StateFlow`s collected in Compose via `collectAsStateWithLifecycle()` (hosted in `navigation/SonyCompanionRoot.kt`, with `navigation/TabRoutes.kt` and `navigation/RootNavigationChrome.kt`). Under Compose Strong Skipping Mode (`app/compose_compiler_config.conf`), large gallery collections (`TransferUiState.items`/`filteredItems`/`sections`/`scrollAnchors`, `MediaSectionUi.items`/`handles`) intentionally use standard `List<T>` (`O(1)` referential checks) while multi-screen navigation uses `PredictiveBackHandler` (`SettingsScreen`, `TransferScreen`). Domain logic is split across six focused internal controllers in `com.sonycompanion.app.viewmodel` sharing a `CameraSessionHost` interface (`CameraConnectionController`, `LiveViewController`, `TransferController`, `LooksController`, `DiagnosticsController`, `UpdateController`):
 
 | StateFlow | Owner | Type | Responsibility |
 | :--- | :--- | :--- | :--- |
-| `presets` | `LooksController` | `StateFlow<List<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
+| `presets` | `LooksController` | `StateFlow<ImmutableList<CreativeLookPreset>>` | Live Room query (`ORDER BY isFavorite DESC, updatedAtEpochMs DESC`). |
+| `pictureProfiles` | `LooksController` | `StateFlow<ImmutableList<PictureProfilePreset>>` | Live Room query for Picture Profile presets (`PP1`–`PP11`, `PPLUT1`–`PPLUT4`). |
 | `bleConnection` | `MainViewModel` | `StateFlow<BleConnectionState>` | Directly mirrors `SonyBleConnector.state` (link state, bond state, GPS count, CC06/CC07/CC09/CC0C Wi-Fi wake state). |
-| `connection` | `MainViewModel` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
+| `connection` | `CameraConnectionController` | `StateFlow<ConnectionUiState>` | Saved camera address/name, auto-connect & GPS toggles, active Wi-Fi SSID/status, USB attachment status. |
 | `liveView` | `LiveViewController` | `StateFlow<LiveViewUiState>` | Exposure/AF HUD properties, mode/dial gating, Touch AF reticle, and throttled (500ms) FPS/latency telemetry. |
-| `liveViewFrame` | `LiveViewController` | `StateFlow<LiveViewFrameBitmap>` | Isolated 30fps triple-buffered `inBitmap` stream collected only by `ViewfinderCanvas`. |
-| `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), off-thread `TransferCatalogPipeline` (`filteredItems`, `sections`, `scrollAnchors`), `selectedHandles`, bounded `viewerPreviews` (max 5), and `TransferSettings`. |
+| `liveViewFrame` | `LiveViewController` | `StateFlow<LiveViewFrameBitmap>` | Isolated 30fps triple-buffered `inBitmap` stream collected only by `ViewfinderBitmapLayer`. |
+| `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), off-thread `TransferCatalogPipeline` (`filteredItems`, `sections`, `scrollAnchors`), `selectedHandles`, bounded `MediaBitmapStore` previews, and `TransferSettings`. |
 | `looks` | `LooksController` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
 | `diagnostics` | `DiagnosticsController` | `StateFlow<DiagnosticsUiState>` | BLE scan results, chronological `DiagnosticsRecorder` ring-buffer `entries` (500 cap), probe logs, thumbnail cache size, status banner. |
 | `updateState` | `UpdateController` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, `PackageInstaller` outcomes, permission & signature mismatch states. |
@@ -80,18 +81,19 @@ Whenever the user triggers **Creative Looks** (`Apply`, `Import`, `Undo`, `Reset
 
 ## 4. Persistence & Database
 
-### Room Database (`SonyCompanionDatabase`, v3)
+### Room Database (`SonyCompanionDatabase`, v4)
 - **`creative_look_presets` (`CreativeLookPresetEntity`)**:
   - Stores all 8 Creative Look parameters (`contrast`, `highlights`, `shadows`, `fade`, `saturation`, `sharpness`, `sharpnessRange`, `clarity`), `baseLook`, `targetSlot`, `wbMode`, legacy `includeWhiteBalance`, `whiteBalanceKelvin`, fractional `wbShiftAmberBlue` (0.5 steps, `-7.0..+7.0`), `wbShiftGreenMagenta` (0.25 steps, `-7.0..+7.0`), `notes`, `tagsCsv`, `isFavorite`, `isStarter`.
   - **`MIGRATION_1_2`** added `wbMode TEXT NOT NULL DEFAULT 'KEEP_CAMERA'` and backfilled `'KELVIN'` where `includeWhiteBalance = 1`.
   - **`MIGRATION_2_3`** rebuilds `creative_look_presets` with `REAL` columns for `wbShiftAmberBlue` and `wbShiftGreenMagenta`, preserving existing integer shift values via `CAST(... AS REAL)`.
+  - **`MIGRATION_3_4`** adds `picture_profile_presets` (`PictureProfilePresetEntity`) for `PP1`–`PP11` and `PPLUT1`–`PPLUT4`.
 - **`paired_cameras` (`PairedCameraEntity`)**:
-  - Retained in schema v3 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
+  - Retained in schema v4 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
 - **`StarterPresets`**:
   - Public and repository builds intentionally ship `emptyList()` (no pre-existing third-party presets). `LooksController.seedStarterPresetsIfNeeded()` never deletes or overwrites existing presets in Room when updating, only inserting missing starter IDs when a non-empty `defaults()` list bumps `StarterPresets.CURRENT_VERSION`.
   - Note: `SharedPreferences` (`sony_companion_prefs`) retains `starter_presets_version` so local developer builds using an external `local-creative-looks.md` note can seed presets into a personal device without shipping them in git.
 - **`PresetBackupCodec`**:
-  - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 2`) with `ignoreUnknownKeys = true` and v1 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
+  - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 3`, supporting both `presets` and `pictureProfiles`) with `ignoreUnknownKeys = true` and v1/v2 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
 
 ### `SharedPreferences` (`sony_companion_prefs`)
 Stores connection preferences (`saved_camera_address`, `saved_camera_name`, `auto_connect_ble`, `gps_sync_enabled`, `starter_presets_version`) and `TransferSettings` (`import_format`, `include_videos`, `wifi_ssid`, `wifi_password`, `wifi_host_ip`, `use_access_authen`, `ssh_username`, `ssh_password`).
@@ -108,5 +110,8 @@ Stores connection preferences (`saved_camera_address`, `saved_camera_name`, `aut
    - `PtpIpSession` uses JSch with `filesDir/ssh_known_hosts` and `StrictHostKeyChecking = ask` + `UserInfo` TOFU callback: unknown keys are pinned on first connect, and changed keys fail with an explicit spoofing/camera-switch warning until **Forget Saved Camera** deletes `ssh_known_hosts`.
 4. **MediaStore Filename Sanitization**:
    - `MediaStoreSaver.sanitizeFilename` strips directory separators, leading dots, and control chars before inserting into `MediaStore`.
-5. **Verified Self-Updates (`AppUpdater`)**:
+5. **Hardened Broadcast Receivers & Intents (`CameraConnectionController`, `UpdateInstallReceiver`)**:
+   - `ACTION_USB_PERMISSION` is package-targeted and registered with `ContextCompat.RECEIVER_NOT_EXPORTED`, while OS protected hardware broadcasts (`ACTION_USB_DEVICE_ATTACHED`/`DETACHED`, `LocationManager.MODE_CHANGED_ACTION`) use `ContextCompat.RECEIVER_EXPORTED`.
+   - `IntentCompat.getParcelableExtra` is used for `UsbDevice` and `Intent.EXTRA_INTENT`; `UpdateInstallReceiver` clears `selector`, removes `FLAG_GRANT_*_URI_PERMISSION`, and pins `resolveActivity` before launching Android's package installer prompt.
+6. **Verified Self-Updates (`AppUpdater`)**:
    - Rejects non-HTTPS or non-GitHub (`github.com` / `*.githubusercontent.com`) asset URLs, verifies downloaded byte length + ZIP header (`PK\x03\x04`), and compares APK signing certificates via `GET_SIGNING_CERTIFICATES` before installing.

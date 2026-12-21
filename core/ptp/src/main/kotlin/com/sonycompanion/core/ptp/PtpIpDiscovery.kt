@@ -1,9 +1,9 @@
 package com.sonycompanion.core.ptp
 
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.firstOrNull
@@ -30,7 +30,8 @@ internal object PtpIpDiscovery {
         socketFactory: SocketFactory? = null,
         timeoutMs: Int = 2_000,
         diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
-    ): String? = withContext(Dispatchers.IO) {
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ): String? = withContext(dispatchers.io) {
         val t0 = System.currentTimeMillis()
         val directPorts = probePtpPorts(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, ptpPort, socketFactory, timeoutMs = 450)
         if (directPorts.isNotEmpty()) {
@@ -56,7 +57,7 @@ internal object PtpIpDiscovery {
 
         val prefixes = localWifiSubnetPrefixes()
         for (prefix in prefixes) {
-            val found = scanSubnetForCamera(prefix, ptpPort, socketFactory)
+            val found = scanSubnetForCamera(prefix, ptpPort, socketFactory, dispatchers)
             if (found != null) {
                 diagnosticsSink.record(
                     DiagChannel.PTP_IP,
@@ -73,7 +74,7 @@ internal object PtpIpDiscovery {
             "Discovery",
             "No camera host found (${System.currentTimeMillis() - t0}ms)",
         )
-        ssdpHost
+        null
     }
 
     fun isLikelySonyHost(
@@ -83,7 +84,6 @@ internal object PtpIpDiscovery {
         timeoutMs: Int,
     ): Boolean {
         if (isTcpPortOpen(host, ptpPort, socketFactory, timeoutMs)) return true
-        if (isTcpPortOpen(host, 64321, socketFactory, timeoutMs)) return true
         if (!isTcpPortOpen(host, PtpConstants.SSH_ACCESS_AUTHEN_PORT, socketFactory, timeoutMs)) return false
 
         // Ignore Linux/Windows OpenSSH servers on a home LAN when scanning for Sony Access Authen. SSH.
@@ -163,11 +163,12 @@ internal object PtpIpDiscovery {
         subnetPrefix: String,
         ptpPort: Int,
         socketFactory: SocketFactory?,
+        dispatchers: AppDispatchers,
     ): String? = channelFlow {
         val semaphore = Semaphore(48)
         coroutineScope {
             for (hostOctet in 1..254) {
-                launch(Dispatchers.IO) {
+                launch(dispatchers.io) {
                     semaphore.withPermit {
                         val candidate = "$subnetPrefix.$hostOctet"
                         if (isLikelySonyHost(candidate, ptpPort, socketFactory, timeoutMs = 260)) {
@@ -192,7 +193,11 @@ internal object PtpIpDiscovery {
 
     private fun localWifiSubnetPrefixes(): List<String> {
         val prefixes = LinkedHashSet<String>()
-        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return emptyList()
+        val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }
+            .getOrNull()
+            ?.toList()
+            ?.sortedBy { interfacePriority(it.name) }
+            ?: return emptyList()
         for (iface in ifaces) {
             if (!iface.isUp || iface.isLoopback || iface.isPointToPoint || isVirtualOrCellular(iface.name)) {
                 continue
@@ -208,6 +213,15 @@ internal object PtpIpDiscovery {
             }
         }
         return prefixes.toList()
+    }
+
+    private fun interfacePriority(ifaceName: String): Int {
+        val lower = ifaceName.lowercase()
+        return when {
+            lower.startsWith("ap") || lower.startsWith("swlan") -> 0
+            lower.startsWith("wlan") -> 1
+            else -> 2
+        }
     }
 
     private fun isVirtualOrCellular(ifaceName: String): Boolean {

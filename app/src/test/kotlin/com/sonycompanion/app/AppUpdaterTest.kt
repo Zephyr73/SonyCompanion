@@ -51,6 +51,11 @@ class AppUpdaterTest {
                   "name": "SonyCompanion-v0.1.16.apk",
                   "size": 15432100,
                   "browser_download_url": "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/SonyCompanion-v0.1.16.apk"
+                },
+                {
+                  "name": "SonyCompanion-v0.1.16.apk.sha256",
+                  "size": 98,
+                  "browser_download_url": "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/SonyCompanion-v0.1.16.apk.sha256"
                 }
               ]
             }
@@ -63,5 +68,19 @@ class AppUpdaterTest {
         assertEquals(15432100L, info.apkSizeBytes)
         assertTrue(info.releaseNotes.contains("Release signing"))
         assertTrue(info.apkUrl.startsWith("https://github.com/"))
+        assertEquals(
+            "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/SonyCompanion-v0.1.16.apk.sha256",
+            info.sha256Url,
+        )
+    }
+
+    @Test
+    fun `extractSha256Hex parses gnu sha256sum output and rejects malformed digests`() {
+        val digest = "A1B2C3D4".repeat(8)
+        assertEquals(
+            digest.lowercase(),
+            AppUpdater.extractSha256Hex("$digest  SonyCompanion-v0.1.30.apk\n"),
+        )
+        assertEquals(null, AppUpdater.extractSha256Hex("short-checksum"))
     }
 }

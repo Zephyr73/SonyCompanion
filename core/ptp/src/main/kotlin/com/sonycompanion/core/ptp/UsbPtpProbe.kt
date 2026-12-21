@@ -6,7 +6,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
-import kotlinx.coroutines.Dispatchers
+import com.sonycompanion.core.model.AppDispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -31,7 +31,10 @@ data class SonyUsbDeviceSummary(
  * Phase 0 USB Host diagnostic probe for Sony cameras (VID 0x054C).
  * Inspects USB endpoints and performs a read-only PTP GetDeviceInfo (0x1001) query.
  */
-class UsbPtpProbe(private val context: Context) {
+class UsbPtpProbe(
+    private val context: Context,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
+) {
 
     fun inspectConnectedDevices(): UsbProbeReport {
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -81,7 +84,7 @@ class UsbPtpProbe(private val context: Context) {
      * Sends a standard PTP GetDeviceInfo (0x1001) command over USB Bulk endpoints
      * to verify MTP vs PC Remote mode and list supported operations/properties.
      */
-    suspend fun queryPtpDeviceInfo(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun queryPtpDeviceInfo(device: UsbDevice): Result<String> = withContext(dispatchers.io) {
         runCatching {
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
             if (!usbManager.hasPermission(device)) {

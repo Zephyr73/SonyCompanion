@@ -13,7 +13,6 @@ import com.sonycompanion.core.ptp.SonyRemotePropCodec
 import com.sonycompanion.core.ptp.SonyRemoteSession
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -220,7 +219,7 @@ internal class LiveViewController(
     )
 
     private fun observeLiveViewFrames() {
-        host.scope.launch(Dispatchers.Default) {
+        host.scope.launch(host.dispatchers.default) {
             // 3-slot ring buffer prevents RenderThread from reading a Bitmap while BitmapFactory decodes into it.
             val bitmapPool = arrayOfNulls<Bitmap>(3)
             var slot = 0

@@ -158,7 +158,8 @@ object SonyExtPropParser {
     private fun readEnumList(buf: ByteBuffer, dataType: Int): List<Long> {
         if (buf.remaining() < 2) return emptyList()
         val count = buf.short.toInt() and 0xFFFF
-        val values = ArrayList<Long>(count)
+        if (count > MAX_SEQUENCE_COUNT) return emptyList()
+        val values = ArrayList<Long>(minOf(count, buf.remaining()))
         repeat(count) {
             val v = readPropValue(buf, dataType) ?: return values
             values.add(v.scalar)
@@ -187,8 +188,9 @@ object SonyExtPropParser {
                 if ((dataType and 0x4000) != 0) {
                     if (buf.remaining() < 4) return null
                     val count = buf.int
+                    if (count !in 0..MAX_SEQUENCE_COUNT) return null
                     val elemType = dataType and 0x0FFF
-                    val elements = ArrayList<Long>(count.coerceAtLeast(0))
+                    val elements = ArrayList<Long>(minOf(count, buf.remaining()))
                     repeat(count) {
                         val v = readPropValue(buf, elemType) ?: return null
                         elements.add(v.scalar)
@@ -200,4 +202,6 @@ object SonyExtPropParser {
             }
         }
     }
+
+    private const val MAX_SEQUENCE_COUNT = 8192
 }

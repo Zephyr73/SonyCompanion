@@ -15,16 +15,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.sonycompanion.app.AlphaButton
 import com.sonycompanion.app.AlphaInputField
 import com.sonycompanion.app.AlphaModal
@@ -34,9 +30,9 @@ import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.ImportFormatPreference
 import com.sonycompanion.app.SonyAlphaPalette
-import com.sonycompanion.app.SonyQrParser
 import com.sonycompanion.app.SonyToggleSwitch
 import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.app.qr.rememberWifiQrScanner
 import com.sonycompanion.core.ptp.PtpConstants
 import kotlinx.collections.immutable.toImmutableList
 
@@ -48,15 +44,25 @@ internal fun WifiTransferPromptDialog(
     onDismiss: () -> Unit,
     onConnect: (TransferSettings) -> Unit,
 ) {
-    var hostIp by remember(initial) { mutableStateOf(initial.wifiHostIp.ifBlank { PtpConstants.DEFAULT_CAMERA_DIRECT_IP }) }
-    var ssid by remember(initial) { mutableStateOf(initial.wifiSsid) }
-    var wifiPw by remember(initial) { mutableStateOf(initial.wifiPassword) }
-    var useSsh by remember(initial) { mutableStateOf(initial.useAccessAuthenSsh) }
-    var sshUser by remember(initial) { mutableStateOf(initial.sshUsername) }
-    var sshPw by remember(initial) { mutableStateOf(initial.sshPassword) }
-    var qrStatus by remember(initial) { mutableStateOf("") }
+    var hostIp by rememberSaveable(initial) { mutableStateOf(initial.wifiHostIp.ifBlank { PtpConstants.DEFAULT_CAMERA_DIRECT_IP }) }
+    var ssid by rememberSaveable(initial) { mutableStateOf(initial.wifiSsid) }
+    var wifiPw by rememberSaveable(initial) { mutableStateOf(initial.wifiPassword) }
+    var useSsh by rememberSaveable(initial) { mutableStateOf(initial.useAccessAuthenSsh) }
+    var sshUser by rememberSaveable(initial) { mutableStateOf(initial.sshUsername) }
+    var sshPw by rememberSaveable(initial) { mutableStateOf(initial.sshPassword) }
+    var qrStatus by rememberSaveable(initial) { mutableStateOf("") }
 
-    val context = LocalContext.current
+    val qrScanner = rememberWifiQrScanner(
+        onQrParsed = { parsed ->
+            hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP
+            ssid = parsed.ssid
+            wifiPw = parsed.password
+            qrStatus = "Scanned '${parsed.ssid}'."
+        },
+        onFeedback = { message ->
+            qrStatus = message
+        },
+    )
     val isAutoDiscovery = hostIp.equals("auto", ignoreCase = true) || hostIp.isBlank()
 
     AlphaModal(
@@ -100,28 +106,7 @@ internal fun WifiTransferPromptDialog(
             AlphaButton(
                 text = "Scan Camera Wi-Fi QR Code",
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val options = GmsBarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                        .enableAutoZoom()
-                        .build()
-                    GmsBarcodeScanning.getClient(context, options)
-                        .startScan()
-                        .addOnSuccessListener { barcode ->
-                            val parsed = SonyQrParser.parse(barcode.rawValue)
-                            if (parsed != null) {
-                                hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP
-                                ssid = parsed.ssid
-                                wifiPw = parsed.password
-                                qrStatus = "Scanned '${parsed.ssid}'."
-                            } else {
-                                qrStatus = "Unsupported QR (${barcode.rawValue})."
-                            }
-                        }
-                        .addOnFailureListener { e ->
-                            qrStatus = "QR scan failed: ${e.message}"
-                        }
-                },
+                onClick = { qrScanner.launchScan() },
             )
             if (qrStatus.isNotEmpty()) {
                 Text(qrStatus, fontSize = 12.sp, color = SonyAlphaPalette.AlphaOrange)
@@ -211,8 +196,8 @@ internal fun TransferSettingsDialog(
     onDismiss: () -> Unit,
     onSave: (TransferSettings) -> Unit,
 ) {
-    var selectedFormat by remember(initial) { mutableStateOf(initial.importFormat) }
-    var includeVideos by remember(initial) { mutableStateOf(initial.includeVideos) }
+    var selectedFormat by rememberSaveable(initial) { mutableStateOf(initial.importFormat) }
+    var includeVideos by rememberSaveable(initial) { mutableStateOf(initial.includeVideos) }
 
     AlphaModal(
         title = "Transfer Settings",

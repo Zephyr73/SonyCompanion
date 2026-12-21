@@ -10,6 +10,7 @@ import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.core.ble.SonyBleConnector
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.ptp.PtpIpSession
 import com.sonycompanion.core.ptp.UsbPtpProbe
 import com.sonycompanion.core.ptp.UsbPtpSession
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 internal interface CameraSessionHost {
     val app: SonyCompanionApp
     val scope: CoroutineScope
+    val dispatchers: AppDispatchers
     val preferencesStore: CameraPreferencesStore
     val diagnosticsRecorder: DiagnosticsRecorder
     val bitmapStore: MediaBitmapStore
@@ -45,6 +47,7 @@ internal interface CameraSessionHost {
     }
 
     fun refreshUsbDeviceState()
+    fun onUsbDetached()
     fun requestUsbPermission(
         usbManager: UsbManager,
         device: UsbDevice,
@@ -57,11 +60,13 @@ internal interface CameraSessionHost {
     fun getTransferSettings(): TransferSettings
     suspend fun awaitTransferSettings(): TransferSettings
     fun updateTransferSettings(updated: TransferSettings)
+    fun updateTransferSettingsPreservingSelection(transform: (TransferSettings) -> TransferSettings)
     fun getConnectionSnapshot(): ConnectionUiState
 
     fun releaseWifiNetwork()
     fun stopAllCameraConnections(disconnectBle: Boolean = false)
 
+    fun stopBleScan()
     fun showStatusBanner(message: String)
     fun appendBleLog(body: String, title: String? = null)
     fun appendUsbLog(body: String, title: String? = null)

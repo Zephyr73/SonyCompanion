@@ -351,14 +351,14 @@ class MediaSessionActor(
     private var activeEndpoint: PtpEndpoint? = null
     private var activeDevInfo: PtpDeviceInfo? = null
     private var isRemoteTransferMode = false
-    private var remoteSlots: MutableList<Int> = mutableListOf()
+    private val remoteSlots: MutableList<Int> = mutableListOf()
     private var remoteSlotIdx = 0
     private var remoteDatesChecked = false
     private var remoteWindows: List<RemoteDateWindow> = emptyList()
     private var remoteWindowIdx = 0
     private var remoteAfterMs = 0L
     private var remotePagesLoaded = 0
-    private var pendingHandles: MutableList<Int> = mutableListOf()
+    private val pendingHandles: MutableList<Int> = mutableListOf()
 
     private data class RemoteDateWindow(
         val afterStartMs: Long,
@@ -366,8 +366,8 @@ class MediaSessionActor(
         val datesInWindow: List<Long>,
     )
     private var handleCursor = 0
-    private var scannedItems: MutableList<CameraMediaItem> = mutableListOf()
-    private var seenHandles: HashSet<Int> = HashSet()
+    private val scannedItems: MutableList<CameraMediaItem> = mutableListOf()
+    private val seenHandles: HashSet<Int> = HashSet()
     private var activeGen = 0
     private var onCatalogUpdateCb: ((List<CameraMediaItem>, Int, Int) -> Unit)? = null
     private var onCatalogCompleteCb: ((List<CameraMediaItem>) -> Unit)? = null
@@ -460,7 +460,10 @@ class MediaSessionActor(
         try {
             if (!remoteDatesChecked) {
                 val dateResp = endpoint.execute(PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST, intArrayOf(slot))
-                if (dateResp.responseCode == 0x201D || dateResp.responseCode == 0x2013) {
+                if (dateResp.responseCode == PtpConstants.RESP_INVALID_PARAMETER ||
+                    dateResp.responseCode == 0x2013 ||
+                    (slot > 1 && dateResp.responseCode != PtpConstants.RESP_OK)
+                ) {
                     // Empty slot or single-slot camera
                     advanceRemoteSlot(gen)
                     return
@@ -700,8 +703,8 @@ class MediaSessionActor(
                     sessionOpenFlag.set(true)
                     activeDevInfo = source.devInfo
                     activeGen = gen
-                    scannedItems = mutableListOf()
-                    seenHandles = HashSet()
+                    scannedItems.clear()
+                    seenHandles.clear()
                     onCatalogUpdateCb = onCatalogUpdate
                     onCatalogCompleteCb = onCatalogComplete
                     onCatalogErrorCb = onCatalogError
@@ -710,18 +713,20 @@ class MediaSessionActor(
                     when (source) {
                         is MediaSessionSource.RemoteTransfer -> {
                             isRemoteTransferMode = true
-                            remoteSlots = source.slots.toMutableList()
+                            remoteSlots.clear()
+                            remoteSlots.addAll(source.slots)
                             remoteSlotIdx = 0
                             remoteDatesChecked = false
                             remoteAfterMs = 0L
-                            pendingHandles = mutableListOf()
+                            pendingHandles.clear()
                             handleCursor = 0
                             Log.i(TAG, "Started RemoteTransfer session ${ep.label}, slots=$remoteSlots")
                         }
                         is MediaSessionSource.LegacyPtp -> {
                             isRemoteTransferMode = false
-                            remoteSlots = mutableListOf()
-                            pendingHandles = source.handles.reversed().toMutableList()
+                            remoteSlots.clear()
+                            pendingHandles.clear()
+                            pendingHandles.addAll(source.handles.reversed())
                             handleCursor = 0
                             Log.i(TAG, "Started LegacyPTP session ${ep.label}: ${source.handles.size} handles")
                             if (pendingHandles.isEmpty()) {
@@ -859,19 +864,7 @@ class MediaSessionActor(
         private const val DAY_MS = 86_400_000L
         private const val REMOTE_CHUNK_BYTES = 4L * 1024 * 1024
 
-        private val DESC_CAPTURE_COMPARATOR = Comparator<CameraMediaItem> { a, b ->
-            val aDate = a.captureDateRaw
-            val bDate = b.captureDateRaw
-            when {
-                aDate.isNotEmpty() && bDate.isNotEmpty() -> {
-                    val cmp = bDate.compareTo(aDate)
-                    if (cmp != 0) cmp else b.objectHandle.compareTo(a.objectHandle)
-                }
-                aDate.isNotEmpty() -> -1
-                bDate.isNotEmpty() -> 1
-                else -> b.objectHandle.compareTo(a.objectHandle)
-            }
-        }
+        private val DESC_CAPTURE_COMPARATOR = MediaComparators.DESC_CAPTURE
 
         private fun streamRemoteTransferRange(
             endpoint: PtpEndpoint,

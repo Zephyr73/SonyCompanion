@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.SectionScrollAnchor
 import com.sonycompanion.app.SonyAlphaPalette
-import kotlinx.collections.immutable.ImmutableList
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -59,7 +58,7 @@ private fun labelForGridIndex(anchors: List<SectionScrollAnchor>, index: Int): S
 internal fun TransferFastScrollbar(
     gridState: LazyGridState,
     totalGridItems: Int,
-    scrollAnchors: ImmutableList<SectionScrollAnchor>,
+    scrollAnchors: List<SectionScrollAnchor>,
     hasSelectionBar: Boolean,
     isDraggingScrollbar: Boolean,
     dragFraction: Float,

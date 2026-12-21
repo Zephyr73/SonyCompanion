@@ -2,16 +2,18 @@ package com.sonycompanion.app.viewmodel
 
 import android.content.Context
 import android.hardware.usb.UsbManager
+import com.sonycompanion.app.BuildConfig
 import com.sonycompanion.app.DiagnosticsCategory
 import com.sonycompanion.app.DiagnosticsUiState
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
+import com.sonycompanion.core.model.runCatchingCancellable
+import com.sonycompanion.core.ptp.SonyPictureProfileApplier
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,8 +22,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -47,14 +50,14 @@ internal class DiagnosticsController(
     }
 
     fun refreshCacheStats() {
-        host.scope.launch(Dispatchers.IO) {
+        host.scope.launch(host.dispatchers.io) {
             val bytes = host.bitmapStore.thumbnailCache.totalDiskBytes()
             _state.update { it.copy(thumbnailCacheBytes = bytes) }
         }
     }
 
     fun clearThumbnailCache() {
-        host.scope.launch(Dispatchers.IO) {
+        host.scope.launch(host.dispatchers.io) {
             host.bitmapStore.clearAll()
             val bytes = host.bitmapStore.thumbnailCache.totalDiskBytes()
             _state.update { it.copy(thumbnailCacheBytes = bytes) }
@@ -161,10 +164,7 @@ internal class DiagnosticsController(
             onRetryAfterPermission = ::probePcRemoteProperties,
         ) { sonyDev ->
             val text = host.usbSession.probePcRemoteProperties(sonyDev).getOrElse { err -> "PC Remote probe error: ${err.message}" }
-            android.util.Log.i("SonyProbe", "USB_0x9209:\n$text")
-            withContext(Dispatchers.IO) {
-                runCatching { File(host.app.filesDir, "last_usb_0x9209.txt").writeText(text) }
-            }
+            recordProbeDebugDump(filename = "last_usb_0x9209.txt", tag = "USB_0x9209", text = text)
             text
         }
     }
@@ -177,10 +177,7 @@ internal class DiagnosticsController(
         ) { sonyDev ->
             val res = host.usbSession.probeContentsProtocol(sonyDev)
             val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
-            android.util.Log.i("SonyProbe", "USB_PROBE:\n$text")
-            withContext(Dispatchers.IO) {
-                runCatching { File(host.app.filesDir, "last_usb_probe.txt").writeText(text) }
-            }
+            recordProbeDebugDump(filename = "last_usb_probe.txt", tag = "USB_PROBE", text = text)
             text
         }
     }
@@ -189,16 +186,15 @@ internal class DiagnosticsController(
         host.scope.launch {
             host.prepareExclusivePtpSession()
             appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
-            val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
+            val config = runCatchingCancellable { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 appendPtpLog("Wi-Fi probe error: ${err.message}")
                 return@launch
             }
-            val res = host.ptpIpSession.probeAllExtProperties(config)
-            val text = res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" }
-            android.util.Log.i("SonyProbe", "WIFI_0x9209:\n$text")
-            withContext(Dispatchers.IO) {
-                runCatching { File(host.app.filesDir, "last_wifi_0x9209.txt").writeText(text) }
+            val res = host.ptpIpSession.withRemoteTransport(config) { transport ->
+                SonyPictureProfileApplier.probe(transport)
             }
+            val text = res.getOrElse { err -> "Wi-Fi probe (${config.host}) failed: ${err.message}" }
+            recordProbeDebugDump(filename = "last_wifi_0x9209.txt", tag = "WIFI_0x9209", text = text)
             appendPtpLog(text)
         }
     }
@@ -207,19 +203,28 @@ internal class DiagnosticsController(
         host.scope.launch {
             host.prepareExclusivePtpSession()
             appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
-            val config = runCatching { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
+            val config = runCatchingCancellable { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 val msg = "Wi-Fi SD probe error: ${err.message}"
-                android.util.Log.w("SonyProbe", msg)
+                if (BuildConfig.DEBUG) android.util.Log.w("SonyProbe", msg)
                 appendPtpLog(msg)
                 return@launch
             }
             val res = host.ptpIpSession.probeContentsProtocol(config)
             val text = res.getOrElse { err -> "Wi-Fi SD probe (${config.host}) failed: ${err.message}" }
-            android.util.Log.i("SonyProbe", "WIFI_PROBE:\n$text")
-            withContext(Dispatchers.IO) {
-                runCatching { File(host.app.filesDir, "last_wifi_probe.txt").writeText(text) }
-            }
+            recordProbeDebugDump(filename = "last_wifi_probe.txt", tag = "WIFI_PROBE", text = text)
             appendPtpLog(text)
+        }
+    }
+
+    private suspend fun recordProbeDebugDump(
+        filename: String,
+        tag: String,
+        text: String,
+    ) {
+        if (!BuildConfig.DEBUG) return
+        android.util.Log.i("SonyProbe", "$tag:\n$text")
+        withContext(host.dispatchers.io) {
+            runCatching { File(host.app.filesDir, filename).writeText(text) }
         }
     }
 
@@ -323,7 +328,7 @@ internal class DiagnosticsController(
     }
 
     private fun appendToLog(existing: String, title: String?, body: String): String {
-        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val ts = logTimeFormatter.format(Instant.now())
         val entry = buildString {
             if (title != null) appendLine("[$ts] $title")
             append(body.trimEnd())
@@ -338,5 +343,7 @@ internal class DiagnosticsController(
 
     companion object {
         private const val MAX_DIAG_LOG_CHARS = 40_000
+        private val logTimeFormatter: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault())
     }
 }

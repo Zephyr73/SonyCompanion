@@ -7,9 +7,9 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaThumbnailCache
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class MediaBitmapStore(
     val thumbnailCache: MediaThumbnailCache,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) {
     private val gridCache = object : LruCache<Int, ImageBitmap>(GRID_CACHE_BYTES) {
         override fun sizeOf(key: Int, value: ImageBitmap): Int =
@@ -67,11 +68,11 @@ class MediaBitmapStore(
 
     suspend fun loadGridThumbnail(item: CameraMediaItem): ImageBitmap? {
         gridCache.get(item.objectHandle)?.let { return it }
-        val raw = withContext(Dispatchers.IO) {
+        val raw = withContext(dispatchers.io) {
             thumbnailCache.get(item)
         } ?: return null
 
-        val decoded = withContext(Dispatchers.Default) {
+        val decoded = withContext(dispatchers.default) {
             decodeSampledOriented(raw, maxEdgePx = GRID_MAX_EDGE_PX)
         } ?: return null
 
@@ -108,7 +109,7 @@ class MediaBitmapStore(
         bytes: ByteArray,
         maxEdgePx: Int = VIEWER_MAX_EDGE_PX,
     ): Int? {
-        val decoded = withContext(Dispatchers.Default) {
+        val decoded = withContext(dispatchers.default) {
             decodeSampledOriented(bytes, maxEdgePx = maxEdgePx)
         } ?: return null
         val version = viewerVersionSeq.incrementAndGet()

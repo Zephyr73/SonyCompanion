@@ -99,4 +99,43 @@ class SonyRemoteTransferParserTest {
         assertEquals(32_000_000L, arw.sizeBytes)
         assertEquals(2, arw.remoteFileId)
     }
+
+    @Test
+    fun `parseContentsInfoList differentiates slot 1 and slot 2 handles and bounds corrupt count`() {
+        fun singleItemPayload(contentId: Int, fileId: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(ByteArray(0x90))
+            val body = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(1)
+                putInt(1); putInt(contentId); putInt(100); putInt(1); putInt(0); putInt(0); putInt(1)
+                putLong(1764618000000L); putLong(1764618000000L); putLong(1764618000000L); putLong(1764618000000L)
+                putInt(0); putInt(0); putInt(0); putInt(0); putInt(1)
+                putInt(fileId)
+                val path = "A:/DCIM/100MSDCF/DSC00001.JPG\u0000".toByteArray(Charsets.UTF_8)
+                putInt(path.size); put(path)
+                putInt(PtpConstants.FORMAT_EXIF_JPEG)
+                putLong(12_345_678L)
+                put(ByteArray(32)) // UMID
+                putInt(1) // hasImageParams
+                putInt(6192); putInt(4128)
+                putInt(0); putInt(0)
+            }
+            val arr = ByteArray(body.position())
+            body.flip()
+            body.get(arr)
+            out.write(arr)
+            return out.toByteArray()
+        }
+
+        val slot1Item = SonyRemoteTransferParser.parseContentsInfoList(singleItemPayload(0x1234, 1), slot = 1).items.single()
+        val slot2Item = SonyRemoteTransferParser.parseContentsInfoList(singleItemPayload(0x1234, 1), slot = 2).items.single()
+        assertTrue(slot1Item.objectHandle != slot2Item.objectHandle)
+
+        // Corrupt contentCount = 0x7FFF_FFFF with minimal buffer must not OOM or throw
+        val corrupt = ByteArray(0x90 + 4).apply {
+            ByteBuffer.wrap(this, 0x90, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(Int.MAX_VALUE)
+        }
+        val corruptPage = SonyRemoteTransferParser.parseContentsInfoList(corrupt, slot = 1)
+        assertEquals(0, corruptPage.items.size)
+    }
 }

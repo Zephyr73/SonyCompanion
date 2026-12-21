@@ -1,0 +1,8 @@
+SonyCompanion is a 100% open-source, offline-first Android companion app for Sony Alpha, ZV, Cinema Line, and Cyber-shot cameras (validated extensively on the ILCE-6700). All communication stays strictly between your phone and camera with zero cloud accounts, analytics, or proprietary Play Services dependencies.
+
+Features:
+- Bluetooth LE Link & GPS Geotagging: Pair over BLE, stream phone GPS coordinates to your camera via a foreground service, and wake the camera Wi-Fi hotspot on demand.
+- Non-Blocking Media Transfer (Wi-Fi & USB-C OTG): Browse both SD card slots using Sony RemoteTransfer over PTP/IP (with optional Access Authen. SSH port 22 tunneling) or USB-C OTG without locking the camera body from shooting. View EXIF metadata, zoom full-res JPEGs, and import to Pictures/Imports and Movies/Imports.
+- Live View Remote Control: Stream the PC Remote live viewfinder with touch-to-focus, exposure/AF dial controls, photo/video switching, and shutter/recording triggers.
+- Creative Looks & Picture Profiles: Create, favorite, back up (JSON), and apply Sony Creative Looks (0xD0xx) and Picture Profiles (0xD23F) plus full White Balance controls over Wi-Fi or USB.
+- FOSS QR Wi-Fi Scanner: Connect quickly using an on-device CameraX + ZXing QR scanner.

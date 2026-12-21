@@ -356,7 +356,7 @@ fun LookPaletteComparisonStrip(
                 else -> "${wb.shortLabel} $abTag $gmTag"
             }
             Text(
-                text = "Contrast ${signedPreview(preset.contrast)}  Highlights ${signedPreview(preset.highlights)}  Shadows ${signedPreview(preset.shadows)}  Fade +${preset.fade}  Sat ${signedPreview(preset.saturation)}  Clarity +${preset.clarity}  |  $wbTag",
+                text = "Contrast ${CreativeLookPreset.formatSigned(preset.contrast)}  Highlights ${CreativeLookPreset.formatSigned(preset.highlights)}  Shadows ${CreativeLookPreset.formatSigned(preset.shadows)}  Fade +${preset.fade}  Sat ${CreativeLookPreset.formatSigned(preset.saturation)}  Clarity +${preset.clarity}  |  $wbTag",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
@@ -386,5 +386,3 @@ private fun SwatchBarCanvas(
         }
     }
 }
-
-private fun signedPreview(v: Int): String = if (v > 0) "+$v" else v.toString()

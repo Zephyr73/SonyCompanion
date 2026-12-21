@@ -71,4 +71,20 @@ class SonyBleProtocolTest {
 
         assertNull(SonyBleConnector.extractCc09WifiStatus(byteArrayOf(0x00, 0x02)))
     }
+
+    @Test
+    fun `BleCredentialParser decodes prefixed strings, binary or text BSSIDs, and status codes`() {
+        val prefixedSsid = byteArrayOf(0x00, 0x0E, 0x00) + "DIRECT-ILCE6700".toByteArray(Charsets.UTF_8) + byteArrayOf(0x00)
+        assertEquals("DIRECT-ILCE6700", BleCredentialParser.parseSonyCredentialString(prefixedSsid))
+        assertEquals("PlainPass123", BleCredentialParser.parseSonyCredentialString("PlainPass123\u0000".toByteArray()))
+        assertEquals("", BleCredentialParser.parseSonyCredentialString(byteArrayOf()))
+
+        val rawMac = byteArrayOf(0x04, 0x5D, 0x4B, 0x10, 0x20, 0x30)
+        assertEquals("04:5D:4B:10:20:30", BleCredentialParser.parseBssid(rawMac))
+        assertEquals("04:5D:4B:10:20:30", BleCredentialParser.parseBssid("04:5D:4B:10:20:30\u0000".toByteArray()))
+        assertNull(BleCredentialParser.parseBssid("short".toByteArray()))
+
+        assertEquals("timeout", BleCredentialParser.formatGattStatus(null))
+        assertEquals("0x85(133)", BleCredentialParser.formatGattStatus(133))
+    }
 }

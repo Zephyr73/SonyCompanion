@@ -48,8 +48,8 @@ data class TransferSettings(
 
 data class MediaSectionUi(
     val title: String,
-    val items: ImmutableList<CameraMediaItem>,
-    val handles: ImmutableList<Int>,
+    val items: List<CameraMediaItem>,
+    val handles: List<Int>,
 )
 
 data class SectionScrollAnchor(
@@ -66,10 +66,10 @@ data class TransferUiState(
     val activeMethod: TransferMethod? = null,
     val isScanning: Boolean = false,
     val isDownloading: Boolean = false,
-    val items: ImmutableList<CameraMediaItem> = persistentListOf(),
-    val filteredItems: ImmutableList<CameraMediaItem> = persistentListOf(),
-    val sections: ImmutableList<MediaSectionUi> = persistentListOf(),
-    val scrollAnchors: ImmutableList<SectionScrollAnchor> = persistentListOf(),
+    val items: List<CameraMediaItem> = emptyList(),
+    val filteredItems: List<CameraMediaItem> = emptyList(),
+    val sections: List<MediaSectionUi> = emptyList(),
+    val scrollAnchors: List<SectionScrollAnchor> = emptyList(),
     val totalGridItems: Int = 0,
     val selectedHandles: ImmutableSet<Int> = persistentSetOf(),
     val importedFilenames: ImmutableSet<String> = persistentSetOf(),

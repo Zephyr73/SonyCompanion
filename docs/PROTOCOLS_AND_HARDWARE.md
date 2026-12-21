@@ -14,7 +14,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
 - Key tags parsed by `parseSonyManufacturerData`:
   - **`0x21` (Power / Wi-Fi)**: bit `0x40` = camera on, bit `0x20` = Wi-Fi handover supported, bit `0x10` = Wi-Fi active.
   - **`0x22` (Pairing / Features)**: bit `0x40` = camera is actively on the *Menu → Network → Bluetooth → Pairing* screen.
-- Bonded device matching in `MainViewModel.resolveSavedOrBondedCamera()` is camera-agnostic (`ILCE-`, `ILME-`, `ZV-`, `DSC-`, `NEX-`, `SLT-`, `SONY`).
+- Bonded device matching in `CameraConnectionController.resolveSavedOrBondedCamera()` is camera-agnostic (`ILCE-`, `ILME-`, `ZV-`, `DSC-`, `NEX-`, `SLT-`, `SONY`).
 
 ### What We Tried & Fixed in BLE Lifecycle
 1. **Post-pairing stall (fixed in `5a5c4cc`)**:

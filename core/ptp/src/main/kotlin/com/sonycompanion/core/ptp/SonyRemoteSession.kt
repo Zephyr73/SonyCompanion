@@ -374,10 +374,10 @@ class SonyRemoteSession(
     private fun pulseS1FocusLocked(endpoint: PtpEndpoint, maxWaitMs: Long = 650L): Int {
         val downRc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
         if (downRc != PtpConstants.RESP_OK) return downRc
-        val deadline = System.currentTimeMillis() + maxWaitMs
+        val deadlineNs = System.nanoTime() + maxWaitMs * 1_000_000L
         try {
             Thread.sleep(220L)
-            while (System.currentTimeMillis() < deadline) {
+            while (System.nanoTime() < deadlineNs) {
                 val updated = runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()
                 if (updated != null) {
                     // Only patch focus indication during S1 down; full extProps mid-S1 mark HUD controls DisplayOnly and would flicker the UI.
@@ -431,10 +431,10 @@ class SonyRemoteSession(
 
     private suspend fun runActorLoop() {
         var consecutiveErrors = 0
-        var fpsWindowStart = System.currentTimeMillis()
+        var fpsWindowStartNs = System.nanoTime()
         var fpsFrameCount = 0
-        var lastPropSyncMs = 0L
-        var lastTelemetryEmitMs = 0L
+        var lastPropSyncNs = 0L
+        var lastTelemetryEmitNs = 0L
 
         while (!shutdownRequested.get()) {
             drainPendingOps()
@@ -450,12 +450,12 @@ class SonyRemoteSession(
             if (!liveViewRequested.get()) {
                 consecutiveErrors = 0
                 fpsFrameCount = 0
-                val now = System.currentTimeMillis()
+                val nowNs = System.nanoTime()
                 val eventTriggered = propSyncRequested.getAndSet(false)
                 if (_state.value.capabilities?.supportsExtProps == true &&
-                    (eventTriggered || now - lastPropSyncMs >= IDLE_PROP_SYNC_MS)
+                    (eventTriggered || lastPropSyncNs == 0L || nowNs - lastPropSyncNs >= IDLE_PROP_SYNC_NS)
                 ) {
-                    lastPropSyncMs = now
+                    lastPropSyncNs = nowNs
                     runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
                         _state.update { it.copy(extProps = props) }
                     }
@@ -464,12 +464,12 @@ class SonyRemoteSession(
                 continue
             }
 
-            val frameStart = System.currentTimeMillis()
+            val frameStartNs = System.nanoTime()
             val eventTriggered = propSyncRequested.getAndSet(false)
             if (_state.value.capabilities?.supportsExtProps == true &&
-                (eventTriggered || frameStart - lastPropSyncMs >= STREAM_PROP_SYNC_MS)
+                (eventTriggered || lastPropSyncNs == 0L || frameStartNs - lastPropSyncNs >= STREAM_PROP_SYNC_NS)
             ) {
-                lastPropSyncMs = frameStart
+                lastPropSyncNs = frameStartNs
                 runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
                     _state.update { it.copy(extProps = props) }
                 }
@@ -490,28 +490,28 @@ class SonyRemoteSession(
 
             if (jpegSlice != null) {
                 consecutiveErrors = 0
-                val now = System.currentTimeMillis()
-                val latency = (now - frameStart).coerceAtLeast(1L)
+                val nowNs = System.nanoTime()
+                val latency = ((nowNs - frameStartNs) / 1_000_000L).coerceAtLeast(1L)
                 fpsFrameCount++
-                val elapsed = now - fpsWindowStart
+                val elapsedMs = (nowNs - fpsWindowStartNs) / 1_000_000L
                 var updatedFps: Float? = null
-                if (elapsed >= 1_000L) {
-                    updatedFps = (fpsFrameCount * 1000f) / elapsed.toFloat()
+                if (elapsedMs >= 1_000L) {
+                    updatedFps = (fpsFrameCount * 1000f) / elapsedMs.toFloat()
                     fpsFrameCount = 0
-                    fpsWindowStart = now
+                    fpsWindowStartNs = nowNs
                 }
 
                 val frame = SonyLiveViewFrame(
                     sequenceNumber = frameSeq.incrementAndGet(),
                     jpegBytes = jpegSlice.buffer,
-                    timestampMs = now,
+                    timestampMs = System.currentTimeMillis(),
                     headerSize = jpegSlice.headerSize,
                     jpegOffset = jpegSlice.offset,
                     jpegLength = jpegSlice.length,
                 )
                 _liveViewFrames.value = frame
-                if (updatedFps != null || now - lastTelemetryEmitMs >= TELEMETRY_UPDATE_INTERVAL_MS) {
-                    lastTelemetryEmitMs = now
+                if (updatedFps != null || lastTelemetryEmitNs == 0L || nowNs - lastTelemetryEmitNs >= TELEMETRY_UPDATE_INTERVAL_NS) {
+                    lastTelemetryEmitNs = nowNs
                     _state.update {
                         it.copy(
                             latencyMs = latency,
@@ -519,8 +519,8 @@ class SonyRemoteSession(
                         )
                     }
                 }
-                // Brief yield between frames so pending control/property commands don't starve.
-                Thread.sleep(5)
+                // Brief yield between frames while waking immediately if a pending control op arrives.
+                withTimeoutOrNull(5L) { wakeup.receive() }
             } else {
                 consecutiveErrors++
                 val err = frameResult.exceptionOrNull()
@@ -547,7 +547,7 @@ class SonyRemoteSession(
                         )
                     }
                 } else {
-                    Thread.sleep(50)
+                    withTimeoutOrNull(50L) { wakeup.receive() }
                 }
             }
         }
@@ -611,6 +611,9 @@ class SonyRemoteSession(
         private const val MAX_TRANSPORT_ERRORS = 2
         private const val STREAM_PROP_SYNC_MS = 3_500L
         private const val IDLE_PROP_SYNC_MS = 3_500L
+        private const val STREAM_PROP_SYNC_NS = STREAM_PROP_SYNC_MS * 1_000_000L
+        private const val IDLE_PROP_SYNC_NS = IDLE_PROP_SYNC_MS * 1_000_000L
         private const val TELEMETRY_UPDATE_INTERVAL_MS = 500L
+        private const val TELEMETRY_UPDATE_INTERVAL_NS = TELEMETRY_UPDATE_INTERVAL_MS * 1_000_000L
     }
 }

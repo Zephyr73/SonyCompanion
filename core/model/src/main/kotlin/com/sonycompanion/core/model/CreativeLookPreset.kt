@@ -161,6 +161,8 @@ data class CreativeLookPreset(
                 else -> zeroLabel
             }
         }
+
+        fun formatSigned(value: Int): String = if (value > 0) "+$value" else value.toString()
     }
 }
 

@@ -1,6 +1,6 @@
 HSPLcom/sonycompanion/app/SonyCompanionApp;->onCreate()V
 HSPLcom/sonycompanion/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLcom/sonycompanion/app/MainActivityKt;->SonyCompanionRoot(Lcom/sonycompanion/app/MainViewModel;Landroidx/compose/runtime/Composer;II)V
+HSPLcom/sonycompanion/app/navigation/SonyCompanionRootKt;->SonyCompanionRoot(Landroidx/compose/ui/Modifier;Lcom/sonycompanion/app/MainViewModel;Landroidx/compose/runtime/Composer;II)V
 HSPLcom/sonycompanion/app/MainViewModel;-><init>(Landroid/app/Application;)V
 HSPLcom/sonycompanion/app/CameraScreenKt;->CameraHomeScreen(**)V
 HSPLcom/sonycompanion/app/TransferScreenKt;->TransferScreen(**)V

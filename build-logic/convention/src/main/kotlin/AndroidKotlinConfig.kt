@@ -23,6 +23,15 @@ internal fun Project.configureKotlinAndroid(
         testOptions {
             unitTests {
                 isReturnDefaultValues = true
+                isIncludeAndroidResources = true
+            }
+        }
+
+        if (providers.gradleProperty("coverage").orNull == "true") {
+            buildTypes {
+                named("debug") {
+                    enableUnitTestCoverage = true
+                }
             }
         }
     }

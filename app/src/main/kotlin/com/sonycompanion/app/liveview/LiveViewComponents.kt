@@ -58,6 +58,8 @@ import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.min
 
 @Composable
@@ -71,9 +73,11 @@ internal fun ViewfinderCanvas(
     onTapToFocus: (normalizedX: Float, normalizedY: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val frameState by frameFlow.collectAsStateWithLifecycle()
+    val hasFrameFlow = remember(frameFlow) {
+        frameFlow.map { it.bitmap != null }.distinctUntilChanged()
+    }
+    val hasFrame by hasFrameFlow.collectAsStateWithLifecycle(initialValue = false)
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    val latestBitmap by rememberUpdatedState(frameState.bitmap)
     val latestViewport by rememberUpdatedState(viewportSize)
     val latestOnTap by rememberUpdatedState(onTapToFocus)
 
@@ -83,10 +87,10 @@ internal fun ViewfinderCanvas(
             .border(1.dp, SonyAlphaPalette.HairlineBorder)
             .onSizeChanged { viewportSize = it }
             // Key strictly on isConnected so 30fps frame updates never cancel detectTapGestures mid-tap.
-            .pointerInput(isConnected) {
+            .pointerInput(isConnected, frameFlow) {
                 detectTapGestures { tap ->
                     if (!isConnected) return@detectTapGestures
-                    val bmp = latestBitmap
+                    val bmp = frameFlow.value.bitmap
                     val vw = latestViewport.width.toFloat()
                     val vh = latestViewport.height.toFloat()
                     if (vw <= 0f || vh <= 0f) return@detectTapGestures
@@ -109,14 +113,12 @@ internal fun ViewfinderCanvas(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val bitmap = frameState.bitmap
-        if (bitmap != null) {
-            val imageBitmap = remember(bitmap, frameState.sequenceNumber) { bitmap.asImageBitmap() }
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = "Camera Live View",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+        if (hasFrame) {
+            ViewfinderBitmapLayer(
+                frameFlow = frameFlow,
+                showGrid = state.showGrid,
+                touchFocusPoint = state.touchFocusPoint,
+                touchFocusLocked = state.touchFocusLocked,
             )
         } else if (state.isBusy || state.status == SonyRemoteStatus.CONNECTING) {
             Column(
@@ -157,43 +159,6 @@ internal fun ViewfinderCanvas(
                     color = SonyAlphaPalette.TextMuted,
                     fontSize = 12.sp,
                 )
-            }
-        }
-
-        // Rule-of-Thirds grid (aligned to drawn frame) + Touch Focus reticle
-        if (bitmap != null && (state.showGrid || state.touchFocusPoint != null)) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val scale = min(size.width / bitmap.width.toFloat(), size.height / bitmap.height.toFloat())
-                val drawnW = bitmap.width * scale
-                val drawnH = bitmap.height * scale
-                val left = (size.width - drawnW) / 2f
-                val top = (size.height - drawnH) / 2f
-
-                if (state.showGrid) {
-                    val lineColor = Color.White.copy(alpha = 0.22f)
-                    val thirdW = drawnW / 3f
-                    val thirdH = drawnH / 3f
-                    drawLine(lineColor, Offset(left + thirdW, top), Offset(left + thirdW, top + drawnH), strokeWidth = 1f)
-                    drawLine(lineColor, Offset(left + thirdW * 2f, top), Offset(left + thirdW * 2f, top + drawnH), strokeWidth = 1f)
-                    drawLine(lineColor, Offset(left, top + thirdH), Offset(left + drawnW, top + thirdH), strokeWidth = 1f)
-                    drawLine(lineColor, Offset(left, top + thirdH * 2f), Offset(left + drawnW, top + thirdH * 2f), strokeWidth = 1f)
-                }
-                state.touchFocusPoint?.let { (nx, ny) ->
-                    val cx = left + nx * drawnW
-                    val cy = top + ny * drawnH
-                    val boxSize = 44.dp.toPx()
-                    val reticleColor = if (state.touchFocusLocked == true) {
-                        SonyAlphaPalette.ReadyGreen
-                    } else {
-                        SonyAlphaPalette.AlphaOrange
-                    }
-                    drawRect(
-                        color = reticleColor,
-                        topLeft = Offset(cx - boxSize / 2f, cy - boxSize / 2f),
-                        size = Size(boxSize, boxSize),
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
-                }
             }
         }
 
@@ -266,6 +231,67 @@ internal fun ViewfinderCanvas(
                     .border(1.dp, SonyAlphaPalette.HairlineBorder)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
+        }
+    }
+}
+
+/**
+ * Isolated leaf composable collecting 30fps live view bitmaps so parent HUD overlays,
+ * mode badges, and exposure readouts never recompose on frame updates.
+ */
+@Composable
+private fun ViewfinderBitmapLayer(
+    frameFlow: StateFlow<LiveViewFrameBitmap>,
+    showGrid: Boolean,
+    touchFocusPoint: Pair<Float, Float>?,
+    touchFocusLocked: Boolean?,
+) {
+    val frameState by frameFlow.collectAsStateWithLifecycle()
+    val bitmap = frameState.bitmap ?: return
+    val imageBitmap = remember(bitmap, frameState.sequenceNumber) { bitmap.asImageBitmap() }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = "Camera Live View",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (showGrid || touchFocusPoint != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val scale = min(size.width / bitmap.width.toFloat(), size.height / bitmap.height.toFloat())
+                val drawnW = bitmap.width * scale
+                val drawnH = bitmap.height * scale
+                val left = (size.width - drawnW) / 2f
+                val top = (size.height - drawnH) / 2f
+
+                if (showGrid) {
+                    val lineColor = Color.White.copy(alpha = 0.22f)
+                    val thirdW = drawnW / 3f
+                    val thirdH = drawnH / 3f
+                    drawLine(lineColor, Offset(left + thirdW, top), Offset(left + thirdW, top + drawnH), strokeWidth = 1f)
+                    drawLine(lineColor, Offset(left + thirdW * 2f, top), Offset(left + thirdW * 2f, top + drawnH), strokeWidth = 1f)
+                    drawLine(lineColor, Offset(left, top + thirdH), Offset(left + drawnW, top + thirdH), strokeWidth = 1f)
+                    drawLine(lineColor, Offset(left, top + thirdH * 2f), Offset(left + drawnW, top + thirdH * 2f), strokeWidth = 1f)
+                }
+                touchFocusPoint?.let { (nx, ny) ->
+                    val cx = left + nx * drawnW
+                    val cy = top + ny * drawnH
+                    val boxSize = 44.dp.toPx()
+                    val reticleColor = if (touchFocusLocked == true) {
+                        SonyAlphaPalette.ReadyGreen
+                    } else {
+                        SonyAlphaPalette.AlphaOrange
+                    }
+                    drawRect(
+                        color = reticleColor,
+                        topLeft = Offset(cx - boxSize / 2f, cy - boxSize / 2f),
+                        size = Size(boxSize, boxSize),
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            }
         }
     }
 }

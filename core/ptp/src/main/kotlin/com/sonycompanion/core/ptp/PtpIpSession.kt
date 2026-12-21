@@ -4,12 +4,11 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
-import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
-import com.sonycompanion.core.model.PictureProfilePreset
-import kotlinx.coroutines.Dispatchers
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,9 +41,12 @@ data class WifiPtpConfig(
 class PtpIpSession internal constructor(
     private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
     private val ptpPort: Int = PtpConstants.PTPIP_DEFAULT_PORT,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) {
-    constructor(diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp) :
-        this(diagnosticsSink, PtpConstants.PTPIP_DEFAULT_PORT)
+    constructor(
+        diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ) : this(diagnosticsSink, PtpConstants.PTPIP_DEFAULT_PORT, dispatchers)
 
     private val txCounter = AtomicInteger(1)
     private val sessionMutex = Mutex()
@@ -62,7 +64,7 @@ class PtpIpSession internal constructor(
         val sshSession: Session? = null,
     ) : AutoCloseable {
         val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
-        val cmdOut = cmdSocket.getOutputStream()
+        val cmdOut: OutputStream = cmdSocket.getOutputStream()
         @Volatile
         var eventListener: ((Int) -> Unit)? = null
 
@@ -111,13 +113,13 @@ class PtpIpSession internal constructor(
     suspend fun discoverCameraHost(
         socketFactory: SocketFactory? = null,
         timeoutMs: Int = 2_000,
-    ): String? = PtpIpDiscovery.discoverCameraHost(ptpPort, socketFactory, timeoutMs, diagnosticsSink)
+    ): String? = PtpIpDiscovery.discoverCameraHost(ptpPort, socketFactory, timeoutMs, diagnosticsSink, dispatchers)
 
     suspend fun isHostReachable(
         host: String,
         socketFactory: SocketFactory? = null,
         timeoutMs: Int = 500,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(dispatchers.io) {
         PtpIpDiscovery.isLikelySonyHost(host, ptpPort, socketFactory, timeoutMs)
     }
 
@@ -144,7 +146,7 @@ class PtpIpSession internal constructor(
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
                 trySonySdioHandshake(ip)
-                MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1))
+                MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1, 2))
             } else {
                 val storageIds = fetchStorageIds(ip)
                 val handles = collectAllHandles(ip, storageIds)
@@ -261,164 +263,82 @@ class PtpIpSession internal constructor(
     private fun negotiateSdioHandshake(ip: OpenIpConnection): Int =
         SonySdioProtocol.negotiateHandshake { op, params, _ -> executeCommand(ip, op, params) }
 
-    suspend fun probeContentsProtocol(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun probeContentsProtocol(config: WifiPtpConfig): Result<String> = withContext(dispatchers.io) {
         sessionMutex.withLock {
-            runCatching {
+            runCatchingCancellable {
                 openPtpIpWithRetry(config).use { ip ->
                     activeConnection = ip
-                try {
-                    ensureSessionOpen(ip)
-                    val sb = StringBuilder()
-                    val devInfo = runCatching {
-                        executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
-                    }.getOrNull()
-                    sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
-                    sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
+                    try {
+                        ensureSessionOpen(ip)
+                        val sb = StringBuilder()
+                        val devInfo = runCatching {
+                            executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
+                        }.getOrNull()
+                        sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
+                        sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
 
-                    val s1 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                    val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                    sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
+                        val s1 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                        val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                        sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
 
-                    trySonySdioHandshake(ip)
-                    val ct1 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0)) }.getOrNull()
-                    sb.appendLine("0x9212(2,1,0): code=0x%04X".format(ct1?.responseCode ?: 0))
-                    val s2 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                    val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                    sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
-                    sb.toString().trim()
-                } finally {
-                    closeMediaSessionQuietly(ip)
-                }
-            }
-        }
-        }
-    }
-
-    suspend fun probeCreativeLookProperties(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            runCatching {
-                abortActiveSession()
-                openPtpIp(config).use { ip ->
-                    SonyCreativeLookApplier.probe(ipTransport(ip))
+                        trySonySdioHandshake(ip)
+                        val ct1 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0)) }.getOrNull()
+                        sb.appendLine("0x9212(2,1,0): code=0x%04X".format(ct1?.responseCode ?: 0))
+                        val s2 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                        val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                        sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
+                        sb.toString().trim()
+                    } finally {
+                        closeMediaSessionQuietly(ip)
+                    }
                 }
             }
         }
     }
 
-    suspend fun applyCreativeLookPreset(
+    /**
+     * Opens a transient Wi-Fi PTP/IP session under [sessionMutex] and invokes [block]
+     * against a [SonyRemoteTransport] before closing cleanly.
+     */
+    suspend fun <T> withRemoteTransport(
         config: WifiPtpConfig,
-        preset: CreativeLookPreset,
-        capturePrevious: Boolean = true,
-    ): Result<ApplyPresetResult> = withContext(Dispatchers.IO) {
+        block: (SonyRemoteTransport) -> T,
+    ): Result<T> = withContext(dispatchers.io) {
         sessionMutex.withLock {
-            runCatching {
+            runCatchingCancellable {
                 abortActiveSession()
                 openPtpIp(config).use { ip ->
-                    SonyCreativeLookApplier.applyPreset(ipTransport(ip), preset, capturePrevious)
+                    block(ipTransport(ip))
                 }
             }
         }
     }
-
-    suspend fun resetCreativeLookToDefaults(config: WifiPtpConfig): Result<ApplyPresetResult> =
-        withContext(Dispatchers.IO) {
-            sessionMutex.withLock {
-                runCatching {
-                    abortActiveSession()
-                    openPtpIp(config).use { ip ->
-                        SonyCreativeLookApplier.resetActiveLookToDefaults(ipTransport(ip))
-                    }
-                }
-            }
-        }
-
-    suspend fun readCurrentCreativeLook(config: WifiPtpConfig): Result<CreativeLookPreset> =
-        withContext(Dispatchers.IO) {
-            sessionMutex.withLock {
-                runCatching {
-                    abortActiveSession()
-                    openPtpIp(config).use { ip ->
-                        SonyCreativeLookApplier.readCurrentLook(ipTransport(ip))
-                    }
-                }
-            }
-        }
-
-    suspend fun probeAllExtProperties(config: WifiPtpConfig): Result<String> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            runCatching {
-                abortActiveSession()
-                openPtpIp(config).use { ip ->
-                    SonyPictureProfileApplier.probe(ipTransport(ip))
-                }
-            }
-        }
-    }
-
-    suspend fun applyPictureProfilePreset(
-        config: WifiPtpConfig,
-        preset: PictureProfilePreset,
-        capturePrevious: Boolean = true,
-    ): Result<ApplyPictureProfileResult> = withContext(Dispatchers.IO) {
-        sessionMutex.withLock {
-            runCatching {
-                abortActiveSession()
-                openPtpIp(config).use { ip ->
-                    SonyPictureProfileApplier.applyPreset(ipTransport(ip), preset, capturePrevious)
-                }
-            }
-        }
-    }
-
-    suspend fun resetPictureProfileToOff(config: WifiPtpConfig): Result<ApplyPictureProfileResult> =
-        withContext(Dispatchers.IO) {
-            sessionMutex.withLock {
-                runCatching {
-                    abortActiveSession()
-                    openPtpIp(config).use { ip ->
-                        SonyPictureProfileApplier.resetToOff(ipTransport(ip))
-                    }
-                }
-            }
-        }
-
-    suspend fun readCurrentPictureProfile(config: WifiPtpConfig): Result<PictureProfilePreset> =
-        withContext(Dispatchers.IO) {
-            sessionMutex.withLock {
-                runCatching {
-                    abortActiveSession()
-                    openPtpIp(config).use { ip ->
-                        SonyPictureProfileApplier.readCurrentProfile(ipTransport(ip))
-                    }
-                }
-            }
-        }
 
     /**
      * Immediately commands the Sony camera to exit Wi-Fi Direct / power off its Wi-Fi module
      * over PTP/IP (`SDIO_ControlDeviceB` 0xD308 / 0xD2E8).
      */
     suspend fun turnOffCameraWifi(config: WifiPtpConfig): Result<Unit> =
-        withContext(Dispatchers.IO) {
+        withContext(dispatchers.io) {
             sessionMutex.withLock {
-                runCatching {
+                runCatchingCancellable {
                     abortActiveSession()
                     openPtpIp(config).use { ip ->
-                    ensureSessionOpen(ip)
-                    trySonySdioHandshake(ip)
-                    val pressPayload = byteArrayOf(0x01, 0x00)
-                    sendCommandWithData(
-                        ip,
-                        PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                        intArrayOf(PtpConstants.CTRL_SONY_WIFI_DIRECT_MODE_OFF),
-                        pressPayload,
-                    )
-                    sendCommandWithData(
-                        ip,
-                        PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                        intArrayOf(PtpConstants.CTRL_SONY_WIFI_POWER_OFF),
-                        pressPayload,
-                    )
+                        ensureSessionOpen(ip)
+                        trySonySdioHandshake(ip)
+                        val pressPayload = byteArrayOf(0x01, 0x00)
+                        sendCommandWithData(
+                            ip,
+                            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
+                            intArrayOf(PtpConstants.CTRL_SONY_WIFI_DIRECT_MODE_OFF),
+                            pressPayload,
+                        )
+                        sendCommandWithData(
+                            ip,
+                            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
+                            intArrayOf(PtpConstants.CTRL_SONY_WIFI_POWER_OFF),
+                            pressPayload,
+                        )
                         runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
                         Unit
                     }
@@ -603,7 +523,7 @@ class PtpIpSession internal constructor(
 
         return try {
             val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
-            val cmdOut = cmdSocket.getOutputStream()
+            val cmdOut: OutputStream = cmdSocket.getOutputStream()
 
             val guidBytes = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN).apply {
                 val id = UUID.nameUUIDFromBytes("SonyCompanion".toByteArray())
@@ -713,9 +633,14 @@ class PtpIpSession internal constructor(
         var packetGuard = 0
         while (packetGuard++ < MAX_PACKETS_PER_CMD) {
             val (_, pktType, respPayload) = readPacket(ip.cmdIn)
-            if (pktType == PKT_CMD_RESPONSE) {
-                if (respPayload.size < 2) error("Short PTP/IP CmdResponse")
-                return ByteBuffer.wrap(respPayload, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+            when (pktType) {
+                PKT_CMD_RESPONSE -> {
+                    if (respPayload.size < 2) error("Short PTP/IP CmdResponse")
+                    return ByteBuffer.wrap(respPayload, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                }
+                PKT_EVENT -> dispatchAsyncEvent(ip, respPayload)
+                PKT_PROBE_REQUEST -> sendProbeResponse(ip)
+                PKT_PROBE_RESPONSE -> Unit
             }
         }
         error("PTP/IP response exceeded packet limit ($MAX_PACKETS_PER_CMD)")
@@ -766,10 +691,31 @@ class PtpIpSession internal constructor(
                     if (payload.size < 2) error("Short PTP/IP CmdResponse")
                     return ByteBuffer.wrap(payload, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
                 }
+                PKT_EVENT -> dispatchAsyncEvent(ip, payload)
+                PKT_PROBE_REQUEST -> sendProbeResponse(ip)
+                PKT_PROBE_RESPONSE -> Unit
                 else -> error("Unexpected PTP/IP packet type: $pktType")
             }
         }
         error("PTP/IP stream exceeded packet limit ($MAX_PACKETS_PER_CMD)")
+    }
+
+    private fun dispatchAsyncEvent(ip: OpenIpConnection, payload: ByteArray) {
+        if (payload.size >= 2) {
+            val code = ByteBuffer.wrap(payload, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+            ip.eventListener?.invoke(code)
+        }
+    }
+
+    private fun sendProbeResponse(ip: OpenIpConnection) {
+        val pong = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(8)
+            putInt(PKT_PROBE_RESPONSE)
+        }.array()
+        runCatching {
+            ip.cmdOut.write(pong)
+            ip.cmdOut.flush()
+        }
     }
 
     private fun readPacket(input: DataInputStream): Triple<Int, Int, ByteArray> {
@@ -800,5 +746,7 @@ class PtpIpSession internal constructor(
         private const val PKT_START_DATA = 9
         private const val PKT_DATA = 10
         private const val PKT_END_DATA = 12
+        private const val PKT_PROBE_REQUEST = 13
+        private const val PKT_PROBE_RESPONSE = 14
     }
 }

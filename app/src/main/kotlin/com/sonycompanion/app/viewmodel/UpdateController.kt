@@ -56,7 +56,7 @@ internal class UpdateController(
                     statusText = "Checking GitHub Releases…",
                 )
             }
-            AppUpdater.checkLatestRelease()
+            AppUpdater.checkLatestRelease(dispatchers = host.dispatchers)
                 .onSuccess { release ->
                     val current = BuildConfig.VERSION_NAME
                     if (AppUpdater.isNewerVersion(release.versionName, current)) {
@@ -116,6 +116,7 @@ internal class UpdateController(
             AppUpdater.downloadApk(
                 context = host.app,
                 release = release,
+                dispatchers = host.dispatchers,
                 onProgress = { pct ->
                     _state.update {
                         it.copy(
@@ -160,7 +161,7 @@ internal class UpdateController(
         val release = snapshot.availableRelease ?: return
         val apkFile = snapshot.downloadedApkPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } ?: return
         host.scope.launch {
-            AppUpdater.saveApkToDownloads(host.app, apkFile, release.apkName)
+            AppUpdater.saveApkToDownloads(host.app, apkFile, release.apkName, dispatchers = host.dispatchers)
                 .onSuccess {
                     host.showStatusBanner("Saved ${release.apkName} to Downloads.")
                 }
@@ -230,7 +231,7 @@ internal class UpdateController(
                 statusText = "Preparing installer for ${release.tagName}…",
             )
         }
-        AppUpdater.installApkWithPackageInstaller(host.app, apkFile)
+        AppUpdater.installApkWithPackageInstaller(host.app, apkFile, dispatchers = host.dispatchers)
             .onFailure { err ->
                 // Fallback to ACTION_VIEW if a device OEM restricts PackageInstaller session API
                 AppUpdater.launchLegacyFileProviderInstaller(host.app, apkFile)

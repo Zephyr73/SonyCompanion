@@ -24,6 +24,7 @@ object SonyRemoteTransferParser {
     private const val VIDEO_PARAM_BYTES = 0x4C
     private const val AUDIO_PARAM_BYTES = 0x10
     private const val UMID_BYTES = 32
+    private const val MAX_CONTENT_COUNT = 100_000
 
     private val ptpDateFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss").withZone(ZoneOffset.UTC)
@@ -43,11 +44,11 @@ object SonyRemoteTransferParser {
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         buf.position(LIST_HEADER_BYTES)
         val contentCount = buf.int
-        if (contentCount <= 0) {
+        if (contentCount <= 0 || contentCount > MAX_CONTENT_COUNT) {
             return RemoteTransferPage(emptyList(), 0, 0L)
         }
 
-        val items = ArrayList<CameraMediaItem>(contentCount)
+        val items = ArrayList<CameraMediaItem>(minOf(contentCount, buf.remaining() / 68 + 1))
         var lastCreatedUtcMs = 0L
         var parseError: String? = null
 
@@ -157,7 +158,9 @@ object SonyRemoteTransferParser {
                 // Skip sidecar XML files (e.g., 0xBA82) from the media gallery
                 if (kind == CameraMediaKind.OTHER) continue
 
-                val uniqueHandle = contentId xor (fileId shl 24) xor (slot shl 28)
+                val uniqueHandle = ((slot and 0x03) shl 29) xor
+                    ((fileId and 0x1F) shl 24) xor
+                    (contentId and 0x00FF_FFFF)
                 items.add(
                     CameraMediaItem(
                         objectHandle = uniqueHandle,

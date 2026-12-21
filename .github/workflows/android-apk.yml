@@ -72,7 +72,16 @@ jobs:
         run: ./gradlew :core:model:test testDebugUnitTest --stacktrace --no-daemon
 
       - name: Run Detekt & Android Lint
-        run: ./gradlew detekt :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --stacktrace --no-daemon
+        run: ./gradlew :core:model:detektMain :core:ble:detektDebug :core:ptp:detektDebug :core:database:detektDebug :app:detektDebug :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --stacktrace --no-daemon
+
+      - name: Verify FOSS compliance & empty starter presets
+        run: |
+          if ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon | grep -E "com\.google\.android\.gms|com\.google\.firebase|com\.android\.billingclient"; then
+            echo "::error::Proprietary Google Play / Firebase dependency detected in releaseRuntimeClasspath!"
+            exit 1
+          fi
+          grep -q "includeInApk = false" app/build.gradle.kts
+          grep -q "fun defaults(): List<CreativeLookPreset> = emptyList()" core/database/src/main/kotlin/com/sonycompanion/core/database/SonyCompanionDatabase.kt
 
       - name: Configure release signing (if secrets are set)
         id: signing
@@ -116,6 +125,7 @@ jobs:
             --stacktrace --no-daemon
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk"
+          sha256sum "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk" > "dist/SonyCompanion-v${{ steps.version.outputs.name }}.apk.sha256"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

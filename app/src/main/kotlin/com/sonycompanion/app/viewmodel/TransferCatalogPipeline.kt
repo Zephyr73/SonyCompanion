@@ -7,17 +7,15 @@ import com.sonycompanion.app.SectionScrollAnchor
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toImmutableList
+import com.sonycompanion.core.ptp.MediaComparators
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal data class ComputedTransferCatalog(
-    val filteredItems: ImmutableList<CameraMediaItem>,
-    val sections: ImmutableList<MediaSectionUi>,
-    val scrollAnchors: ImmutableList<SectionScrollAnchor>,
+    val filteredItems: List<CameraMediaItem>,
+    val sections: List<MediaSectionUi>,
+    val scrollAnchors: List<SectionScrollAnchor>,
     val totalGridItems: Int,
 )
 
@@ -25,34 +23,6 @@ internal data class ComputedTransferCatalog(
  * Pure, off-main-thread catalog filter, sort, date-section grouper, and fast-scrollbar anchor builder.
  */
 internal object TransferCatalogPipeline {
-
-    private val descComparator = Comparator<CameraMediaItem> { a, b ->
-        val aDate = a.captureDateRaw
-        val bDate = b.captureDateRaw
-        when {
-            aDate.isNotEmpty() && bDate.isNotEmpty() -> {
-                val cmp = bDate.compareTo(aDate)
-                if (cmp != 0) cmp else b.objectHandle.compareTo(a.objectHandle)
-            }
-            aDate.isNotEmpty() -> -1
-            bDate.isNotEmpty() -> 1
-            else -> b.objectHandle.compareTo(a.objectHandle)
-        }
-    }
-
-    private val ascComparator = Comparator<CameraMediaItem> { a, b ->
-        val aDate = a.captureDateRaw
-        val bDate = b.captureDateRaw
-        when {
-            aDate.isNotEmpty() && bDate.isNotEmpty() -> {
-                val cmp = aDate.compareTo(bDate)
-                if (cmp != 0) cmp else a.objectHandle.compareTo(b.objectHandle)
-            }
-            aDate.isNotEmpty() -> 1
-            bDate.isNotEmpty() -> -1
-            else -> a.objectHandle.compareTo(b.objectHandle)
-        }
-    }
 
     fun compute(
         items: List<CameraMediaItem>,
@@ -63,7 +33,7 @@ internal object TransferCatalogPipeline {
         locale: Locale = Locale.getDefault(),
     ): ComputedTransferCatalog {
         if (items.isEmpty()) {
-            return ComputedTransferCatalog(persistentListOf(), persistentListOf(), persistentListOf(), 0)
+            return ComputedTransferCatalog(emptyList(), emptyList(), emptyList(), 0)
         }
         val dayFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
         val monthFmt = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
@@ -79,7 +49,9 @@ internal object TransferCatalogPipeline {
                 CameraMediaKind.VIDEO -> settings.includeVideos
                 CameraMediaKind.OTHER -> false
             }
-        }.sortedWith(if (sortDescending) descComparator else ascComparator).toImmutableList()
+        }.sortedWith(
+            if (sortDescending) MediaComparators.DESC_CAPTURE else MediaComparators.ASC_CAPTURE,
+        )
 
         val yesterday = today.minusDays(1)
         val parsedDates = HashMap<String, LocalDate?>(filtered.size)
@@ -102,10 +74,10 @@ internal object TransferCatalogPipeline {
         val sections = grouped.map { (title, list) ->
             MediaSectionUi(
                 title = title,
-                items = list.toImmutableList(),
-                handles = list.map { it.objectHandle }.toImmutableList(),
+                items = list,
+                handles = list.map { it.objectHandle },
             )
-        }.toImmutableList()
+        }
 
         val anchors = ArrayList<SectionScrollAnchor>(sections.size)
         var cursor = 0
@@ -120,7 +92,7 @@ internal object TransferCatalogPipeline {
         return ComputedTransferCatalog(
             filteredItems = filtered,
             sections = sections,
-            scrollAnchors = anchors.toImmutableList(),
+            scrollAnchors = anchors,
             totalGridItems = cursor,
         )
     }

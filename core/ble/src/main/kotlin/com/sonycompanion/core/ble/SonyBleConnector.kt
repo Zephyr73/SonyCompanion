@@ -15,12 +15,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
+import com.sonycompanion.core.ble.BleCredentialParser.toHexPreview
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -31,8 +34,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,11 +79,12 @@ data class BleConnectionState(
 class SonyBleConnector(
     private val context: Context,
     private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) {
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter = bluetoothManager?.adapter
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val gattQueue = BleGattQueue()
     private val gattLifecycleLock = Any()
 
@@ -97,7 +102,8 @@ class SonyBleConnector(
     private var requireTimezoneAndDst: Boolean = true
     private val isGpsWriteInFlight = AtomicBoolean(false)
     private val sessionLogLines = mutableListOf<String>()
-    private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val logTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+        .withZone(ZoneId.systemDefault())
 
     private val _state = MutableStateFlow(BleConnectionState())
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
@@ -133,13 +139,13 @@ class SonyBleConnector(
 
     init {
         val filter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // ACTION_BOND_STATE_CHANGED is a system Bluetooth broadcast; RECEIVER_EXPORTED is required on API 33+.
-            context.registerReceiver(bondReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(bondReceiver, filter)
-        }
+        // ACTION_BOND_STATE_CHANGED is a system Bluetooth broadcast; RECEIVER_EXPORTED is required on API 33+.
+        ContextCompat.registerReceiver(
+            context,
+            bondReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED,
+        )
     }
 
     fun release() {
@@ -208,8 +214,8 @@ class SonyBleConnector(
                 }
                 connectGattInternal(device, autoConnect = false)
 
-                val deadline = System.currentTimeMillis() + attemptTimeoutMs
-                while (isActive && System.currentTimeMillis() < deadline) {
+                val deadline = SystemClock.elapsedRealtime() + attemptTimeoutMs
+                while (isActive && SystemClock.elapsedRealtime() < deadline) {
                     if (_state.value.isConnected) return@launch
                     if (_state.value.connectedAddress != device.address) return@launch
                     delay(200L)
@@ -240,7 +246,7 @@ class SonyBleConnector(
         bondWatchJob?.cancel()
         bondWatchJob = scope.launch {
             var sawBonding = device.bondState == BluetoothDevice.BOND_BONDING
-            repeat(120) {
+            repeat(120) { _ ->
                 delay(400L)
                 if (!isActive || _state.value.connectedAddress != device.address) return@launch
                 val currentBond = runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
@@ -351,7 +357,7 @@ class SonyBleConnector(
                         it.copy(
                             lastGpsWriteEpochMs = System.currentTimeMillis(),
                             gpsWriteCount = it.gpsWriteCount + 1,
-                            statusMessage = "GPS packet ACKed (${it.lastCoordinatesText ?: ""})",
+                            statusMessage = "GPS packet ACKed (${it.lastCoordinatesText.orEmpty()})",
                         )
                     }
                 } else if (status != null) {
@@ -434,9 +440,9 @@ class SonyBleConnector(
 
             // Wait for camera AP to boot: check CC09 state (Launched = 2) with bounded polling.
             _state.update { it.copy(wakeStatusText = "Waiting for camera Wi-Fi hotspot to start…") }
-            val deadline = System.currentTimeMillis() + (timeoutMs - 3_500L).coerceAtLeast(4_000L)
+            val deadline = SystemClock.elapsedRealtime() + (timeoutMs - 3_500L).coerceAtLeast(4_000L)
             var waitedOnce = false
-            while (System.currentTimeMillis() < deadline) {
+            while (SystemClock.elapsedRealtime() < deadline) {
                 if (_state.value.wifiModuleState == 2) break
                 delay(900L)
                 waitedOnce = true
@@ -624,6 +630,9 @@ class SonyBleConnector(
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                    synchronized(gattLifecycleLock) {
+                        if (gatt !== activeGatt) return
+                    }
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         _state.update { it.copy(statusMessage = "Service discovery failed ($status)") }
                         return
@@ -865,9 +874,11 @@ class SonyBleConnector(
     }
 
     private fun appendWakeLog(line: String, severity: DiagSeverity = DiagSeverity.PROTO) {
-        Log.d("SonyBleConnector", line)
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, line)
+        }
         diagnosticsSink.record(DiagChannel.BLE, severity, "GATT", line)
-        val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
+        val ts = logTimeFormatter.format(Instant.now())
         val entry = "[$ts] $line"
         val joined: String
         synchronized(sessionLogLines) {
@@ -900,55 +911,23 @@ class SonyBleConnector(
          * Sony CC06/CC07/CC0A characteristics return `[header(3B), ASCII...]` (e.g. `[01, 00, len, ...]`
          * or `[len, 00, 00, ...]`). Falls back to decoding from index 0 if bytes already start with printable ASCII.
          */
-        fun parseSonyCredentialString(bytes: ByteArray): String {
-            if (bytes.isEmpty()) return ""
-            val has3BytePrefix = bytes.size > 3 &&
-                ((bytes[0].toInt() and 0xFF) < 0x20 || (bytes[1].toInt() and 0xFF) < 0x20)
-            val slice = if (has3BytePrefix) bytes.copyOfRange(3, bytes.size) else bytes
-            val nullIdx = slice.indexOf(0.toByte())
-            val trimmed = if (nullIdx >= 0) slice.copyOf(nullIdx) else slice
-            return trimmed.toString(Charsets.UTF_8).trim()
-        }
+        fun parseSonyCredentialString(bytes: ByteArray): String =
+            BleCredentialParser.parseSonyCredentialString(bytes)
 
-        fun parseBssid(bytes: ByteArray): String? {
-            if (bytes.size == 6 && bytes.any { (it.toInt() and 0xFF) < 0x20 }) {
-                return bytes.joinToString(":") { "%02X".format(it) }
-            }
-            val text = bytes.toString(Charsets.UTF_8).trimEnd('\u0000').trim()
-            return text.takeIf { it.length >= 11 }
-        }
+        fun parseBssid(bytes: ByteArray): String? =
+            BleCredentialParser.parseBssid(bytes)
 
         /**
          * Parses Sony CC09 camera status TLV tuples for Tag 0x0001 (Wi-Fi status):
          * 0 = Terminated, 1 = Launching, 2 = Launched, 3 = Terminating.
          */
-        fun extractCc09WifiStatus(bytes: ByteArray): Int? {
-            if (bytes.size < 4) return null
-            var i = if ((bytes[0].toInt() and 0xFF) == bytes.size || (bytes[0].toInt() and 0xFF) == bytes.size - 1) 1 else 0
-            while (i + 3 < bytes.size) {
-                val tag = ((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)
-                val len = bytes[i + 2].toInt() and 0xFF
-                if (len in 1..4 && i + 3 + len <= bytes.size) {
-                    if (tag == 0x0001) {
-                        return bytes[i + 3].toInt() and 0xFF
-                    }
-                    i += 3 + len
-                } else {
-                    break
-                }
-            }
-            return null
-        }
+        fun extractCc09WifiStatus(bytes: ByteArray): Int? =
+            BleCredentialParser.extractCc09WifiStatus(bytes)
 
+        private const val TAG = "SonyBleConnector"
         private const val MAX_LOG_LINES = 300
 
-        private fun formatGattStatus(status: Int?): String {
-            return if (status == null) "timeout" else "0x%02X(%d)".format(status, status)
-        }
-
-        private fun ByteArray.toHexPreview(limit: Int = 24): String {
-            val head = take(limit).joinToString(" ") { "%02X".format(it) }
-            return if (size > limit) "$head …(+${size - limit})" else head
-        }
+        private fun formatGattStatus(status: Int?): String =
+            BleCredentialParser.formatGattStatus(status)
     }
 }

@@ -14,7 +14,8 @@ import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import kotlinx.coroutines.Dispatchers
+import com.sonycompanion.core.model.AppDispatchers
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,6 +41,7 @@ data class ReleaseInfo(
     val apkUrl: String,
     val apkSizeBytes: Long = -1L,
     val releaseNotes: String = "",
+    val sha256Url: String? = null,
 )
 
 sealed interface ApkInstallCompatibility {
@@ -83,8 +85,9 @@ object AppUpdater {
 
     suspend fun checkLatestRelease(
         repoSlug: String = BuildConfig.GITHUB_OWNER_REPO,
-    ): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
-        runCatching {
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ): Result<ReleaseInfo> = withContext(dispatchers.io) {
+        runCatchingCancellable {
             val apiUrl = "https://api.github.com/repos/$repoSlug/releases/latest"
             val conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
                 requestMethod = "GET"
@@ -120,15 +123,17 @@ object AppUpdater {
         var apkName: String? = null
         var apkUrl: String? = null
         var apkSize = -1L
+        var sha256Url: String? = null
         for (element in assets) {
             val asset = element.jsonObject
             val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (name.endsWith(".apk", ignoreCase = true) && isTrustedGithubUrl(url)) {
+            if (name.endsWith(".apk", ignoreCase = true) && isTrustedGithubUrl(url) && apkUrl == null) {
                 apkName = name
                 apkUrl = url
                 apkSize = asset["size"]?.jsonPrimitive?.longOrNull ?: -1L
-                break
+            } else if (name.endsWith(".apk.sha256", ignoreCase = true) && isTrustedGithubUrl(url) && sha256Url == null) {
+                sha256Url = url
             }
         }
         if (apkName == null || apkUrl == null) {
@@ -141,6 +146,7 @@ object AppUpdater {
             apkUrl = apkUrl,
             apkSizeBytes = apkSize,
             releaseNotes = releaseNotes,
+            sha256Url = sha256Url,
         )
     }
 
@@ -156,15 +162,18 @@ object AppUpdater {
     suspend fun downloadApk(
         context: Context,
         release: ReleaseInfo,
+        dispatchers: AppDispatchers = AppDispatchers.default(),
         onProgress: (percent: Int?) -> Unit,
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<File> = withContext(dispatchers.io) {
+        runCatchingCancellable {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val safeVer = release.versionName.replace(Regex("[^0-9A-Za-z._-]"), "_")
             val partFile = File(updatesDir, "SonyCompanion-$safeVer.apk.part")
             val finalFile = File(updatesDir, "SonyCompanion-$safeVer.apk")
             partFile.delete()
 
+            val expectedSha = release.sha256Url?.let { fetchExpectedSha256(it) }
+            val digest = MessageDigest.getInstance("SHA-256")
             val conn = openHttpsWithRedirects(release.apkUrl)
             try {
                 val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
@@ -178,6 +187,7 @@ object AppUpdater {
                             if (read < 0) break
                             if (read > 0) {
                                 output.write(buf, 0, read)
+                                digest.update(buf, 0, read)
                                 downloaded += read
                                 if (total > 0L) {
                                     onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
@@ -193,6 +203,12 @@ object AppUpdater {
                 }
                 if (release.apkSizeBytes > 0L && downloaded != release.apkSizeBytes) {
                     error("Incomplete download ($downloaded / ${release.apkSizeBytes} bytes)")
+                }
+                if (expectedSha != null) {
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        error("APK SHA-256 checksum mismatch (expected $expectedSha, got $actualSha)")
+                    }
                 }
             } catch (t: Throwable) {
                 partFile.delete()
@@ -279,8 +295,9 @@ object AppUpdater {
     suspend fun installApkWithPackageInstaller(
         context: Context,
         apkFile: File,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ): Result<Unit> = withContext(dispatchers.io) {
+        runCatchingCancellable {
             if (!apkFile.exists() || apkFile.length() <= 0L) {
                 error("Update APK missing on disk")
             }
@@ -332,9 +349,13 @@ object AppUpdater {
         context.startActivity(installIntent)
     }
 
-    suspend fun saveApkToDownloads(context: Context, apkFile: File, displayName: String): Result<Uri> =
-        withContext(Dispatchers.IO) {
-            runCatching {
+    suspend fun saveApkToDownloads(
+        context: Context,
+        apkFile: File,
+        displayName: String,
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ): Result<Uri> = withContext(dispatchers.io) {
+            runCatchingCancellable {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -402,6 +423,19 @@ object AppUpdater {
         }.toSet()
     }
 
+    private fun fetchExpectedSha256(shaUrl: String): String? {
+        val conn = openHttpsWithRedirects(shaUrl)
+        return try {
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            extractSha256Hex(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun extractSha256Hex(checksumText: String): String? =
+        Regex("\\b([0-9a-fA-F]{64})\\b").find(checksumText)?.groupValues?.getOrNull(1)?.lowercase()
+
     private fun openHttpsWithRedirects(startUrl: String, maxHops: Int = 5): HttpsURLConnection {
         var currentUrl = startUrl
         repeat(maxHops) {
@@ -419,7 +453,7 @@ object AppUpdater {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) error("Redirect without Location header")
-                currentUrl = loc
+                currentUrl = URI(currentUrl).resolve(loc).toString()
             } else if (code in 200..299) {
                 return conn
             } else {

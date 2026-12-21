@@ -144,7 +144,11 @@ internal fun LandscapeLiveViewLayout(
                     contentPadding = PaddingValues(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(activePickerItem.options, key = { it.rawValue }) { opt ->
+                    items(
+                        items = activePickerItem.options,
+                        key = { it.rawValue },
+                        contentType = { "prop_option" },
+                    ) { opt ->
                         val isCur = opt.rawValue == activePickerItem.currentValue
                         Box(
                             modifier = Modifier

@@ -5,10 +5,14 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
-import kotlinx.coroutines.Dispatchers
+import com.sonycompanion.core.model.AppDispatchers
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
-import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -23,9 +27,10 @@ object MediaStoreSaver {
     suspend fun saveWithStream(
         context: Context,
         item: CameraMediaItem,
+        dispatchers: AppDispatchers = AppDispatchers.default(),
         writeToStream: suspend (OutputStream) -> Unit,
-    ): Result<Uri> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<Uri> = withContext(dispatchers.io) {
+        runCatchingCancellable {
             saveWithStreamInternal(context, item) { out -> writeToStream(out) }
         }
     }
@@ -125,7 +130,10 @@ object MediaStoreSaver {
      * Queries MediaStore for filenames already saved in Pictures/Imports and Movies/Imports
      * so the gallery can display an imported badge.
      */
-    suspend fun queryImportedFilenames(context: Context): Set<String> = withContext(Dispatchers.IO) {
+    suspend fun queryImportedFilenames(
+        context: Context,
+        dispatchers: AppDispatchers = AppDispatchers.default(),
+    ): Set<String> = withContext(dispatchers.io) {
         val result = HashSet<String>()
         val resolver = context.contentResolver
         val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
@@ -155,18 +163,30 @@ object MediaStoreSaver {
         result
     }
 
+    private val dateTimeFormats = listOf(
+        DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.US),
+        DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.US),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss", Locale.US),
+    )
+
     private fun parseCaptureEpochMs(raw: String): Long? {
         if (raw.length < 8) return null
         val cleaned = raw.trim()
-        val formats = listOf("yyyyMMdd'T'HHmmss", "yyyyMMddHHmmss", "yyyy-MM-dd'T'HH:mm:ss")
-        for (pattern in formats) {
-            val parsed = runCatching {
-                SimpleDateFormat(pattern, Locale.US).parse(cleaned.take(pattern.replace("'", "").length))
-            }.getOrNull()
-            if (parsed != null) return parsed.time
+        val zone = ZoneId.systemDefault()
+        for (formatter in dateTimeFormats) {
+            val sampleLen = if (formatter === dateTimeFormats[0]) 15 else if (formatter === dateTimeFormats[1]) 14 else 19
+            if (cleaned.length >= sampleLen) {
+                val parsed = runCatching {
+                    LocalDateTime.parse(cleaned.take(sampleLen), formatter).atZone(zone).toInstant().toEpochMilli()
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
         }
         return runCatching {
-            SimpleDateFormat("yyyyMMdd", Locale.US).parse(cleaned.substring(0, 8))?.time
+            LocalDate.parse(cleaned.substring(0, 8), DateTimeFormatter.BASIC_ISO_DATE)
+                .atStartOfDay(zone)
+                .toInstant()
+                .toEpochMilli()
         }.getOrNull()
     }
 

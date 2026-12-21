@@ -106,4 +106,25 @@ class SonyRemotePropCodecTest {
         val packedCenter = ByteBuffer.wrap(center).order(ByteOrder.LITTLE_ENDIAN).int
         assertEquals((320 shl 16) or 240, packedCenter)
     }
+
+    @Test
+    fun `isRecordingActive handles legacy 0-1 and newer 1-2 Sony 0xD21F enums`() {
+        val legacyIdle = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_SONY_RECORDING_STATE,
+            dataType = SonyExtPropParser.DTC_UINT16,
+            getSet = 0,
+            isEnabled = 1,
+            currentValue = 0L,
+            enumValues = listOf(0L, 1L),
+        )
+        assertFalse(SonyRemotePropCodec.isRecordingActive(legacyIdle))
+        assertTrue(SonyRemotePropCodec.isRecordingActive(legacyIdle.copy(currentValue = 1L)))
+
+        val a6700Idle = legacyIdle.copy(currentValue = 1L, enumValues = listOf(1L, 2L))
+        assertFalse(SonyRemotePropCodec.isRecordingActive(a6700Idle))
+        assertTrue(SonyRemotePropCodec.isRecordingActive(a6700Idle.copy(currentValue = 2L)))
+
+        assertTrue(SonyRemotePropCodec.isRecordingActive(null, fallback = true))
+        assertFalse(SonyRemotePropCodec.isRecordingActive(null, fallback = false))
+    }
 }

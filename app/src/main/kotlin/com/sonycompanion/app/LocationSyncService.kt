@@ -17,8 +17,8 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.sonycompanion.core.model.AppDispatchers
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
  */
 class LocationSyncService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + AppDispatchers.default().main)
     private var stateJob: Job? = null
     private var periodicJob: Job? = null
     private var lastLocation: Location? = null
@@ -89,7 +89,11 @@ class LocationSyncService : Service() {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
         }
 
-        startForegroundCompat(buildNotification("Connecting to $cameraName…"))
+        if (!startForegroundCompat(buildNotification("Connecting to $cameraName…"))) {
+            stopLocationUpdates()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         var connectStarted = connector.state.value.connectedAddress != null
         if (cameraAddress != null && connector.state.value.connectedAddress != cameraAddress) {
@@ -175,14 +179,21 @@ class LocationSyncService : Service() {
 
     private fun hasLocationPermission(): Boolean = AppPermissions.hasAnyLocationPermission(this)
 
-    private fun startForegroundCompat(notification: Notification) {
-        val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        val serviceType = if (gpsEnabled && hasLocationPermission()) {
-            baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-        } else {
-            baseType
+    private fun startForegroundCompat(notification: Notification): Boolean {
+        val hasBlePerm = AppPermissions.hasBleConnectPermission(this)
+        val hasLocPerm = gpsEnabled && hasLocationPermission()
+        var serviceType = 0
+        if (hasBlePerm) {
+            serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        if (hasLocPerm) {
+            serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
+        if (serviceType == 0) {
+            return false
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        return true
     }
 
     @SuppressLint("MissingPermission")
@@ -279,6 +290,8 @@ class LocationSyncService : Service() {
             .setContentTitle("SonyCompanion GPS")
             .setContentText(contentText)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect", stopIntent)
             .build()

@@ -1,6 +1,7 @@
 package com.sonycompanion.app
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -94,17 +95,22 @@ fun TransferScreen(
     onDownloadSingle: (CameraMediaItem) -> Unit,
     onVisibleHandlesChanged: (List<Int>) -> Unit = {},
 ) {
-    var showMethodDialog by remember { mutableStateOf(false) }
-    var connectionWarning by remember { mutableStateOf<TransferConnectionWarning?>(null) }
+    var showMethodDialog by rememberSaveable { mutableStateOf(false) }
+    var connectionWarning by rememberSaveable { mutableStateOf<TransferConnectionWarning?>(null) }
     var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
     var selectMode by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
     val isMultiSelect = selectMode || state.selectedHandles.isNotEmpty()
 
-    BackHandler(enabled = isMultiSelect) {
-        selectMode = false
-        onClearSelection()
+    PredictiveBackHandler(enabled = isMultiSelect) { progress ->
+        try {
+            progress.collect { }
+            selectMode = false
+            onClearSelection()
+        } catch (_: CancellationException) {
+            // System predictive back cancelled by user
+        }
     }
 
     val filteredItems = state.filteredItems
@@ -335,6 +341,7 @@ fun TransferScreen(
 
                         item(
                             key = "hdr-${section.title}",
+                            contentType = "section_header",
                             span = { GridItemSpan(maxLineSpan) },
                         ) {
                             Row(
@@ -368,14 +375,18 @@ fun TransferScreen(
                             }
                         }
 
-                        items(section.items, key = { it.objectHandle }) { item ->
+                        items(
+                            items = section.items,
+                            key = { it.objectHandle },
+                            contentType = { "media_tile" },
+                        ) { item ->
                             val isImported = remember(item.filename, item.objectHandle, state.importedFilenames) {
                                 MediaStoreSaver.sanitizeFilename(item.filename, item.objectHandle).lowercase() in state.importedFilenames
                             }
                             MediaThumbTile(
                                 item = item,
                                 bitmapStore = bitmapStore,
-                                selected = item.objectHandle in state.selectedHandles,
+                                selectedProvider = { item.objectHandle in state.selectedHandles },
                                 isMultiSelect = isMultiSelect,
                                 isImported = isImported,
                                 compact = state.groupBy != MediaGroupBy.DAY,
@@ -545,7 +556,7 @@ fun TransferScreen(
                     AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
                     Spacer(modifier = Modifier.width(8.dp))
                     AlphaButton(
-                        text = "Go to Camera",
+                        text = "Go to Connect",
                         primary = true,
                         onClick = {
                             connectionWarning = null
@@ -556,7 +567,7 @@ fun TransferScreen(
             },
         ) {
             Text(
-                text = "Connect to your camera over Wi-Fi on the Camera tab first before scanning the SD card wirelessly.",
+                text = "Connect to your camera over Wi-Fi on the Connect tab first before scanning the SD card wirelessly.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextPrimary,
                 modifier = Modifier.padding(16.dp),
@@ -581,13 +592,14 @@ fun TransferScreen(
 private fun MediaThumbTile(
     item: CameraMediaItem,
     bitmapStore: MediaBitmapStore,
-    selected: Boolean,
+    selectedProvider: () -> Boolean,
     isMultiSelect: Boolean,
     isImported: Boolean,
     compact: Boolean,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
+    val selected = selectedProvider()
     val thumbBitmap by produceState<ImageBitmap?>(
         initialValue = bitmapStore.peekGridThumbnail(item.objectHandle),
         key1 = item.objectHandle,

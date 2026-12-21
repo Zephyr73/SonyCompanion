@@ -7,8 +7,8 @@ import com.sonycompanion.app.ConnectionUiState
 import com.sonycompanion.app.ImportFormatPreference
 import com.sonycompanion.app.SecretPrefsCipher
 import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.ptp.PtpConstants
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
@@ -29,6 +29,7 @@ interface CameraPreferencesStore {
 
 class AndroidCameraPreferencesStore(
     context: Context,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) : CameraPreferencesStore {
 
     private val prefs: SharedPreferences =
@@ -69,12 +70,12 @@ class AndroidCameraPreferencesStore(
         prefs.edit { putInt(KEY_STARTER_VERSION, version) }
     }
 
-    override suspend fun loadTransferSettings(): TransferSettings = withContext(Dispatchers.IO) {
+    override suspend fun loadTransferSettings(): TransferSettings = withContext(dispatchers.io) {
         val formatName = prefs.getString(KEY_IMPORT_FORMAT, ImportFormatPreference.JPEG_AND_RAW.name)
         val format = ImportFormatPreference.entries.firstOrNull { it.name == formatName }
             ?: ImportFormatPreference.JPEG_AND_RAW
-        val rawWifiPw = prefs.getString(KEY_WIFI_PASSWORD, "") ?: ""
-        val rawSshPw = prefs.getString(KEY_SSH_PASSWORD, "") ?: ""
+        val rawWifiPw = prefs.getString(KEY_WIFI_PASSWORD, "").orEmpty()
+        val rawSshPw = prefs.getString(KEY_SSH_PASSWORD, "").orEmpty()
         val wifiPw = SecretPrefsCipher.decrypt(rawWifiPw)
         val sshPw = SecretPrefsCipher.decrypt(rawSshPw)
 
@@ -91,17 +92,17 @@ class AndroidCameraPreferencesStore(
         TransferSettings(
             importFormat = format,
             includeVideos = prefs.getBoolean(KEY_INCLUDE_VIDEOS, true),
-            wifiSsid = prefs.getString(KEY_WIFI_SSID, "") ?: "",
+            wifiSsid = prefs.getString(KEY_WIFI_SSID, "").orEmpty(),
             wifiPassword = wifiPw,
             wifiHostIp = prefs.getString(KEY_WIFI_HOST_IP, PtpConstants.DEFAULT_CAMERA_DIRECT_IP)
                 ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
             useAccessAuthenSsh = prefs.getBoolean(KEY_USE_ACCESS_AUTHEN, true),
-            sshUsername = prefs.getString(KEY_SSH_USERNAME, "") ?: "",
+            sshUsername = prefs.getString(KEY_SSH_USERNAME, "").orEmpty(),
             sshPassword = sshPw,
         )
     }
 
-    override suspend fun saveTransferSettings(settings: TransferSettings) = withContext(Dispatchers.IO) {
+    override suspend fun saveTransferSettings(settings: TransferSettings) = withContext(dispatchers.io) {
         val encWifi = SecretPrefsCipher.encrypt(settings.wifiPassword)
         val encSsh = SecretPrefsCipher.encrypt(settings.sshPassword)
         prefs.edit {

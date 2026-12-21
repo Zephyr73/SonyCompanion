@@ -21,6 +21,8 @@ class SonyCompanionApp : Application() {
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
                     .detectNetwork()
                     .penaltyLog()
                     .build(),
@@ -36,12 +38,5 @@ class SonyCompanionApp : Application() {
             )
         }
         container = AppContainer(this)
-    }
-
-    override fun onTerminate() {
-        super.onTerminate()
-        if (::container.isInitialized) {
-            container.bleConnector.release()
-        }
     }
 }

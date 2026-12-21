@@ -159,4 +159,24 @@ class PtpParsersTest {
         assertArrayEquals(byteArrayOf((-4).toByte()), SonyExtPropParser.encodeValue(SonyExtPropParser.DTC_INT8, -4))
         assertArrayEquals(byteArrayOf(0x12, 0x80.toByte()), SonyExtPropParser.encodeValue(SonyExtPropParser.DTC_UINT16, 0x8012))
     }
+
+    @Test
+    fun `SonyExtPropParser bounds malformed oversized enum counts safely`() {
+        val out = ByteArrayOutputStream()
+        out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putInt(0).array())
+        out.write(
+            ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(PtpConstants.DPC_WHITE_BALANCE.toShort())
+                putShort(SonyExtPropParser.DTC_UINT16.toShort())
+                put(1); put(1)
+                putShort(0x0002)
+                putShort(0x0002)
+                put(2) // formFlag = enum, followed by truncated/absent count
+            }.array(),
+        )
+        // Must not throw or OOM even if count claims 65535 on 2 bytes
+        out.write(byteArrayOf(0xFF.toByte(), 0xFF.toByte()))
+        val parsed = SonyExtPropParser.parseAll(out.toByteArray())
+        assertTrue(parsed.size <= 1)
+    }
 }

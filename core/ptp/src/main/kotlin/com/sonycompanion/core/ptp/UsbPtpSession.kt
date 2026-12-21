@@ -7,12 +7,13 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
-import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
-import com.sonycompanion.core.model.PictureProfilePreset
-import kotlinx.coroutines.Dispatchers
+import com.sonycompanion.core.model.runCatchingCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -50,9 +51,11 @@ data class CameraMediaItem(
 class UsbPtpSession(
     private val context: Context,
     private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+    private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) {
 
     private val txCounter = AtomicInteger(1)
+    private val sessionMutex = Mutex()
 
     private class OpenConnection(
         val conn: UsbDeviceConnection,
@@ -169,7 +172,7 @@ class UsbPtpSession(
                 SonySdioProtocol.openSdioHandshake(
                     execute = { op, params, expectOut -> executeCommand(usb, op, params, expectOut) },
                 )
-                MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1))
+                MediaSessionSource.RemoteTransfer(devInfo, slots = listOf(1, 2))
             } else {
                 val storageIds = fetchStorageIdsForMedia(usb, devInfo)
                 val handles = mutableListOf<Int>()
@@ -283,36 +286,38 @@ class UsbPtpSession(
     /**
      * Diagnostic probe for USB storage / contents transfer capabilities across MTP and PC Remote modes.
      */
-    suspend fun probeContentsProtocol(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                ensureSessionOpen(usb)
-                val sb = StringBuilder()
-                val devInfo = fetchDeviceInfo(usb)
-                sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
-                sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
+    suspend fun probeContentsProtocol(device: UsbDevice): Result<String> = withContext(dispatchers.io) {
+        sessionMutex.withLock {
+            runCatchingCancellable {
+                openSonyUsb(device).use { usb ->
+                    ensureSessionOpen(usb)
+                    val sb = StringBuilder()
+                    val devInfo = fetchDeviceInfo(usb)
+                    sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
+                    sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
 
-                val s1 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
+                    val s1 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                    val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                    sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
 
-                var activeIds = ids1
-                if (devInfo?.supportsSonySdio == true) {
-                    prepareSonyMediaMode(usb)
-                    val s2 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                    val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                    sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
-                    if (ids2.isNotEmpty()) activeIds = ids2
-                }
-                if (activeIds.isNotEmpty()) {
-                    val handles = collectStorageHandles(usb, activeIds.first())
-                    sb.appendLine("Handles(0x%08X): count=${handles.size}".format(activeIds.first()))
-                    handles.lastOrNull()?.let { h ->
-                        val th = runCatching { executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(h)) }.getOrNull()
-                        sb.appendLine("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
+                    var activeIds = ids1
+                    if (devInfo?.supportsSonySdio == true) {
+                        prepareSonyMediaMode(usb)
+                        val s2 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                        val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                        sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
+                        if (ids2.isNotEmpty()) activeIds = ids2
                     }
+                    if (activeIds.isNotEmpty()) {
+                        val handles = collectStorageHandles(usb, activeIds.first())
+                        sb.appendLine("Handles(0x%08X): count=${handles.size}".format(activeIds.first()))
+                        handles.lastOrNull()?.let { h ->
+                            val th = runCatching { executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(h)) }.getOrNull()
+                            sb.appendLine("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
+                        }
+                    }
+                    sb.toString().trim()
                 }
-                sb.toString().trim()
             }
         }
     }
@@ -375,110 +380,53 @@ class UsbPtpSession(
     /**
      * Probes Sony PC Remote mode (0x9201 -> 0x9202 -> 0x9209) to dump supported extended property IDs.
      */
-    suspend fun probePcRemoteProperties(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                ensureSessionOpen(usb)
-                val sb = StringBuilder()
+    suspend fun probePcRemoteProperties(device: UsbDevice): Result<String> = withContext(dispatchers.io) {
+        sessionMutex.withLock {
+            runCatchingCancellable {
+                openSonyUsb(device).use { usb ->
+                    ensureSessionOpen(usb)
+                    val sb = StringBuilder()
 
-                val c1 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false)
-                sb.appendLine("SDIO_Connect(1): code=0x%04X".format(c1.responseCode))
-                val c2 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false)
-                sb.appendLine("SDIO_Connect(2): code=0x%04X".format(c2.responseCode))
+                    val c1 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(1, 0, 0), expectDataOut = false)
+                    sb.appendLine("SDIO_Connect(1): code=0x%04X".format(c1.responseCode))
+                    val c2 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(2, 0, 0), expectDataOut = false)
+                    sb.appendLine("SDIO_Connect(2): code=0x%04X".format(c2.responseCode))
 
-                val extInfo = executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C))
-                sb.appendLine("SDIO_GetExtDeviceInfo: code=0x%04X, bytes=${extInfo.data?.size ?: 0}".format(extInfo.responseCode))
+                    val extInfo = executeCommand(usb, PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO, intArrayOf(0x012C))
+                    sb.appendLine("SDIO_GetExtDeviceInfo: code=0x%04X, bytes=${extInfo.data?.size ?: 0}".format(extInfo.responseCode))
 
-                val c3 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false)
-                sb.appendLine("SDIO_Connect(3): code=0x%04X".format(c3.responseCode))
+                    val c3 = executeCommand(usb, PtpConstants.OP_SONY_SDIO_CONNECT, intArrayOf(3, 0, 0), expectDataOut = false)
+                    sb.appendLine("SDIO_Connect(3): code=0x%04X".format(c3.responseCode))
 
-                val propResp = executeCommand(usb, PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO)
-                val raw = propResp.data
-                sb.appendLine("GetAllExtDevicePropInfo: code=0x%04X, bytes=${raw?.size ?: 0}".format(propResp.responseCode))
-                if (raw != null && raw.size > 8) {
-                    val props = SonyExtPropParser.parseAll(raw)
-                    sb.appendLine(SonyPictureProfileApplier.formatFullPropDump(props))
+                    val propResp = executeCommand(usb, PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO)
+                    val raw = propResp.data
+                    sb.appendLine("GetAllExtDevicePropInfo: code=0x%04X, bytes=${raw?.size ?: 0}".format(propResp.responseCode))
+                    if (raw != null && raw.size > 8) {
+                        val props = SonyExtPropParser.parseAll(raw)
+                        sb.appendLine(SonyPictureProfileApplier.formatFullPropDump(props))
+                    }
+                    sb.toString().trim()
                 }
-                sb.toString().trim()
             }
         }
     }
 
-    suspend fun probeCreativeLookProperties(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                SonyCreativeLookApplier.probe(usbTransport(usb))
-            }
-        }
-    }
-
-    suspend fun applyCreativeLookPreset(
+    /**
+     * Opens a transient USB PTP session under [sessionMutex] and invokes [block]
+     * against a [SonyRemoteTransport] before releasing the USB interface.
+     */
+    suspend fun <T> withRemoteTransport(
         device: UsbDevice,
-        preset: CreativeLookPreset,
-        capturePrevious: Boolean = true,
-    ): Result<ApplyPresetResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                SonyCreativeLookApplier.applyPreset(usbTransport(usb), preset, capturePrevious)
+        block: (SonyRemoteTransport) -> T,
+    ): Result<T> = withContext(dispatchers.io) {
+        sessionMutex.withLock {
+            runCatchingCancellable {
+                openSonyUsb(device).use { usb ->
+                    block(usbTransport(usb))
+                }
             }
         }
     }
-
-    suspend fun resetCreativeLookToDefaults(device: UsbDevice): Result<ApplyPresetResult> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                openSonyUsb(device).use { usb ->
-                    SonyCreativeLookApplier.resetActiveLookToDefaults(usbTransport(usb))
-                }
-            }
-        }
-
-    suspend fun readCurrentCreativeLook(device: UsbDevice): Result<CreativeLookPreset> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                openSonyUsb(device).use { usb ->
-                    SonyCreativeLookApplier.readCurrentLook(usbTransport(usb))
-                }
-            }
-        }
-
-    suspend fun probePictureProfileProperties(device: UsbDevice): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                SonyPictureProfileApplier.probe(usbTransport(usb))
-            }
-        }
-    }
-
-    suspend fun applyPictureProfilePreset(
-        device: UsbDevice,
-        preset: PictureProfilePreset,
-        capturePrevious: Boolean = true,
-    ): Result<ApplyPictureProfileResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            openSonyUsb(device).use { usb ->
-                SonyPictureProfileApplier.applyPreset(usbTransport(usb), preset, capturePrevious)
-            }
-        }
-    }
-
-    suspend fun resetPictureProfileToOff(device: UsbDevice): Result<ApplyPictureProfileResult> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                openSonyUsb(device).use { usb ->
-                    SonyPictureProfileApplier.resetToOff(usbTransport(usb))
-                }
-            }
-        }
-
-    suspend fun readCurrentPictureProfile(device: UsbDevice): Result<PictureProfilePreset> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                openSonyUsb(device).use { usb ->
-                    SonyPictureProfileApplier.readCurrentProfile(usbTransport(usb))
-                }
-            }
-        }
 
     private fun usbTransport(usb: OpenConnection): SonyRemoteTransport =
         SonySdioProtocol.createRemoteTransport(
@@ -581,11 +529,14 @@ class UsbPtpSession(
             error("Unexpected PTP container type: $containerType")
         }
 
-        if (destination is PreSizedByteArrayOutputStream && containerLen > 12L) {
+        if (destination is PreSizedByteArrayOutputStream && containerLen - 12L in 1L..8_388_608L) {
             destination.ensureCapacity((containerLen - 12L).toInt())
         }
 
-        val initialPayload = minOf(firstLen - 12, (containerLen - 12).coerceAtLeast(0L).toInt())
+        val initialPayload = minOf(
+            (firstLen - 12).toLong(),
+            (containerLen - 12L).coerceAtLeast(0L),
+        ).toInt()
         if (initialPayload > 0) {
             destination?.write(readBuf, 12, initialPayload)
         }

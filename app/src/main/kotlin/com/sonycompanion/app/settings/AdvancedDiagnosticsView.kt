@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,17 +65,21 @@ import com.sonycompanion.app.DiagnosticsUiState
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.app.SonyToggleSwitch
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
+import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagEntry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val EXPORT_STAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US).withZone(ZoneId.systemDefault())
 
 @Composable
 internal fun SettingsSectionHeader(
@@ -118,11 +123,11 @@ internal fun AdvancedDiagnosticsView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedCategory by remember { mutableStateOf(DiagnosticsCategory.BLE) }
-    var showGattServices by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
-    var redactSensitive by remember { mutableStateOf(true) }
-    var pendingExportCategory by remember { mutableStateOf(DiagnosticsCategory.ALL) }
+    var selectedCategory by rememberSaveable { mutableStateOf(DiagnosticsCategory.BLE) }
+    var showGattServices by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var redactSensitive by rememberSaveable { mutableStateOf(true) }
+    var pendingExportCategory by rememberSaveable { mutableStateOf(DiagnosticsCategory.ALL) }
 
     LaunchedEffect(Unit) {
         onRefreshDiagCacheStats()
@@ -135,11 +140,7 @@ internal fun AdvancedDiagnosticsView(
             scope.launch {
                 runCatching {
                     val report = onBuildDiagnosticsReport(pendingExportCategory, redactSensitive)
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(report.toByteArray(Charsets.UTF_8))
-                        } ?: error("Unable to open destination file")
-                    }
+                    SafTextIo.writeUtf8(context, uri, report)
                 }.onSuccess {
                     onShowBanner("Exported ${pendingExportCategory.label} diagnostics log.")
                 }.onFailure { err ->
@@ -151,7 +152,7 @@ internal fun AdvancedDiagnosticsView(
 
     fun launchExport(category: DiagnosticsCategory) {
         pendingExportCategory = category
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val stamp = EXPORT_STAMP_FORMATTER.format(Instant.now())
         val suffix = when (category) {
             DiagnosticsCategory.BLE -> "ble"
             DiagnosticsCategory.USB -> "usb"
@@ -161,14 +162,8 @@ internal fun AdvancedDiagnosticsView(
         exportDiagLauncher.launch("sonycompanion-$suffix-$stamp.txt")
     }
 
-    val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
-    fun formatChronoEntries(filter: (DiagEntry) -> Boolean): String {
-        val list = diagnostics.entries.filter(filter)
-        if (list.isEmpty()) return ""
-        return list.joinToString("\n") { e ->
-            "[${timeFmt.format(Date(e.timestampMs))}] [${e.channel.name}/${e.severity.tag}] ${e.tag}: ${e.message}"
-        }
-    }
+    fun formatChronoEntries(filter: (DiagEntry) -> Boolean): String =
+        DiagnosticsRecorder.formatEntryList(diagnostics.entries.filter(filter))
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(

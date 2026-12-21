@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -64,7 +65,6 @@ import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.MediaStoreSaver
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import java.time.LocalDate
@@ -74,7 +74,7 @@ import java.util.Locale
 
 @Composable
 internal fun MediaViewerOverlay(
-    items: ImmutableList<CameraMediaItem>,
+    items: List<CameraMediaItem>,
     initialIndex: Int,
     previewVersions: ImmutableMap<Int, Int>,
     bitmapStore: MediaBitmapStore,
@@ -88,7 +88,7 @@ internal fun MediaViewerOverlay(
     onDismiss: () -> Unit,
 ) {
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { items.size })
-    var showMetadataSheet by remember { mutableStateOf(true) }
+    var showMetadataSheet by rememberSaveable { mutableStateOf(true) }
     var currentZoomScale by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(pagerState) {
@@ -105,7 +105,10 @@ internal fun MediaViewerOverlay(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Box(
             modifier = Modifier
@@ -114,6 +117,7 @@ internal fun MediaViewerOverlay(
         ) {
             HorizontalPager(
                 state = pagerState,
+                key = { page -> items[page].objectHandle },
                 userScrollEnabled = currentZoomScale <= 1.01f,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
@@ -235,6 +239,31 @@ internal fun MediaViewerOverlay(
                                         fontSize = 11.sp,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = SonyAlphaPalette.TextPrimary,
+                                    )
+                                }
+                            } else if (!isLoading && !viewerError.isNullOrBlank() && pagerState.currentPage == page && previewBitmap == null) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 120.dp)
+                                        .background(Color.Black.copy(alpha = 0.8f))
+                                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = viewerError,
+                                        fontSize = 11.sp,
+                                        color = SonyAlphaPalette.AlphaOrange,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    AlphaButton(
+                                        text = "Retry",
+                                        icon = Icons.Default.Refresh,
+                                        onClick = { onPageChanged(pageItem) },
                                     )
                                 }
                             }
