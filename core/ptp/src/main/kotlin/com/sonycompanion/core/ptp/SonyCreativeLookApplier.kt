@@ -3,6 +3,7 @@ package com.sonycompanion.core.ptp
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 
 data class CreativeLookPropMap(
@@ -29,6 +30,8 @@ data class ApplyPresetResult(
     val failedDetails: List<String>,
     val summary: String,
     val previousCameraLook: CreativeLookPreset? = null,
+    val blocker: PictureProfileBlocker? = null,
+    val readiness: PictureProfileCameraReadiness? = null,
 )
 
 interface SonyRemoteTransport {
@@ -93,100 +96,275 @@ object SonyCreativeLookApplier {
         }
     }
 
+    private const val PP_OFF_SETTLE_MS = 100L
+    private const val HLG_OFF_SETTLE_MS = 120L
+
+    /**
+     * Evaluates whether Creative Looks can currently be changed on the camera, detecting
+     * Picture Profile mutual exclusion (`0xD23F != 0`), HLG Still, Log Shooting, recording,
+     * Auto/Scene modes, and unsupported look slots.
+     */
+    fun evaluateAvailability(
+        props: List<SonyExtPropDesc>,
+        targetLookCode: Long? = null,
+    ): PictureProfileBlocker? {
+        SonyPictureProfileApplier.evaluateSharedCameraBlockers(props)?.let { return it }
+        val byCode = props.associateBy { it.propCode }
+        val map = resolveMap(props)
+        val lookProp = map.creativeLook
+        val rawContext = SonyPictureProfileApplier.buildRawContext(props.size, byCode)
+
+        if (lookProp == null) {
+            return PictureProfileBlocker(
+                code = PictureProfileBlockerCode.PROP_NOT_EXPOSED,
+                title = "Creative Look Unavailable",
+                message = "Your camera isn't exposing Creative Look controls right now.",
+                fixHint = "Confirm PC Remote is On and exit menus or Playback.",
+                rawDetail = rawContext,
+            )
+        }
+        if (!lookProp.isWritable) {
+            val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]
+            val ppVal = ppDesc?.currentValue
+            if (ppDesc != null && ppVal != null && ppVal != 0L) {
+                val activeSlot = PictureProfileSlot.fromConfirmedCode(ppVal)
+                val slotLabel = activeSlot?.code ?: "Active"
+                return PictureProfileBlocker(
+                    code = PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE,
+                    title = "Picture Profile ($slotLabel) Is On",
+                    message = "Creative Looks are turned off while a Picture Profile is active.",
+                    fixHint = if (ppDesc.isWritable) {
+                        "Tap 'Turn Off PP & Apply' below to switch back to Creative Looks."
+                    } else {
+                        "Turn Picture Profile Off on your camera first, then try again."
+                    },
+                    rawDetail = rawContext,
+                    canDisablePictureProfile = ppDesc.isWritable,
+                    activeSlotCode = activeSlot?.code,
+                )
+            }
+            SonyPictureProfileApplier.detectHlgOrLogLock(byCode, rawContext)?.let { return it }
+            return PictureProfileBlocker(
+                code = PictureProfileBlockerCode.PROP_DISABLED_OR_LOCKED,
+                title = "Creative Look Is Locked",
+                message = "Your camera isn't letting Creative Look change right now.",
+                fixHint = "Exit Playback or menus, wait for saving to finish, and make sure Picture Profile, Log Shooting, and HLG Still are Off.",
+                rawDetail = "$rawContext cl(gs=${lookProp.getSet},en=${lookProp.isEnabled})",
+            )
+        }
+        if (targetLookCode != null && lookProp.enumValues.isNotEmpty() && targetLookCode !in lookProp.enumValues) {
+            return PictureProfileBlocker(
+                code = PictureProfileBlockerCode.SLOT_NOT_AVAILABLE,
+                title = "Look Not Supported",
+                message = "Your camera doesn't offer this Creative Look slot right now.",
+                fixHint = "Choose a different base look or switch to Active Look.",
+                rawDetail = "$rawContext target=0x%04X".format(targetLookCode),
+            )
+        }
+        return null
+    }
+
     fun applyPreset(
         transport: SonyRemoteTransport,
         preset: CreativeLookPreset,
         capturePrevious: Boolean = true,
     ): ApplyPresetResult {
         return try {
-            val clean = preset.clamped()
             transport.openSdioSession()
-            var props = transport.fetchAllExtProps()
-            var map = resolveMap(props)
-
-            val lookProp = map.creativeLook ?: error(
-                "Creative Look property not found in camera's 0x9209 list (${props.size} props). " +
-                    "Switch camera dial out of Auto/Movie-only or Playback and confirm PC Remote is On.",
-            )
-
-            val previousSnapshot = if (capturePrevious) captureSnapshot(map) else null
-
-            var updated = 0
-            var unchanged = 0
-            val failed = mutableListOf<String>()
-
-            fun writeIfNeeded(label: String, desc: SonyExtPropDesc?, target: Long) {
-                if (desc == null) {
-                    failed.add("$label (missing code)")
-                    return
-                }
-                if (desc.currentValue == target) {
-                    unchanged++
-                    return
-                }
-                val code = transport.setExtPropValue(desc.propCode, desc.dataType, target)
-                if (code == PtpConstants.RESP_OK) {
-                    updated++
-                } else {
-                    failed.add("$label (0x%04X -> 0x%04X)".format(desc.propCode, code))
-                }
-            }
-
-            val targetLookCode = (clean.targetSlot.customSlotCode ?: clean.baseLook.sdkCode).toLong()
-            writeIfNeeded("Look", lookProp, targetLookCode)
-            Thread.sleep(80)
-
-            if (clean.targetSlot != CreativeLookSlot.ACTIVE && map.customLook != null) {
-                writeIfNeeded("CustomBase", map.customLook, clean.baseLook.sdkCode.toLong())
-                Thread.sleep(60)
-            }
-
-            props = transport.fetchAllExtProps()
-            map = resolveMap(props)
-
-            val sliderWrites = listOf(
-                Triple("Contrast", map.contrast, clean.contrast.toLong()),
-                Triple("Highlights", map.highlights, clean.highlights.toLong()),
-                Triple("Shadows", map.shadows, clean.shadows.toLong()),
-                Triple("Fade", map.fade, clean.fade.toLong()),
-                Triple("Saturation", map.saturation, clean.saturation.toLong()),
-                Triple("Sharpness", map.sharpness, clean.sharpness.toLong()),
-                Triple("SharpnessRange", map.sharpnessRange, clean.sharpnessRange.toLong()),
-                Triple("Clarity", map.clarity, clean.clarity.toLong()),
-            )
-            for ((label, desc, value) in sliderWrites) {
-                writeIfNeeded(label, desc, value)
-                Thread.sleep(25)
-            }
-
-            val wbMode = clean.effectiveWbMode
-            if (wbMode != WhiteBalanceMode.KEEP_CAMERA) {
-                SonyWhiteBalanceApplier.applyWhiteBalance(
-                    transport = transport,
-                    initialWbProps = WhiteBalanceProps(
-                        whiteBalance = map.whiteBalance,
-                        colorTemp = map.colorTemp,
-                        abFilter = map.abFilter,
-                        gmFilter = map.gmFilter,
-                    ),
-                    wbMode = wbMode,
-                    kelvin = clean.whiteBalanceKelvin,
-                    abShift = clean.wbShiftAmberBlue,
-                    gmShift = clean.wbShiftGreenMagenta,
-                    writeIfNeeded = ::writeIfNeeded,
-                )
-            }
-
-            val summary = buildString {
-                append("Applied '${clean.name}' (${clean.baseLook.code}): $updated updated, $unchanged matching")
-                if (failed.isNotEmpty()) {
-                    append(", ${failed.size} skipped [${failed.joinToString()}]")
-                }
-            }
-            ApplyPresetResult(updated, unchanged, failed, summary, previousSnapshot)
+            applyPresetInOpenSession(transport, preset, capturePrevious)
         } finally {
             transport.closeSessionQuietly()
         }
+    }
+
+    /**
+     * Turns Picture Profile Off (`0xD23F = 0`) when writable, then applies [preset] in one session.
+     */
+    fun disablePictureProfileAndApply(
+        transport: SonyRemoteTransport,
+        preset: CreativeLookPreset,
+        capturePrevious: Boolean = true,
+    ): ApplyPresetResult {
+        return try {
+            transport.openSdioSession()
+            val props = transport.fetchAllExtProps()
+            val ppDesc = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PICTURE_PROFILE }
+            if (ppDesc != null && ppDesc.isWritable && (ppDesc.currentValue ?: 0L) != 0L) {
+                val resp = transport.setExtPropValue(ppDesc.propCode, ppDesc.dataType, 0L)
+                if (resp != PtpConstants.RESP_OK) {
+                    val blocker = PictureProfileBlocker(
+                        code = PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE,
+                        title = "Couldn't Turn Off Picture Profile",
+                        message = "Turn Picture Profile Off on your camera, then retry.",
+                        fixHint = "On your camera: Menu → Shooting → Color/Tone → Picture Profile → Off.",
+                        rawDetail = "0xD23F resp=0x%04X".format(resp and 0xFFFF),
+                        canDisablePictureProfile = false,
+                    )
+                    return ApplyPresetResult(
+                        updatedCount = 0,
+                        unchangedCount = 0,
+                        failedDetails = listOf(blocker.title),
+                        summary = blocker.toSummary(),
+                        blocker = blocker,
+                        readiness = SonyPictureProfileApplier.inspectReadiness(props),
+                    )
+                }
+                Thread.sleep(PP_OFF_SETTLE_MS)
+            }
+            applyPresetInOpenSession(transport, preset, capturePrevious)
+        } finally {
+            transport.closeSessionQuietly()
+        }
+    }
+
+    /**
+     * Turns HLG Still Image Off (`0xD15D = 1`) when writable, then applies [preset] in one session.
+     */
+    fun disableHlgStillAndApply(
+        transport: SonyRemoteTransport,
+        preset: CreativeLookPreset,
+        capturePrevious: Boolean = true,
+    ): ApplyPresetResult {
+        return try {
+            transport.openSdioSession()
+            val props = transport.fetchAllExtProps()
+            val hlgDesc = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_HLG_STILL_IMAGE }
+            if (hlgDesc != null && hlgDesc.isWritable && hlgDesc.currentValue == PtpConstants.HLG_STILL_ON) {
+                val resp = transport.setExtPropValue(
+                    hlgDesc.propCode,
+                    hlgDesc.dataType,
+                    PtpConstants.HLG_STILL_OFF,
+                )
+                if (resp != PtpConstants.RESP_OK) {
+                    val blocker = PictureProfileBlocker(
+                        code = PictureProfileBlockerCode.HLG_STILL_ACTIVE,
+                        title = "Couldn't Turn Off HLG Still Image",
+                        message = "Turn HLG Still Image Off on your camera, then retry.",
+                        fixHint = "On your camera: Menu → Shooting → Image Quality/Rec → HLG Still Image → Off.",
+                        rawDetail = "0xD15D resp=0x%04X".format(resp and 0xFFFF),
+                        canDisableHlgStill = false,
+                    )
+                    return ApplyPresetResult(
+                        updatedCount = 0,
+                        unchangedCount = 0,
+                        failedDetails = listOf(blocker.title),
+                        summary = blocker.toSummary(),
+                        blocker = blocker,
+                        readiness = SonyPictureProfileApplier.inspectReadiness(props),
+                    )
+                }
+                Thread.sleep(HLG_OFF_SETTLE_MS)
+            }
+            applyPresetInOpenSession(transport, preset, capturePrevious)
+        } finally {
+            transport.closeSessionQuietly()
+        }
+    }
+
+    private fun applyPresetInOpenSession(
+        transport: SonyRemoteTransport,
+        preset: CreativeLookPreset,
+        capturePrevious: Boolean,
+    ): ApplyPresetResult {
+        val clean = preset.clamped()
+        var props = transport.fetchAllExtProps()
+        var map = resolveMap(props)
+        val targetLookCode = (clean.targetSlot.customSlotCode ?: clean.baseLook.sdkCode).toLong()
+
+        val blocker = evaluateAvailability(props, targetLookCode)
+        if (blocker != null) {
+            return ApplyPresetResult(
+                updatedCount = 0,
+                unchangedCount = 0,
+                failedDetails = listOf(blocker.title),
+                summary = blocker.toSummary(),
+                blocker = blocker,
+                readiness = SonyPictureProfileApplier.inspectReadiness(props),
+            )
+        }
+
+        val lookProp = map.creativeLook!!
+        val previousSnapshot = if (capturePrevious) captureSnapshot(map) else null
+
+        var updated = 0
+        var unchanged = 0
+        val failed = mutableListOf<String>()
+
+        fun writeIfNeeded(label: String, desc: SonyExtPropDesc?, target: Long) {
+            if (desc == null) {
+                failed.add("$label (missing code)")
+                return
+            }
+            if (desc.currentValue == target) {
+                unchanged++
+                return
+            }
+            val code = transport.setExtPropValue(desc.propCode, desc.dataType, target)
+            if (code == PtpConstants.RESP_OK) {
+                updated++
+            } else {
+                failed.add("$label (0x%04X -> 0x%04X)".format(desc.propCode, code))
+            }
+        }
+
+        writeIfNeeded("Look", lookProp, targetLookCode)
+        Thread.sleep(80)
+
+        if (clean.targetSlot != CreativeLookSlot.ACTIVE && map.customLook != null) {
+            writeIfNeeded("CustomBase", map.customLook, clean.baseLook.sdkCode.toLong())
+            Thread.sleep(60)
+        }
+
+        props = transport.fetchAllExtProps()
+        map = resolveMap(props)
+
+        val sliderWrites = listOf(
+            Triple("Contrast", map.contrast, clean.contrast.toLong()),
+            Triple("Highlights", map.highlights, clean.highlights.toLong()),
+            Triple("Shadows", map.shadows, clean.shadows.toLong()),
+            Triple("Fade", map.fade, clean.fade.toLong()),
+            Triple("Saturation", map.saturation, clean.saturation.toLong()),
+            Triple("Sharpness", map.sharpness, clean.sharpness.toLong()),
+            Triple("SharpnessRange", map.sharpnessRange, clean.sharpnessRange.toLong()),
+            Triple("Clarity", map.clarity, clean.clarity.toLong()),
+        )
+        for ((label, desc, value) in sliderWrites) {
+            writeIfNeeded(label, desc, value)
+            Thread.sleep(25)
+        }
+
+        val wbMode = clean.effectiveWbMode
+        if (wbMode != WhiteBalanceMode.KEEP_CAMERA) {
+            SonyWhiteBalanceApplier.applyWhiteBalance(
+                transport = transport,
+                initialWbProps = WhiteBalanceProps(
+                    whiteBalance = map.whiteBalance,
+                    colorTemp = map.colorTemp,
+                    abFilter = map.abFilter,
+                    gmFilter = map.gmFilter,
+                ),
+                wbMode = wbMode,
+                kelvin = clean.whiteBalanceKelvin,
+                abShift = clean.wbShiftAmberBlue,
+                gmShift = clean.wbShiftGreenMagenta,
+                writeIfNeeded = ::writeIfNeeded,
+            )
+        }
+
+        val summary = buildString {
+            append("Applied '${clean.name}' (${clean.baseLook.code})")
+            if (failed.isNotEmpty()) {
+                append(" • ${failed.size} skipped")
+            }
+        }
+        return ApplyPresetResult(
+            updatedCount = updated,
+            unchangedCount = unchanged,
+            failedDetails = failed,
+            summary = summary,
+            previousCameraLook = previousSnapshot,
+            readiness = SonyPictureProfileApplier.inspectReadiness(props),
+        )
     }
 
     /**
@@ -196,13 +374,10 @@ object SonyCreativeLookApplier {
         return try {
             transport.openSdioSession()
             val props = transport.fetchAllExtProps()
-            val map = resolveMap(props)
-            if (map.creativeLook == null) {
-                error(
-                    "Creative Look property not found in camera's 0x9209 list (${props.size} props). " +
-                        "Switch camera dial out of Auto/Playback and confirm PC Remote is On.",
-                )
+            evaluateAvailability(props)?.let { blocker ->
+                error("${blocker.title} — ${blocker.message}")
             }
+            val map = resolveMap(props)
             val snap = captureSnapshot(map)
                 ?: error("Camera did not report an active Creative Look value.")
             val customName = if (snap.targetSlot == CreativeLookSlot.ACTIVE) {

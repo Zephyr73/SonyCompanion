@@ -17,9 +17,16 @@ internal object SafTextIo {
         dispatchers: AppDispatchers = AppDispatchers.default(),
     ) {
         withContext(dispatchers.io) {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
+            val stream = try {
+                context.contentResolver.openOutputStream(uri, "wt")
+            } catch (_: IllegalArgumentException) {
+                context.contentResolver.openOutputStream(uri)
+            } catch (_: UnsupportedOperationException) {
+                context.contentResolver.openOutputStream(uri)
             } ?: error("Unable to open destination file")
+            stream.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+            }
         }
     }
 

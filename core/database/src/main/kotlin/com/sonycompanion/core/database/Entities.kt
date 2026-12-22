@@ -5,9 +5,16 @@ import androidx.room.PrimaryKey
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
+import kotlinx.serialization.json.Json
+
+private val entityJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
 
 @Entity(tableName = "creative_look_presets")
 data class CreativeLookPresetEntity(
@@ -99,6 +106,9 @@ data class PictureProfilePresetEntity(
     @PrimaryKey val id: String,
     val name: String,
     val slot: String,
+    val customizeParameters: Boolean = false,
+    val parametersJson: String = "",
+    val userLutIndex: Int? = null,
     val wbMode: String = WhiteBalanceMode.KEEP_CAMERA.name,
     val whiteBalanceKelvin: Int,
     val wbShiftAmberBlue: Double,
@@ -109,20 +119,32 @@ data class PictureProfilePresetEntity(
     val isStarter: Boolean,
     val updatedAtEpochMs: Long,
 ) {
-    fun toModel(): PictureProfilePreset = PictureProfilePreset(
-        id = id,
-        name = name,
-        slot = PictureProfileSlot.entries.firstOrNull { it.name == slot } ?: PictureProfileSlot.PP11,
-        wbMode = WhiteBalanceMode.entries.firstOrNull { it.name == wbMode } ?: WhiteBalanceMode.KEEP_CAMERA,
-        whiteBalanceKelvin = whiteBalanceKelvin,
-        wbShiftAmberBlue = wbShiftAmberBlue,
-        wbShiftGreenMagenta = wbShiftGreenMagenta,
-        notes = notes,
-        tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
-        isFavorite = isFavorite,
-        isStarter = isStarter,
-        updatedAtEpochMs = updatedAtEpochMs,
-    ).clamped()
+    fun toModel(): PictureProfilePreset {
+        val resolvedSlot = PictureProfileSlot.entries.firstOrNull { it.name == slot } ?: PictureProfileSlot.PP11
+        val resolvedParams = if (parametersJson.isNotBlank()) {
+            runCatching { entityJson.decodeFromString<PictureProfileParameters>(parametersJson) }
+                .getOrElse { PictureProfileParameters.defaultsForSlot(resolvedSlot) }
+        } else {
+            PictureProfileParameters.defaultsForSlot(resolvedSlot)
+        }
+        return PictureProfilePreset(
+            id = id,
+            name = name,
+            slot = resolvedSlot,
+            customizeParameters = customizeParameters,
+            parameters = resolvedParams,
+            userLutIndex = userLutIndex,
+            wbMode = WhiteBalanceMode.entries.firstOrNull { it.name == wbMode } ?: WhiteBalanceMode.KEEP_CAMERA,
+            whiteBalanceKelvin = whiteBalanceKelvin,
+            wbShiftAmberBlue = wbShiftAmberBlue,
+            wbShiftGreenMagenta = wbShiftGreenMagenta,
+            notes = notes,
+            tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            isFavorite = isFavorite,
+            isStarter = isStarter,
+            updatedAtEpochMs = updatedAtEpochMs,
+        ).clamped()
+    }
 
     companion object {
         fun fromModel(preset: PictureProfilePreset): PictureProfilePresetEntity {
@@ -131,6 +153,9 @@ data class PictureProfilePresetEntity(
                 id = clean.id,
                 name = clean.name,
                 slot = clean.slot.name,
+                customizeParameters = clean.customizeParameters,
+                parametersJson = entityJson.encodeToString(clean.parameters),
+                userLutIndex = clean.userLutIndex,
                 wbMode = clean.wbMode.name,
                 whiteBalanceKelvin = clean.whiteBalanceKelvin,
                 wbShiftAmberBlue = clean.wbShiftAmberBlue,

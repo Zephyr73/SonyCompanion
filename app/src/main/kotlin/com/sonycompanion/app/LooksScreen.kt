@@ -6,22 +6,29 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.looks.LookConnectionWarning
@@ -41,18 +50,24 @@ import com.sonycompanion.app.looks.PictureProfilePresetRow
 import com.sonycompanion.app.looks.PresetConnectionWarningModal
 import com.sonycompanion.app.looks.PresetDeleteConfirmModal
 import com.sonycompanion.app.looks.PresetEmptyState
-import com.sonycompanion.app.looks.PresetFilterBar
 import com.sonycompanion.app.looks.PresetResetConfirmModal
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
+import com.sonycompanion.core.model.PictureProfileSlot
+import com.sonycompanion.core.ptp.PictureProfileBlocker
+import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.delay
 
 private enum class LookFilterMode {
     ALL,
     FAVORITES,
 }
+
+private const val STATUS_AUTO_DISMISS_OK_MS = 2_800L
+private const val STATUS_AUTO_DISMISS_ERR_MS = 5_000L
 
 @Composable
 fun CreativeLooksScreen(
@@ -82,6 +97,12 @@ fun CreativeLooksScreen(
     onDeleteProfile: (PictureProfilePreset) -> Unit,
     onDismissStatus: () -> Unit,
     onDismissBlocker: () -> Unit,
+    onCheckCameraReadiness: () -> Unit = {},
+    onInvalidateReadiness: () -> Unit = {},
+    onRetryBlocked: () -> Unit = {},
+    onDisablePpAndRetry: () -> Unit = {},
+    onDisableHlgAndRetry: () -> Unit = {},
+    onApplyBlockedProfileOnSlot: (PictureProfileSlot) -> Unit = {},
 ) {
     val isProfiles = looksState.activeSection == LooksSection.PICTURE_PROFILES
     var filterMode by rememberSaveable { mutableStateOf(LookFilterMode.ALL) }
@@ -95,7 +116,6 @@ fun CreativeLooksScreen(
     val availableProfileGroups = remember(pictureProfiles) {
         pictureProfiles.map { it.slot.groupLabel }.distinct()
     }
-
     val displayedLooks = remember(presets, filterMode, selectedBaseFilter) {
         presets.filter { preset ->
             val matchesFav = filterMode != LookFilterMode.FAVORITES || preset.isFavorite
@@ -112,15 +132,35 @@ fun CreativeLooksScreen(
     }
 
     val wifiConnected = connection.activeWifiSsid != null
+    val targetConnected = if (looksState.applyTarget == LookApplyTarget.WIFI) {
+        wifiConnected
+    } else {
+        connection.isUsbCameraConnected
+    }
+
+    LaunchedEffect(targetConnected) {
+        if (!targetConnected && looksState.cameraReadiness != null) {
+            onInvalidateReadiness()
+        }
+    }
+    LaunchedEffect(targetConnected, looksState.applyTarget) {
+        if (targetConnected && looksState.cameraReadiness == null && !looksState.isBusy) {
+            onCheckCameraReadiness()
+        }
+    }
+    LaunchedEffect(looksState.statusSequence, looksState.isBusy) {
+        if (!looksState.isBusy && looksState.statusText.isNotBlank()) {
+            delay(if (looksState.statusIsError) STATUS_AUTO_DISMISS_ERR_MS else STATUS_AUTO_DISMISS_OK_MS)
+            onDismissStatus()
+        }
+    }
 
     fun runWithConnectionCheck(action: () -> Unit) {
         when (looksState.applyTarget) {
-            LookApplyTarget.WIFI -> {
-                if (!wifiConnected) {
-                    connectionWarning = LookConnectionWarning.WIFI_NOT_CONNECTED
-                } else {
-                    action()
-                }
+            LookApplyTarget.WIFI -> if (!wifiConnected) {
+                connectionWarning = LookConnectionWarning.WIFI_NOT_CONNECTED
+            } else {
+                action()
             }
             LookApplyTarget.USB -> {
                 onRefreshUsb()
@@ -130,109 +170,63 @@ fun CreativeLooksScreen(
     }
 
     val activeUndoLabel = if (isProfiles) {
-        looksState.baselineCameraProfile?.let { "Undo (${it.slot.code})" }
+        looksState.baselineCameraProfile?.let { "Undo" }
     } else {
-        looksState.baselineCameraLook?.let { "Undo (${it.baseLook.code})" }
+        looksState.baselineCameraLook?.let { "Undo" }
+    }
+    val activeTabBlocker = if (isProfiles) {
+        looksState.cameraReadiness?.globalBlocker
+    } else {
+        looksState.cameraReadiness?.lookBlocker
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Unified toolbar: section toggle (Creative Looks / Picture Profiles) + shared camera controls
-        Column(modifier = Modifier.fillMaxWidth().background(SonyAlphaPalette.PanelDark)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                AlphaSegmentedToggle(
-                    options = persistentListOf("CREATIVE LOOKS", "PICTURE PROFILES"),
-                    selectedIndex = if (isProfiles) 1 else 0,
-                    onSelect = { idx ->
-                        val next = if (idx == 0) LooksSection.CREATIVE_LOOKS else LooksSection.PICTURE_PROFILES
-                        if (next != looksState.activeSection) {
-                            filterMode = LookFilterMode.ALL
-                            selectedBaseFilter = null
-                            selectedProfileGroupFilter = null
-                            onSelectSection(next)
-                        }
-                    },
-                )
-            }
-            AlphaDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaSegmentedToggle(
-                    options = persistentListOf("WI-FI", "USB"),
-                    selectedIndex = if (looksState.applyTarget == LookApplyTarget.WIFI) 0 else 1,
-                    onSelect = { idx ->
-                        val target = if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB
-                        if (target == LookApplyTarget.USB) onRefreshUsb()
-                        onSelectApplyTarget(target)
-                    },
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                AlphaTextLink(
-                    text = "Import",
-                    enabled = !looksState.isBusy,
-                    onClick = { runWithConnectionCheck(onImportFromCamera) },
-                )
-                if (activeUndoLabel != null) {
-                    AlphaTextLink(
-                        text = activeUndoLabel,
-                        enabled = !looksState.isBusy,
-                        accent = true,
-                        onClick = {
-                            runWithConnectionCheck(if (isProfiles) onRevertProfile else onRevertLook)
-                        },
-                    )
+        LooksTopToolbar(
+            isProfiles = isProfiles,
+            looksState = looksState,
+            activeUndoLabel = activeUndoLabel,
+            filterMode = filterMode,
+            totalCount = if (isProfiles) pictureProfiles.size else presets.size,
+            categoryLabels = if (isProfiles) availableProfileGroups else availableBases.map { it.code },
+            selectedCategory = if (isProfiles) selectedProfileGroupFilter else selectedBaseFilter?.code,
+            activeTabBlocker = activeTabBlocker,
+            onSelectSection = { next ->
+                if (next != looksState.activeSection) {
+                    filterMode = LookFilterMode.ALL
+                    selectedBaseFilter = null
+                    selectedProfileGroupFilter = null
+                    onSelectSection(next)
                 }
-                AlphaTextLink(
-                    text = if (isProfiles) "Off" else "Reset",
-                    enabled = !looksState.isBusy,
-                    onClick = { runWithConnectionCheck { showResetConfirm = true } },
-                )
-            }
-            AnimatedVisibility(visible = looksState.isBusy || connection.isWakingWifi) {
-                AlphaProgressBar()
-            }
-            AnimatedVisibility(
-                visible = looksState.statusText.isNotBlank(),
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SonyAlphaPalette.PanelElevated)
-                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = looksState.statusText,
-                        fontSize = 12.sp,
-                        color = SonyAlphaPalette.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!looksState.isBusy) {
-                        AlphaIconButton(
-                            icon = Icons.Default.Close,
-                            contentDescription = "Dismiss status",
-                            onClick = onDismissStatus,
-                            tint = SonyAlphaPalette.TextMuted,
-                        )
-                    }
+            },
+            onSelectTarget = { target ->
+                if (target == LookApplyTarget.USB) onRefreshUsb()
+                onSelectApplyTarget(target)
+            },
+            onSelectAll = {
+                filterMode = LookFilterMode.ALL
+                selectedBaseFilter = null
+                selectedProfileGroupFilter = null
+            },
+            onToggleFavorites = {
+                filterMode = if (filterMode == LookFilterMode.FAVORITES) LookFilterMode.ALL else LookFilterMode.FAVORITES
+            },
+            onSelectCategory = { label ->
+                if (isProfiles) {
+                    selectedProfileGroupFilter = if (selectedProfileGroupFilter == label) null else label
+                } else {
+                    val match = CreativeLookBase.entries.firstOrNull { it.code == label }
+                    selectedBaseFilter = if (selectedBaseFilter == match) null else match
                 }
-            }
-            AlphaDivider()
-        }
+            },
+            onImport = { runWithConnectionCheck(onImportFromCamera) },
+            onUndo = { runWithConnectionCheck(if (isProfiles) onRevertProfile else onRevertLook) },
+            onReset = { runWithConnectionCheck { showResetConfirm = true } },
+            onDismissStatus = onDismissStatus,
+            onRefreshReadiness = { runWithConnectionCheck(onCheckCameraReadiness) },
+            onDisablePp = { runWithConnectionCheck(onDisablePpAndRetry) },
+            onDisableHlg = { runWithConnectionCheck(onDisableHlgAndRetry) },
+        )
 
-        // Scrollable adaptive preset grid (1 column compact, 2 columns >= 600dp) with clearance above '+' FAB
         val isMultiColumn = LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) {
             600.dp.roundToPx()
         }
@@ -245,65 +239,12 @@ fun CreativeLooksScreen(
             horizontalArrangement = Arrangement.spacedBy(1.dp),
             contentPadding = PaddingValues(bottom = 88.dp),
         ) {
-            item(
-                key = "filters",
-                contentType = "filter_bar",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                PresetFilterBar(
-                    totalCount = if (isProfiles) pictureProfiles.size else presets.size,
-                    favoriteSelected = filterMode == LookFilterMode.FAVORITES,
-                    categoryLabels = if (isProfiles) availableProfileGroups else availableBases.map { it.code },
-                    selectedCategory = if (isProfiles) selectedProfileGroupFilter else selectedBaseFilter?.code,
-                    showBottomDivider = !isMultiColumn,
-                    onSelectAll = {
-                        filterMode = LookFilterMode.ALL
-                        selectedBaseFilter = null
-                        selectedProfileGroupFilter = null
-                    },
-                    onToggleFavorites = {
-                        filterMode = if (filterMode == LookFilterMode.FAVORITES) LookFilterMode.ALL else LookFilterMode.FAVORITES
-                    },
-                    onSelectCategory = { label ->
-                        if (isProfiles) {
-                            selectedProfileGroupFilter = if (selectedProfileGroupFilter == label) null else label
-                        } else {
-                            val match = CreativeLookBase.entries.firstOrNull { it.code == label }
-                            selectedBaseFilter = if (selectedBaseFilter == match) null else match
-                        }
-                    },
-                )
-            }
-
             if (isProfiles) {
-                item(
-                    key = "pp_info_strip",
-                    contentType = "pp_info_strip",
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(SonyAlphaPalette.PanelDark)
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Switches camera Picture Profile slot (0xD23F) + optional White Balance. Creative Look is disabled while PP is active.",
-                            fontSize = 11.sp,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                }
                 if (displayedProfiles.isEmpty()) {
-                    item(
-                        key = "empty_profiles",
-                        contentType = "empty_state",
-                        span = { GridItemSpan(maxLineSpan) },
-                    ) {
+                    item(key = "empty_profiles", contentType = "empty_state", span = { GridItemSpan(maxLineSpan) }) {
                         PresetEmptyState(
                             hasAnySaved = pictureProfiles.isNotEmpty(),
-                            emptyMessage = "No Picture Profile presets saved yet. Tap + New Profile or Import.",
+                            emptyMessage = "No profiles saved yet. Tap + New Profile or Import.",
                             totalCount = pictureProfiles.size,
                             onShowAll = {
                                 filterMode = LookFilterMode.ALL
@@ -312,11 +253,7 @@ fun CreativeLooksScreen(
                         )
                     }
                 } else {
-                    items(
-                        items = displayedProfiles,
-                        key = { it.id },
-                        contentType = { "profile_card" },
-                    ) { profile ->
+                    items(items = displayedProfiles, key = { it.id }, contentType = { "profile_card" }) { profile ->
                         Column(modifier = Modifier.fillMaxWidth()) {
                             PictureProfilePresetRow(
                                 profile = profile,
@@ -334,22 +271,16 @@ fun CreativeLooksScreen(
                                     )
                                 },
                             )
-                            if (!isMultiColumn) {
-                                AlphaDivider()
-                            }
+                            if (!isMultiColumn) AlphaDivider()
                         }
                     }
                 }
             } else {
                 if (displayedLooks.isEmpty()) {
-                    item(
-                        key = "empty_filter",
-                        contentType = "empty_state",
-                        span = { GridItemSpan(maxLineSpan) },
-                    ) {
+                    item(key = "empty_filter", contentType = "empty_state", span = { GridItemSpan(maxLineSpan) }) {
                         PresetEmptyState(
                             hasAnySaved = presets.isNotEmpty(),
-                            emptyMessage = "No Creative Look presets saved yet.",
+                            emptyMessage = "No looks saved yet. Tap + New Look or Import.",
                             totalCount = presets.size,
                             onShowAll = {
                                 filterMode = LookFilterMode.ALL
@@ -358,11 +289,7 @@ fun CreativeLooksScreen(
                         )
                     }
                 } else {
-                    items(
-                        items = displayedLooks,
-                        key = { it.id },
-                        contentType = { "look_card" },
-                    ) { preset ->
+                    items(items = displayedLooks, key = { it.id }, contentType = { "look_card" }) { preset ->
                         Column(modifier = Modifier.fillMaxWidth()) {
                             LookPresetRow(
                                 preset = preset,
@@ -380,9 +307,7 @@ fun CreativeLooksScreen(
                                     )
                                 },
                             )
-                            if (!isMultiColumn) {
-                                AlphaDivider()
-                            }
+                            if (!isMultiColumn) AlphaDivider()
                         }
                     }
                 }
@@ -425,10 +350,221 @@ fun CreativeLooksScreen(
         )
     }
 
-    looksState.profileBlocker?.let { blocker ->
+    looksState.activeBlocker?.let { blocker ->
         PictureProfileBlockerModal(
             blocker = blocker,
             onDismiss = onDismissBlocker,
+            canRetry = looksState.pendingBlockedLook != null || looksState.pendingBlockedProfile != null,
+            onRetry = onRetryBlocked,
+            onDisablePpAndRetry = onDisablePpAndRetry,
+            onDisableHlgAndRetry = onDisableHlgAndRetry,
+            onPickFallbackSlot = onApplyBlockedProfileOnSlot,
         )
+    }
+}
+
+@Composable
+private fun LooksTopToolbar(
+    isProfiles: Boolean,
+    looksState: CreativeLooksUiState,
+    activeUndoLabel: String?,
+    filterMode: LookFilterMode,
+    totalCount: Int,
+    categoryLabels: List<String>,
+    selectedCategory: String?,
+    activeTabBlocker: PictureProfileBlocker?,
+    onSelectSection: (LooksSection) -> Unit,
+    onSelectTarget: (LookApplyTarget) -> Unit,
+    onSelectAll: () -> Unit,
+    onToggleFavorites: () -> Unit,
+    onSelectCategory: (String) -> Unit,
+    onImport: () -> Unit,
+    onUndo: () -> Unit,
+    onReset: () -> Unit,
+    onDismissStatus: () -> Unit,
+    onRefreshReadiness: () -> Unit,
+    onDisablePp: () -> Unit,
+    onDisableHlg: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().background(SonyAlphaPalette.PanelDark)) {
+        // Row 1: Single merged line for Looks/Profiles + Wi-Fi/USB
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AlphaSegmentedToggle(
+                options = persistentListOf("LOOKS", "PROFILES"),
+                selectedIndex = if (isProfiles) 1 else 0,
+                compact = true,
+                onSelect = { idx ->
+                    onSelectSection(if (idx == 0) LooksSection.CREATIVE_LOOKS else LooksSection.PICTURE_PROFILES)
+                },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            AlphaSegmentedToggle(
+                options = persistentListOf("WI-FI", "USB"),
+                selectedIndex = if (looksState.applyTarget == LookApplyTarget.WIFI) 0 else 1,
+                compact = true,
+                onSelect = { idx ->
+                    onSelectTarget(if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB)
+                },
+            )
+        }
+        AlphaDivider()
+
+        // Row 2: Slim filters on the left + compact quick actions on the right
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AlphaTabUnderline(
+                    label = "All ($totalCount)",
+                    selected = filterMode != LookFilterMode.FAVORITES && selectedCategory == null,
+                    onClick = onSelectAll,
+                )
+                AlphaTabUnderline(
+                    label = "★",
+                    selected = filterMode == LookFilterMode.FAVORITES,
+                    onClick = onToggleFavorites,
+                )
+                categoryLabels.forEach { label ->
+                    AlphaTabUnderline(
+                        label = label,
+                        selected = selectedCategory == label,
+                        onClick = { onSelectCategory(label) },
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AlphaTextLink(text = "Import", enabled = !looksState.isBusy, onClick = onImport)
+                if (activeUndoLabel != null) {
+                    AlphaTextLink(text = activeUndoLabel, enabled = !looksState.isBusy, accent = true, onClick = onUndo)
+                }
+                AlphaTextLink(text = if (isProfiles) "Off" else "Reset", enabled = !looksState.isBusy, onClick = onReset)
+            }
+        }
+
+        AnimatedVisibility(visible = looksState.isBusy) {
+            AlphaProgressBar()
+        }
+
+        // Compact auto-dismissing status strip
+        AnimatedVisibility(
+            visible = looksState.statusText.isNotBlank(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            val accent = if (looksState.statusIsError) SonyAlphaPalette.BusyAmber else SonyAlphaPalette.AlphaOrange
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SonyAlphaPalette.PanelElevated)
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.width(2.dp).height(28.dp).background(accent))
+                Text(
+                    text = looksState.statusText,
+                    fontSize = 11.sp,
+                    color = SonyAlphaPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+                if (!looksState.isBusy) {
+                    AlphaIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Dismiss status",
+                        onClick = onDismissStatus,
+                        tint = SonyAlphaPalette.TextMuted,
+                    )
+                }
+            }
+        }
+
+        // Inline blocker notice — ONLY shown when the active tab is genuinely blocked
+        AnimatedVisibility(
+            visible = activeTabBlocker != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            activeTabBlocker?.let { blocker ->
+                CompactInlineBlockerStrip(
+                    blocker = blocker,
+                    isBusy = looksState.isBusy,
+                    onDisablePp = onDisablePp,
+                    onDisableHlg = onDisableHlg,
+                    onRefresh = onRefreshReadiness,
+                )
+            }
+        }
+        AlphaDivider()
+    }
+}
+
+@Composable
+private fun CompactInlineBlockerStrip(
+    blocker: PictureProfileBlocker,
+    isBusy: Boolean,
+    onDisablePp: () -> Unit,
+    onDisableHlg: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SonyAlphaPalette.PanelElevated)
+            .border(1.dp, SonyAlphaPalette.BusyAmber.copy(alpha = 0.55f))
+            .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = blocker.title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SonyAlphaPalette.BusyAmber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = blocker.message,
+                fontSize = 11.sp,
+                color = SonyAlphaPalette.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when {
+            blocker.code == PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE &&
+                blocker.canDisablePictureProfile -> {
+                AlphaTextLink(text = "Turn Off PP", enabled = !isBusy, accent = true, onClick = onDisablePp)
+            }
+            blocker.code == PictureProfileBlockerCode.HLG_STILL_ACTIVE &&
+                blocker.canDisableHlgStill -> {
+                AlphaTextLink(text = "Turn Off HLG", enabled = !isBusy, accent = true, onClick = onDisableHlg)
+            }
+            else -> {
+                AlphaTextLink(text = "Refresh", enabled = !isBusy, onClick = onRefresh)
+            }
+        }
     }
 }

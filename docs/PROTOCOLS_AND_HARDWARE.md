@@ -127,29 +127,53 @@ This document captures **everything learned from live hardware testing (Sony ILC
 
 ---
 
-## 5. Picture Profiles (`SonyPictureProfileApplier`, `0xD23F`)
+## 5. Picture Profiles (`SonyPictureProfileApplier`, `0xD23F`, `0xD0CC`, `0xD0E0`–`0xD0F9`)
 
-### Confirmed vs. Unverified Protocol Surface
-- **Confirmed selector property:** `0xD23F` (`DPC_SONY_PICTURE_PROFILE`, `DTC_UINT8` / `0x0002` in `libgphoto2` traces), adjacent to `0xD240` (`DPC_SONY_CREATIVE_STYLE`).
-  - `0x00` = `Off`, `0x01..0x0B` = `PP1..PP11`.
-  - **ILCE-6700 layout:** Default slots are `PP1–PP6` (Movie/Still/ITU709/ITU709 Matrix/Cine1/Cine2), `PP10` (HLG2), `PP11` (S-Cinetone), and `PPLUT1–PPLUT4` (User LUTs). `PP7–PP9` are omitted on α6700 because S-Log3 moved to `Log Shooting Setting`.
-- **Unverified wire codes (NOT hardcoded blindly):**
-  - `PPLUT1–PPLUT4` wire values (`candidateCodes` are only sent if explicitly advertised in `0xD23F.enumValues`).
-  - Sub-parameter recipe properties (`BlackLevel`, `Gamma`, `BlackGammaRange/Level`, `KneeMode/Auto/Manual`, `ColorMode`, `Saturation`, `ColorPhase`, `ColorDepth R/G/B/C/M/Y`, `DetailLevel`, `DetailAdjust*`) and conflict flags (`LogShootingSetting`, `HLGStillImage`, `DRO`, `AutoHDR`, `PictureEffect`). Use **Settings → Advanced Diagnostics → Dump USB/Wi-Fi 0x9209** (`SonyPictureProfileApplier.formatFullPropDump`) to capture full differential dumps on-camera before wiring sub-parameter writes.
-- **Shared WB helper:** `SonyWhiteBalanceApplier` enforces the exact `0x5005` → `80 ms` → re-fetch `0x9209` → `0xD20F` → `0xD21C` / `0xD210` sequence for both Creative Looks and Picture Profiles.
+### Verified Live Protocol Map (ILCE-6700 `0x9209` Differential Dumps)
+- **Slot selector (`0xD23F`, `DTC_UINT8`):**
+  - `0x00` = `Off`, `0x01..0x06` = `PP1..PP6`, `0x07..0x09` = `PP7..PP9` (omitted on α6700 because S-Log3 moved to `Log Shooting Setting`), `0x0A` = `PP10` (HLG2), `0x0B` = `PP11` (S-Cinetone).
+  - **`0x41..0x44` = `PPLUT1..PPLUT4`** (exposed only in Movie / S&Q mode).
+- **Movie / S&Q detection quirk (`0x500E` vs `0xD201`):**
+  - On α6700, `0xD201` stays `0x0001` (`M`) even in Movie mode, while **`0x500E`** changes (`0x00020003` Still M → `0x00078051` Movie). `evaluateAvailability` inspects **both** `0x500E` and `0xD201`.
+- **User LUT selector (`0xD0CC`, `DTC_UINT16`):** `0x01..0x10` (`User1..User16`), enabled (`en=1`) only when `0xD23F` is `PPLUT1..PPLUT4`.
+- **Active status flags (read-only):** `0xD107` (`1` when PP active, `0` when Off) and `0xD108` (`1` when Creative Look active, `0` when PP active). When PP != `Off`, `0xD0FA–0xD102` (Creative Look + sliders) switch to `en=0`.
+- **Copy PP (`0xD0F9`, `DTC_UINT8`):** Enum lists every other `PP1–PP11` slot (excludes active slot and `PPLUT1–4`).
+- **25 Editable Sub-Parameters (`0xD0E0`–`0xD0F8`, `en=0` when `Off` or `PPLUT1–4`, `en=1` when `PP1–11`):**
+  - `0xD0E0` (`INT8`, `-15..15`): Black Level
+  - `0xD0E1` (`UINT16`): Gamma — `0x0001` Movie, `0x0002` Still, `0x0003` S-Cinetone, `0x0101–0x0104` Cine1–Cine4, `0x0201` ITU709, `0x0303` S-Log3, `0x0401–0x0404` HLG/HLG1/HLG2/HLG3 *(legacy: `0x0202` ITU709(800%), `0x0302` S-Log2)*
+  - `0xD0E2` (`UINT8`): Black Gamma Range — `0x01` Wide, `0x02` Middle, `0x03` Narrow
+  - `0xD0E3` (`INT8`, `-7..7`): Black Gamma Level *(locked `en=2` at `0` in HLG)*
+  - `0xD0E4` (`UINT8`): Knee Mode — `0x01` Auto, `0x02` Manual
+  - `0xD0E5` (`UINT16`): Knee Auto Max Point — `9000, 9250, 9500, 9750, 10000` (`90%..100% × 100`)
+  - `0xD0E6` (`UINT8`): Knee Auto Sensitivity — `0x03` High, `0x02` Mid, `0x01` Low
+  - `0xD0E7` (`UINT16`): Knee Manual Point — `7500..10500` step `250` (`75%..105% × 100`)
+  - `0xD0E8` (`INT8`, `-5..5`): Knee Manual Slope (`+5` disables Knee)
+  - `0xD0E9` (`UINT16`): Color Mode — non-HLG: `0x01` Movie, `0x02` Still, `0x03` S-Cinetone, `0x04` Cinema, `0x05` Pro, `0x06` ITU709 Matrix, `0x07` B&W, `0x08` S-Gamut3.Cine, `0x09` S-Gamut3; **HLG restricts enum to `[0x0A, 0x0B]` (`BT.2020`, `709`)**
+  - `0xD0EA` (`INT8`, `-32..32`): Saturation; `0xD0EB` (`INT8`, `-7..7`): Color Phase
+  - `0xD0EC–0xD0F1` (`INT8`, `-7..7`): Color Depth R, G, B, C, M, Y
+  - `0xD0F2` (`INT8`, `-7..7`): Detail Level; `0xD0F3` (`UINT8`): Detail Adjust Mode (`0x01` Auto, `0x02` Manual)
+  - `0xD0F4` (`INT8`, `-2..2`): Detail V/H Balance; `0xD0F5` (`UINT8`): Detail B/W Balance (`0x01..0x05` = Type 1..5)
+  - `0xD0F6` (`INT8`, `0..7`): Detail Limit; `0xD0F7` (`INT8`, `0..7`): Detail Crispening; `0xD0F8` (`INT8`, `0..4`): Detail Hi-Light Detail
+- **Dependency-ordered write sequence:** `0xD23F` slot → `80 ms` + re-fetch → (if PPLUT, write `0xD0CC`) OR (if customized `PP1–11`: `0xD0E1` Gamma → `80 ms` + re-fetch → mode selectors `0xD0E9`/`0xD0E4`/`0xD0F3`/`0xD0E2` → `60 ms` + re-fetch → remaining enabled `0xD0E0..0xD0F8` params with `20 ms` pacing) → `SonyWhiteBalanceApplier` (`0x5005` → `80 ms` → re-fetch → `0xD20F` → `0xD21C`/`0xD210`). Locked properties (e.g., `0xD0E3` in HLG) are skipped with an info note rather than failing.
+- **Shared WB helper:** `SonyWhiteBalanceApplier` enforces the exact WB sequencing for both Creative Looks and Picture Profiles.
 
 ### Complete Researched Picture Profile Availability Matrix
 
 | Blocker / Condition | Detection | User-Facing Guidance |
 | :--- | :--- | :--- |
-| **Movie Recording Active** | `0xD21F != 0` | Stop movie recording before changing Picture Profile. |
-| **Auto Modes** (`Auto`, `Auto+`, `Movie Auto`, `S&Q Auto`) | `0xD201` / `0x500E` in `{0x8000, 0x8001, 0x8054, 0x8059}` | Switch dial to `P`, `A`, `S`, `M`, `Movie (P/A/S/M)`, or `S&Q (P/A/S/M)`. |
-| **`PPLUT1–4` in Still Mode** | `slot.requiresMovieOrSnq && !isMovieMode(expMode)` | Switch to Movie or S&Q mode and ensure a User LUT is registered. |
+| **Movie Recording Active** | `0xD21F` (`1` idle / `2` rec on α6700; `0` idle / `1` rec legacy) | Stop movie recording before changing Picture Profile. |
+| **Auto Modes** (`Auto`, `Auto+`, `Movie Auto`, `S&Q Auto`) | `0x500E` (preferred; `0xD201` fallback) in `{0x8000, 0x8001, 0x8054, 0x8059}` | Switch dial to `P`, `A`, `S`, `M`, `Movie (P/A/S/M)`, or `S&Q (P/A/S/M)`. |
+| **Scene Selection (`SCN`)** | `0x500E` low 16 bits in `0x8010..0x801F` or `0x0007` | Switch mode dial out of SCN to `P`, `A`, `S`, `M`, `Movie`, or `S&Q`. |
+| **HLG Still Image On** | `0xD15D` (`UINT8`, `gs=1`): `en=1` & `cur=2` (Off=`1`, On=`2`) | **Writable!** Offer 1-tap `Turn Off HLG & Apply` (`0xD15D = 1`), or *Shooting → Image Quality/Rec → HLG Still Image → Off*. |
+| **Log Shooting Setting On** | `0xD03C` (`Select LUT`) `en=1` or `0xD196` `en=1` while `0xD23F` `en=0` | *Shooting → Image Quality/Rec → Log Shooting Setting → Log Shooting → Off*. |
+| **`PPLUT1–4` in Still Mode** | `slot.requiresMovieOrSnq && !isMovieMode(0x500E/0xD201)` | Switch to Movie or S&Q mode and ensure a User LUT is registered. |
 | **`0xD23F` Missing** | Absent from `0x9209` | Confirm PC Remote is On, exit Playback/menus, verify body supports remote PP. |
-| **`0xD23F` Locked / Read-Only** | `getSet == 0` or `isEnabled in {0, 2}` | Check **Log Shooting Setting = Off** (Flexible ISO / Cine EI / Cine EI Quick), **HLG Still Image = Off** (HEIF HDR), Scene/Panorama/USB Streaming/Playback, or card write flush. |
-| **Target Slot Absent** | Missing from `0xD23F.enumValues` | Report active enum list (note `PP7–9` omitted on α6700; `PPLUT1–4` require Movie/S&Q + LUT). |
+| **`0xD23F` Locked / Read-Only** | `getSet == 0` or `isEnabled in {0, 2}` (when neither `0xD15D` nor Log Shooting is active) | Exit Playback, USB Streaming, or open menus; wait for card write flush. |
+| **Target Slot Absent** | Missing from `0xD23F.enumValues` | Report active enum list + offer 1-tap `Switch Slot & Apply` (note `PP7–9` omitted on α6700; `PPLUT1–4` require Movie/S&Q). |
 | **Write Rejected** | `0x9205` returns non-`0x2001` | Maps ISO 15740 response (`0x2019` Device Busy, `0x200F` Access Denied, `0x201C` Invalid Value, `0x201D` Invalid Parameter, `0x200A`/`0x2005` Unsupported). |
 | **Silent Ignore** | Post-write `80 ms` re-fetch mismatch | Warns that camera returned `0x2001` but stayed on the previous slot. |
+
+> **Note on α6700 `0xD201` vs `0x500E`:** On ILCE-6700, `0xD201` (`enum=[0x1, 0x1F, 0x11..0x15]`) reflects D-Range Optimizer (DRO) rather than the exposure mode dial. Always prefer `0x500E` (`ExposureProgram`) for shooting-mode detection.
 
 ### Non-Blocking Side Effects & Future Sub-Parameter Rules
 - When `Picture Profile != Off`: **Creative Look** is fixed to `[-]` and **D-Range Optimizer / Auto HDR** are fixed to `Off`.

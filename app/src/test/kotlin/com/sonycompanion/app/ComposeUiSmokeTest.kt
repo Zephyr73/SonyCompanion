@@ -18,6 +18,9 @@ import com.sonycompanion.app.ui.rememberPermissionFlow
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
+import com.sonycompanion.core.ptp.PictureProfileBlocker
+import com.sonycompanion.core.ptp.PictureProfileBlockerCode
+import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -79,8 +82,8 @@ class ComposeUiSmokeTest {
         }
 
         composeRule.onNodeWithText("Daily FL").assertIsDisplayed()
-        composeRule.onNodeWithText("CREATIVE LOOKS").assertIsDisplayed()
-        composeRule.onNodeWithText("PICTURE PROFILES").performClick()
+        composeRule.onNodeWithText("LOOKS").assertIsDisplayed()
+        composeRule.onNodeWithText("PROFILES").performClick()
 
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Interview Cinetone").assertIsDisplayed()
@@ -88,6 +91,73 @@ class ComposeUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("WI-FI NOT CONNECTED").assertIsDisplayed()
         composeRule.onNodeWithText("Go to Connect").assertIsDisplayed()
+    }
+
+    @Test
+    fun `CreativeLooksScreen shows inline Turn Off PP strip and hides technical details by default`() {
+        val blocker = PictureProfileBlocker(
+            code = PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE,
+            title = "Picture Profile (PP4) Is On",
+            message = "Creative Looks are turned off while a Picture Profile is active.",
+            fixHint = "Tap 'Turn Off PP & Apply' below to switch back to Creative Looks.",
+            rawDetail = "0xD23F(gs=1,en=1,cur=0x04)",
+            canDisablePictureProfile = true,
+            activeSlotCode = "PP4",
+        )
+        val readiness = PictureProfileCameraReadiness(
+            modeLabel = "Movie A",
+            isMovieOrSnq = true,
+            activeSlot = PictureProfileSlot.PP4,
+            supportedSlots = listOf(PictureProfileSlot.OFF, PictureProfileSlot.PP4),
+            ppWritable = true,
+            globalBlocker = null,
+            lookWritable = false,
+            lookBlocker = blocker,
+        )
+        val lookPreset = CreativeLookPreset(id = "look-1", name = "Daily FL")
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    CreativeLooksScreen(
+                        presets = persistentListOf(lookPreset),
+                        pictureProfiles = persistentListOf(),
+                        looksState = CreativeLooksUiState(
+                            activeSection = LooksSection.CREATIVE_LOOKS,
+                            cameraReadiness = readiness,
+                            activeBlocker = blocker,
+                            pendingBlockedLook = lookPreset,
+                        ),
+                        connection = ConnectionUiState(isUsbCameraConnected = true),
+                        onSelectSection = {},
+                        onSelectApplyTarget = {},
+                        onNavigateToCamera = {},
+                        onRefreshUsb = {},
+                        onImportFromCamera = {},
+                        onApplyLook = {},
+                        onRevertLook = {},
+                        onResetLookDefaults = {},
+                        onEditLook = {},
+                        onDuplicateLook = {},
+                        onToggleFavoriteLook = {},
+                        onDeleteLook = {},
+                        onApplyProfile = {},
+                        onRevertProfile = {},
+                        onResetProfileOff = {},
+                        onEditProfile = {},
+                        onDuplicateProfile = {},
+                        onToggleFavoriteProfile = {},
+                        onDeleteProfile = {},
+                        onDismissStatus = {},
+                        onDismissBlocker = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Turn Off PP").assertIsDisplayed()
+        composeRule.onNodeWithText("Turn Off PP & Apply").assertIsDisplayed()
+        composeRule.onNodeWithText("Technical details").assertIsDisplayed()
     }
 
     @Test

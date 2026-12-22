@@ -136,24 +136,31 @@ object SonyRemotePropCodec {
         else -> "WB 0x%04X".format(raw and 0xFFFFL)
     }
 
-    fun formatExposureMode(raw: Long): String = when (raw and 0xFFFFL) {
+    fun formatExposureMode(raw: Long): String = when (val code = raw and 0xFFFFL) {
         0x0001L -> "M"
         0x0002L -> "P"
         0x0003L -> "A"
         0x0004L -> "S"
+        0x0007L -> "Scene (Portrait)"
         0x8000L -> "Auto"
         0x8001L -> "Auto+"
+        in 0x8010L..0x801FL -> "Scene Selection"
         0x8050L -> "Movie P"
         0x8051L -> "Movie A"
         0x8052L -> "Movie S"
         0x8053L -> "Movie M"
         0x8054L -> "Movie Auto"
-        0x8055L -> "S&Q P"
-        0x8056L -> "S&Q A"
-        0x8057L -> "S&Q S"
-        0x8058L -> "S&Q M"
+        0x8055L, 0x805AL -> "S&Q P"
+        0x8056L, 0x805BL -> "S&Q A"
+        0x8057L, 0x805CL -> "S&Q S"
+        0x8058L, 0x805DL -> "S&Q M"
         0x8059L -> "S&Q Auto"
-        else -> "Mode 0x%04X".format(raw and 0xFFFFL)
+        else -> "Mode 0x%04X".format(code)
+    }
+
+    fun isSceneSelectionMode(raw: Long): Boolean {
+        val code = raw and 0xFFFFL
+        return code in 0x8010L..0x801FL || code == 0x0007L
     }
 
     fun isMovieMode(raw: Long): Boolean {

@@ -284,7 +284,11 @@ fun SettingsAndDiagnosticsScreen(
                         AlphaButton(
                             text = "Import JSON",
                             modifier = Modifier.weight(1f),
-                            onClick = { importPresetsLauncher.launch(arrayOf("application/json", "text/plain")) },
+                            onClick = {
+                                importPresetsLauncher.launch(
+                                    arrayOf("application/json", "text/plain", "application/octet-stream"),
+                                )
+                            },
                         )
                     }
                 }
