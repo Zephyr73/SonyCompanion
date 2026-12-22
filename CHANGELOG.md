@@ -2,6 +2,12 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [0.1.31] - 2026-12-21
+
+### Fixed
+- **White Balance Green–Magenta (`0xD210`) Sign Inversion**:
+  - Negated `wbShiftGreenMagenta` when encoding and decoding Sony PTP `0xD210` in `SonyCreativeLookApplier` (`applyPreset` and `captureSnapshot`), since Sony cameras use negative values for Magenta and positive values for Green while the app model uses `+ = M` and `- = G`.
+
 ## [0.1.29] - 2026-12-20
 
 ### Fixed

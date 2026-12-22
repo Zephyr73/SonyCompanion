@@ -195,7 +195,9 @@ object SonyCreativeLookApplier {
                 } ?: failed.add("WB A-B (missing code)")
 
                 map.gmFilter?.let { gmDesc ->
-                    writeIfNeeded("WB G-M", gmDesc, encodeFilterShift(gmDesc, clean.wbShiftGreenMagenta))
+                    // Sony PTP 0xD210 uses negative values for Magenta and positive for Green,
+                    // opposite to the app model (+ = M, - = G).
+                    writeIfNeeded("WB G-M", gmDesc, encodeFilterShift(gmDesc, -clean.wbShiftGreenMagenta))
                 } ?: failed.add("WB G-M (missing code)")
             }
 
@@ -282,7 +284,7 @@ object SonyCreativeLookApplier {
             ?: WhiteBalanceMode.KEEP_CAMERA
         val kelvin = map.colorTemp?.currentValue?.toInt()?.takeIf { it in 2500..9900 } ?: 5500
         val ab = decodeFilterShift(map.abFilter, CreativeLookPreset.WB_AB_STEP)
-        val gm = decodeFilterShift(map.gmFilter, CreativeLookPreset.WB_GM_STEP)
+        val gm = -decodeFilterShift(map.gmFilter, CreativeLookPreset.WB_GM_STEP)
         return CreativeLookPreset(
             name = "Previous Camera Look (${base.code})",
             baseLook = base,
