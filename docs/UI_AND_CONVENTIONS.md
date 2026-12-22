@@ -16,8 +16,8 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
 - **Typography**: Bundled **Inter** (`InterFontFamily`, variable weight) for UI headers, tabs, labels, and body copy; **JetBrains Mono** (`JetBrainsMonoFamily` / `SonyTelemetryStyle` with `fontFeatureSettings = "tnum"` tabular numerals) strictly for technical telemetry, exposure readouts, hex opcodes, and diagnostic logs.
 - **Brand Mark & Iconography**: `ic_sony_alpha` renders the geometric Sony `α` emblem optically aligned against `Inter` titles (`PlatformTextStyle(includeFontPadding = false)`). Custom 24dp camera-native vectors live in `app/.../ui/SonyIcons.kt` (`CameraLink`, `EvfViewfinder`, `SdTransfer`, `CreativePrism`, `HardwareDial`, `DiagnosticsPulse`).
 - **Geometry (`SonyFlatShapes`)**: All shapes use `RoundedCornerShape(0.dp)`. Keep corners crisp and rectangular.
-- **Shared Components**: Always prefer `AlphaDivider`, `AlphaSectionLabel`, `AlphaStatusBadge`, `AlphaButton`, `AlphaIconButton`, `AlphaTextLink`, `AlphaTabUnderline`, `AlphaSegmentedToggle`, `SonyToggleSwitch` (hardware detent switch), `AlphaSlider`, `AlphaInputField`, `AlphaProgressBar`, and `AlphaModal`.
-- **System Bars**: `MainActivity` passes `SystemBarStyle.dark(TRANSPARENT)` to `enableEdgeToEdge(...)` so status and navigation bar icons stay bright even when the phone's system theme is Light mode. Full-screen overlays (`MediaViewerOverlay`) must apply `statusBarsPadding()` and `navigationBarsPadding()`.
+- **Shared Components**: Always prefer `AlphaDivider`, `AlphaSectionLabel`, `AlphaStatusBadge`, `AlphaButton`, `AlphaIconButton`, `AlphaTextLink`, `AlphaTabUnderline`, `AlphaSegmentedToggle`, `SonyToggleSwitch` (hardware detent switch), `AlphaSlider`, `AlphaInputField`, `AlphaProgressBar`, `AlphaModal`, `CameraConnectionRequiredModal` (`ui/ConnectionModals.kt`), `rememberPermissionFlow` (`ui/PermissionRequester.kt`), `LooksTopToolbar` (`looks/LooksToolbar.kt`), and `DiagnosticsComponents` (`settings/DiagnosticsComponents.kt`).
+- **System Bars & Refresh Rate**: `MainActivity` passes `SystemBarStyle.dark(TRANSPARENT)` to `enableEdgeToEdge(...)` so status and navigation bar icons stay bright even when the phone's system theme is Light mode, enables Android 15+ Adaptive Refresh Rate (`setFrameRatePowerSavingsBalanced(true)`) with a soft `preferredRefreshRate` peak-Hz fallback on non-ARR displays, and delegates UI to `SonyCompanionRoot`. Full-screen overlays (`MediaViewerOverlay`, `QrScannerDialog`) apply `statusBarsPadding()` and `navigationBarsPadding()` with `decorFitsSystemWindows = false`.
 
 ---
 
@@ -56,8 +56,8 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
 
 ## 5. Permissions & Diagnostics
 
-- **Runtime permissions:** Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, and `POST_NOTIFICATIONS` from Compose `rememberLauncherForActivityResult` launchers before scanning or starting `LocationSyncService`. Treat `POST_NOTIFICATIONS` as optional for BLE scanning/connecting so denying notifications doesn't break camera pairing.
-- **Diagnostics:** `Advanced Diagnostics` (inside Settings) separates logs into `BLE`, `USB`, `Wi-Fi / PTP`, and `All` tabs, capped cleanly in memory, with `Clear` and `Export` (SAF `CreateDocument`) actions.
+- **Runtime permissions:** Use `rememberPermissionFlow` (`ui/PermissionRequester.kt`) to handle `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, `CAMERA`, and `POST_NOTIFICATIONS` with pre-launch rationale modals and settings redirects. Treat `POST_NOTIFICATIONS` as optional for BLE scanning/connecting so denying notifications doesn't break camera pairing.
+- **Diagnostics:** `Advanced Diagnostics` (inside Settings, backed by `DiagnosticsActions` and `DiagnosticsComponents`) separates logs into `All`, `BLE`, `USB`, and `Wi-Fi / PTP` tabs with Build/Device/Runtime overview, severity filters, live search, SSH host-key management, in-place BLE scanning, USB/Wi-Fi readiness probes, `Clear`, and redacted SAF `Export`.
 
 ---
 
@@ -65,7 +65,7 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
 
 Before merging or tagging any change:
 1. `./gradlew :core:model:test testDebugUnitTest --no-daemon` passes cleanly across `:core:model`, `:app`, `:core:database`, `:core:ble`, `:core:ptp`.
-2. `./gradlew detekt --no-daemon` reports zero findings.
+2. `./gradlew detekt --no-daemon` (and CI type-resolved `./gradlew :core:model:detektMain :core:ble:detektDebug :core:ptp:detektDebug :core:database:detektDebug :app:detektDebug --no-daemon`) reports zero findings.
 3. `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon` reports zero errors.
 4. `./gradlew :app:assembleDebug` (and `:app:assembleRelease` when keystore is configured) compiles cleanly.
 5. Update `CHANGELOG.md` under **Added** / **Changed** / **Fixed** with plain-language descriptions.

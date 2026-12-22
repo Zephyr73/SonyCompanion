@@ -22,26 +22,28 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 
 | Document | When to Read |
 | :--- | :--- |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module dependencies, `MainViewModel` + `viewmodel/*` controller architecture, `MediaSessionActor` concurrency, Room DB schema/migrations, and security model (`SecretPrefsCipher`, SSH TOFU, `allowBackup=false`). |
-| [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) | **Crucial before touching `:core:ble` or `:core:ptp`.** Documents exact Sony GATT UUIDs/payloads, Wi-Fi/SSH tunneling, `RemoteTransfer` vs `0x9212` binary formats, Creative Look/WB ordering, and **what we tried, what failed, and what works**. |
-| [`docs/BUILD_RELEASE_AND_UPDATES.md`](docs/BUILD_RELEASE_AND_UPDATES.md) | JDK/SDK toolchain, versioning formula, release keystore setup (local & GitHub Secrets), CI pipeline, and `AppUpdater` (`PackageInstaller` + pre-flight SHA-256 verification). |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module dependencies, `MainViewModel` + `viewmodel/*` controller architecture, `MediaSessionActor` concurrency, Room DB schema/migrations, and security model (`SecretPrefsCipher`, SSH TOFU, `allowBackup=false`, FOSS guarantees). |
+| [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) | **Crucial before touching `:core:ble` or `:core:ptp`.** Documents exact Sony GATT UUIDs/payloads, Wi-Fi/SSH tunneling, `RemoteTransfer` vs `0x9212`, Live View (`0xFFFFC002`), Creative Look/WB ordering, Picture Profiles (`0xD23F`/`0xD0E0`–`0xD0F8`), and **what we tried, what failed, and what works**. |
+| [`docs/BUILD_RELEASE_AND_UPDATES.md`](docs/BUILD_RELEASE_AND_UPDATES.md) | JDK/SDK toolchain, versioning formula, release keystore setup (local & GitHub Secrets), CI FOSS/quality gates, fork quick-start, and `AppUpdater` (`PackageInstaller` + pre-flight SHA-256 verification). |
 | [`docs/UI_AND_CONVENTIONS.md`](docs/UI_AND_CONVENTIONS.md) | `SonyAlphaPalette`, `SonyCompanionTheme` primitives, bundled Inter + JetBrains Mono typography, custom `SonyIcons`, optical `ic_sony_alpha` alignment, Compose stability, and testing checklist. |
-| [`docs/TESTING_AND_DEBUGGING.md`](docs/TESTING_AND_DEBUGGING.md) | Running JVM unit tests with fakes, Android Lint, LeakCanary/StrictMode checks, Compose compiler reports, and Advanced Diagnostics. |
+| [`docs/TESTING_AND_DEBUGGING.md`](docs/TESTING_AND_DEBUGGING.md) | Running JVM/Robolectric/Compose UI tests with fakes, JaCoCo coverage, Android Lint, LeakCanary/StrictMode checks, Compose compiler reports, and Advanced Diagnostics. |
 
 ### Where Do I Change X? (Quick Lookup for Contributors & AI Agents)
 
 | Task | Primary Files | Verify With |
 | :--- | :--- | :--- |
-| Add/edit Live View HUD control | `SonyRemotePropCodec.kt`, `LiveViewController.kt`, `LiveViewComponents.kt` | `SonyRemotePropCodecTest` |
-| Change Transfer grid/grouping/thumbs | `TransferCatalogPipeline.kt`, `TransferController.kt`, `MediaBitmapStore.kt`, `TransferScreen.kt` | `TransferCatalogPipelineTest` |
-| Modify BLE GATT / GPS / Wi-Fi wake | `SonyBleConnector.kt`, `SonyBleScanner.kt`, `SonyGpsPayloadEncoder.kt`, `LocationSyncService.kt` | `SonyBleProtocolTest`, `SonyGpsPayloadEncoderTest` |
-| Modify Wi-Fi PTP/IP or USB PTP | `PtpIpSession.kt`, `UsbPtpSession.kt`, `MediaSessionActor.kt`, `SonyRemoteSession.kt` | `MediaSessionActorLifecycleTest`, `SonyRemoteTransferParserTest` |
-| Modify Creative Looks / WB | `SonyCreativeLookApplier.kt`, `SonyWhiteBalanceApplier.kt`, `LooksController.kt`, `LooksScreen.kt` | `SonyCreativeLookApplierTest` |
-| Modify Picture Profiles / Blockers | `PictureProfilePreset.kt`, `SonyPictureProfileApplier.kt`, `PictureProfileEditorDialog.kt`, `LooksDialogs.kt` | `SonyPictureProfileApplierTest` |
+| Add/edit Live View HUD control | `SonyRemotePropCodec.kt`, `LiveViewController.kt`, `LiveViewComponents.kt`, `LiveViewPortraitLayout.kt`, `LiveViewLandscapeLayout.kt` | `SonyRemotePropCodecTest`, `SonyRemoteSessionTest` |
+| Change Transfer grid/grouping/thumbs | `TransferCatalogPipeline.kt`, `TransferController.kt`, `MediaBitmapStore.kt`, `TransferScreen.kt`, `transfer/TransferFastScrollbar.kt` | `TransferCatalogPipelineTest`, `TransferControllerTest` |
+| Modify BLE GATT / GPS / Wi-Fi wake | `SonyBleConnector.kt`, `SonyBleWifiWakeController.kt`, `SonyBleLocationChannel.kt`, `BleGattQueue.kt`, `BleCredentialParser.kt`, `SonyBleScanner.kt`, `SonyGpsPayloadEncoder.kt`, `LocationSyncService.kt` | `SonyBleProtocolTest`, `SonyGpsPayloadEncoderTest` |
+| Modify Wi-Fi PTP/IP or USB PTP | `PtpIpSession.kt`, `PtpIpDiscovery.kt`, `UsbPtpSession.kt`, `MediaSessionActor.kt`, `MediaCatalogScanner.kt`, `SonyRemoteSession.kt` | `MediaSessionActorLifecycleTest`, `MediaSessionActorSchedulerTest`, `PtpIpDiscoveryTest`, `PtpIpSessionTest` |
+| Modify Creative Looks / WB | `SonyCreativeLookApplier.kt`, `SonyWhiteBalanceApplier.kt`, `LooksController.kt`, `LooksScreen.kt`, `looks/LooksToolbar.kt` | `SonyCreativeLookApplierTest`, `LooksControllerTest`, `ComposeUiSmokeTest` |
+| Modify Picture Profiles / Blockers | `PictureProfilePreset.kt`, `SonyCameraColorGuard.kt`, `SonyPictureProfileApplier.kt`, `PictureProfileEditorDialog.kt`, `PictureProfileParamSections.kt`, `LooksDialogs.kt` | `SonyPictureProfileApplierTest`, `SonyCameraColorGuardTest`, `ComposeUiSmokeTest` |
 | Modify Color Palette / Tone Curve | `SonyColorMath.kt`, `SonyLookColorPreview.kt` | `SonyLookColorSimulatorTest` |
-| Modify JSON Backup / SAF I/O | `SonyCompanionDatabase.kt` (`PresetBackupCodec`), `di/SafTextIo.kt`, `SettingsScreen.kt` | `PresetBackupCodecTest` |
-| Update Diagnostics / Redaction | `DiagnosticsModels.kt`, `DiagnosticsRecorder.kt`, `DiagnosticsController.kt`, `SettingsScreen.kt` | `DiagnosticsRecorderTest` |
-| Update App UI Theme / Icons / Logo | `SonyCompanionTheme.kt`, `ui/SonyIcons.kt`, `res/drawable/ic_sony_alpha.xml`, `res/font/` | `:app:lintDebug`, `:app:assembleDebug` |
+| Modify JSON Backup / SAF I/O | `SonyCompanionDatabase.kt` (`PresetBackupCodec`), `di/SafTextIo.kt`, `SettingsScreen.kt` | `PresetBackupCodecTest`, `SonyCompanionDatabaseMigrationTest` |
+| Modify Root Nav / Refresh Rate / Permissions | `MainActivity.kt`, `navigation/SonyCompanionRoot.kt`, `navigation/RootNavigationChrome.kt`, `navigation/TabRoutes.kt`, `ui/PermissionRequester.kt` | `ComposeUiSmokeTest`, `:app:lintDebug` |
+| Modify QR Scanner / In-App Updater | `qr/QrScannerDialog.kt`, `SonyQrParser.kt`, `AppUpdater.kt`, `UpdateController.kt`, `UpdateInstallReceiver.kt` | `QrScannerDecoderTest`, `SonyQrParserTest`, `AppUpdaterTest` |
+| Update Diagnostics / Redaction / Probes | `DiagnosticsModels.kt`, `DiagnosticsRecorder.kt`, `DiagnosticsController.kt`, `CameraSessionHost.kt` (`SshKnownHostsStore`), `settings/AdvancedDiagnosticsView.kt`, `settings/DiagnosticsComponents.kt`, `SettingsScreen.kt` | `DiagnosticsRecorderTest`, `ComposeUiSmokeTest` |
+| Update App UI Theme / Icons / Logo | `SonyCompanionTheme.kt`, `AlphaComponents.kt`, `ui/SonyIcons.kt`, `res/drawable/ic_sony_alpha.xml`, `res/font/` | `:app:lintDebug`, `:app:assembleDebug` |
 
 ---
 
@@ -49,18 +51,25 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 
 - **`build-logic/`** — Gradle convention plugins (`sonycompanion.android.application`, `sonycompanion.android.library`, `sonycompanion.android.compose`, `sonycompanion.jvm.library`, `sonycompanion.android.room`) centralizing SDK 36, Java 21, Compose stability config (`app/compose_compiler_config.conf`), and Room schema export.
 - **`:app`** — Compose UI, DI (`AppContainer`, `CameraPreferencesStore`, `SafTextIo`), lifecycle services, security, and self-updater:
+  - `camera/` — `ConnectionCards.kt`.
   - `di/` — `AppContainer.kt`, `CameraPreferencesStore.kt`, `SafTextIo.kt` (`"wt"` truncating SAF writes).
-  - `diagnostics/` — `DiagnosticsRecorder.kt` (500-entry chronological ring buffer + PII redaction).
+  - `diagnostics/` — `DiagnosticsRecorder.kt` (500-entry chronological ring buffer + multi-channel filtering + PII redaction).
+  - `liveview/` — `LiveViewComponents.kt`, `LiveViewPortraitLayout.kt`, `LiveViewLandscapeLayout.kt`.
+  - `looks/` — `LooksToolbar.kt` (two-row filter dropdown + aligned action toolbar), `LooksDialogs.kt`, `LooksEditorDialogs.kt`, `LooksPresetCards.kt`, `PictureProfileEditorDialog.kt`, `PictureProfileParamSections.kt`.
   - `media/` — `MediaBitmapStore.kt` (off-main-thread sampled JPEG decoding + bounded RAM LRU).
-  - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography), `ConnectionModals.kt` (`CameraConnectionRequiredModal`).
-  - `looks/` — `LooksDialogs.kt`, `LooksEditorDialogs.kt`, `LooksPresetCards.kt`, `PictureProfileEditorDialog.kt`, `PictureProfileParamSections.kt`.
+  - `navigation/` — `SonyCompanionRoot.kt` (5-tab root with adaptive landscape navigation rail on `Live`), `RootNavigationChrome.kt`, `TabRoutes.kt`.
+  - `qr/` — `QrScannerDialog.kt` (pure-FOSS CameraX + ZXing QR scanner).
+  - `settings/` — `AdvancedDiagnosticsView.kt`, `DiagnosticsComponents.kt`, `CameraSetupGuideDialog.kt`.
+  - `transfer/` — `MediaViewerOverlay.kt`, `TransferDialogs.kt`, `TransferFastScrollbar.kt`.
+  - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography), `ConnectionModals.kt` (`CameraConnectionRequiredModal`), `PermissionRequester.kt` (`rememberPermissionFlow`).
+  - `AlphaComponents.kt` — Shared Sony Alpha OLED flat UI primitives.
   - `SonyColorMath.kt` / `SonyLookColorPreview.kt` — Linear-light + OKLCH color simulation, 10-swatch strips, and aligned tone curve graph.
-  - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), optical `ic_sony_alpha` header alignment, 5-tab root (`Connect`, `Live`, `Transfer`, `Looks`, `Settings`) with landscape navigation rail on `Live`.
-  - `MainViewModel.kt` + `viewmodel/` — Connection coordinator (`BLE`, Wi-Fi Direct/Shared Wi-Fi, USB-C OTG) delegating cleanly to `LiveViewController`, `TransferController`, `TransferCatalogPipeline`, `LooksController`, `DiagnosticsController`, and `UpdateController` via `CameraSessionHost`.
-- **`:core:model`** — Pure JVM Kotlin (`org.jetbrains.kotlin.jvm`) `@Serializable` domain & diagnostics models (`CameraModels`, `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`, `SonyJson`).
-- **`:core:database`** — Room database v5 (`SonyCompanionDatabase` with exported schema JSONs under `schemas/`, `MIGRATION_1_2`–`MIGRATION_4_5`, `CreativeLookDao`, `PictureProfileDao`, `PairedCameraDao`, `StarterPresets`, `PresetBackupCodec` v4 with BOM + trailing-bytes recovery).
-- **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`, `SonyBleWifiWakeController`, `SonyBleLocationChannel`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
-- **`:core:ptp`** — `MediaSessionActor` (`MediaCatalogScanner`, `MediaViewerFetcher`, `MediaDownloadRunner`, single-threaded 3-tier priority coordinator with `shutdown()`), `SonyRemoteSession` (`0x9201` PC Remote Live View + zero-copy `SonyLiveViewFrame` + 500ms telemetry throttle + `shutdown()`), `SonyLiveViewParser`, `SonyRemotePropCodec`, `MediaThumbnailCache`, `PtpIpSession`, `UsbPtpSession` / `UsbPtpProbe`, `SonySdioProtocol`, `SonyRemoteTransferParser`, `PtpObjectParser`, `SonyExtPropParser`, `SonyCameraColorGuard`, `SonyPropDumpFormatter`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyWhiteBalanceApplier`, `MediaMetadataExtractor`, and `MediaStoreSaver`.
+  - `MainActivity.kt` — Minimal entry point: edge-to-edge dark system bars (`SystemBarStyle.dark`), Android 15+ Adaptive Refresh Rate (ARR) / peak-Hz soft hint, USB attach intents, and hosting `SonyCompanionRoot`.
+  - `MainViewModel.kt` + `viewmodel/` — Coordinator implementing `CameraSessionHost` (including `SshKnownHostsStore`), delegating cleanly to `CameraConnectionController`, `LiveViewController`, `TransferController`, `TransferCatalogPipeline`, `LooksController`, `DiagnosticsController`, and `UpdateController`.
+- **`:core:model`** — Pure JVM Kotlin (`org.jetbrains.kotlin.jvm`) `@Serializable` domain & utility layer: `AppDispatchers`, `CoroutineUtils` (`runCatchingCancellable`), `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`, and `SonyJson`.
+- **`:core:database`** — Room database v5 (`SonyCompanionDatabase` with exported schema JSONs under `schemas/`, `MIGRATION_1_2`–`MIGRATION_4_5`, `Daos.kt`, `Entities.kt`, `StarterPresets`, `PresetBackupCodec` v4 with BOM + trailing-bytes recovery).
+- **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`, `SonyBleWifiWakeController`, `SonyBleLocationChannel`, `BleGattQueue`, `BleCredentialParser`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
+- **`:core:ptp`** — `MediaSessionActor` (`MediaCatalogScanner`, `MediaViewerFetcher`, `MediaDownloadRunner`, single-threaded 3-tier priority coordinator with `shutdown()`), `SonyRemoteSession` (`0x9201` PC Remote Live View + zero-copy `SonyLiveViewFrame` + 500ms telemetry throttle + `shutdown()`), `SonyLiveViewParser`, `SonyRemotePropCodec`, `MediaThumbnailCache`, `MediaComparators`, `PtpIpSession`, `PtpIpDiscovery`, `UsbPtpSession` / `UsbPtpProbe`, `SonySdioProtocol`, `SonyRemoteTransferParser`, `PtpObjectParser`, `SonyExtPropParser`, `SonyCameraColorGuard`, `SonyPropDumpFormatter`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyWhiteBalanceApplier`, `MediaMetadataExtractor`, and `MediaStoreSaver`.
 
 ---
 
@@ -88,8 +97,16 @@ Before modifying code, verify every change against these hard-won constraints:
    - `StarterPresets.defaults()` in `core/database/src/main/kotlin/com/sonycompanion/core/database/SonyCompanionDatabase.kt` MUST always return `emptyList()` in the repository and in public/CI/release builds. Never commit or push third-party recipes, `local-creative-looks.md`, or `*.pdf` recipe files.
    - **Local developer phone builds only**: When the user asks to build or install the app to their phone for local development and `local-creative-looks.md` exists in the repo root, temporarily populate `StarterPresets.defaults()` from `local-creative-looks.md` (with `CURRENT_VERSION = 4` so `LooksController.seedStarterPresetsIfNeeded()` seeds them), build and install to the phone, and **immediately revert** `SonyCompanionDatabase.kt` back to `emptyList()` (`CURRENT_VERSION = 3`) before finishing or committing.
 9. **Prefer `0x500E` over `0xD201` for shooting-mode detection, and use `"wt"` for Android 10+ SAF overwrites.**
-   - On ILCE-6700, `0xD201` reports DRO instead of Exposure Mode — always read `0x500E` first (see [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) §5).
+   - On ILCE-6700, `0xD201` reports DRO instead of Exposure Mode — always read `0x500E` first (see [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) §6).
    - Always open SAF output streams with `"wt"` via `SafTextIo.writeUtf8` so overwriting shorter files truncates cleanly (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §4).
+10. **Pure-FOSS compliance & side-by-side package IDs.**
+    - Never introduce `com.google.android.gms`, `com.google.firebase`, or `com.android.billingclient` dependencies. Keep `dependenciesInfo { includeInApk = false; includeInBundle = false }` in `app/build.gradle.kts` (enforced by CI).
+    - Debug builds use `applicationIdSuffix = ".debug"` (`com.sonycompanion.app.debug`) so dev installs never overwrite release installs (`com.sonycompanion.app`).
+11. **Detekt `LargeClass` (700-line cap) & injected `AppDispatchers`.**
+    - Keep classes ≤ 700 lines (`config/detekt/detekt.yml`; `CameraConnectionController.kt` sits at 695 lines — extract helpers rather than growing it).
+    - Never hardcode `Dispatchers.IO`/`Dispatchers.Default` (`coroutines:InjectDispatcher`); inject `AppDispatchers`. All public/internal composables must satisfy `nlopez/compose-rules` (`Modifier` defaults, no wildcard/unused imports).
+12. **Windows PowerShell 5.1 shell conventions.**
+    - On Windows dev machines, use `;` with `$LASTEXITCODE` checks instead of `&&`/`||`, and capture screenshots via `adb shell screencap -p /data/local/tmp/screen.png` + `adb pull` (never PowerShell `>` binary redirection).
 
 ---
 
@@ -98,7 +115,10 @@ Before modifying code, verify every change against these hard-won constraints:
 - **JDK**: Java **21** required (`compileSdk = 36`, `minSdk = 29`, `targetSdk = 36`).
 - **Debug APK**: `./gradlew :app:assembleDebug`
 - **Release APK** (uses `keystore.properties` or `SIGNING_*` env vars when present): `./gradlew :app:assembleRelease`
-- **All Unit Tests**: `./gradlew :core:model:test testDebugUnitTest --no-daemon`
+- **All Unit & UI Tests**: `./gradlew :core:model:test testDebugUnitTest --no-daemon` *(add `-Pcoverage=true` with `jacocoTestReport`/`createDebugUnitTestCoverageReport` for coverage)*
+- **Detekt (local & CI type-resolved)**:
+  - `./gradlew detekt --no-daemon`
+  - `./gradlew :core:model:detektMain :core:ble:detektDebug :core:ptp:detektDebug :core:database:detektDebug :app:detektDebug --no-daemon`
 - **Android Lint**: `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon`
 
 ---

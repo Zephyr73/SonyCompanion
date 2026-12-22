@@ -90,7 +90,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
 - **`openMediaEndpoint`** inspects `GetDeviceInfo` (`0x1001`) via `PtpDeviceInfo.supportsRemoteTransfer`:
   - **RemoteTransfer Path (`0x923B`–`0x923E` — preferred on α6700 in both Wi-Fi and USB `PC Remote` modes):**
     1. Performs `SDIO_Connect(1)`, `SDIO_Connect(2)`, `SDIO_GetExtDeviceInfo(0x012C)`, `SDIO_Connect(3)` **without** sending `0x9212`. Camera stays 100% ready to shoot!
-    2. `0x923B` (`OP_SONY_GET_CAPTURED_DATE_LIST`, param `slot=1`): returns int32 count + int64 UTC ms timestamps.
+    2. `0x923B` (`OP_SONY_GET_CAPTURED_DATE_LIST`, dual-slot scanning across `slots = listOf(1, 2)` with graceful fallback when slot 2 is absent/unsupported): returns int32 count + int64 UTC ms timestamps.
     3. `MediaSessionActor` groups dates into **newest-first 8-date windows** so today's photos load first!
     4. `0x923C` (`OP_SONY_GET_CONTENTS_INFO_LIST`, params `[afterLo, afterHi, 100, slot, 0]`): parsed by `SonyRemoteTransferParser` (`0x90`-byte header, per-content metadata, `shotMarkCount`, per-file path, format, `sizeBytes`, 32-byte UMID, optional image/video/audio structs; skips `0xBA82` XML sidecars).
     5. `0x923E` (`OP_SONY_GET_CONTENTS_COMPRESSED_DATA`, params `[contentId, (slot shl 24) or fileId, type]`): `type=1` for grid thumbnail, `type=2` for `1616×1080` instant viewer screennail.
@@ -125,8 +125,8 @@ This document captures **everything learned from live hardware testing (Sony ILC
    - Write `0xD21C` (`WB A-B`) and `0xD210` (`WB G-M`) normalized for both signed (`-7..+7`) and unsigned offset (`0..14`) camera ranges via `encodeFilterShift` / `decodeFilterShift`.
      - **Fine-step resolution:** `wbShiftAmberBlue` uses `0.5` steps (`B7..A7`); `wbShiftGreenMagenta` uses `0.25` steps (`G7..M7`).
      - **`0xD210` Green–Magenta sign inversion (live-verified on ILCE-6700):** Sony cameras encode **negative = Magenta (`M`)** and **positive = Green (`G`)**, while SonyCompanion's domain model uses **`+ = Magenta (M)`** and **`- = Green (G)`**. `SonyWhiteBalanceApplier` negates `wbShiftGreenMagenta` on both encode and decode (`applyWhiteBalance` and `captureSnapshot`), shared across Creative Looks and Picture Profiles.
-6. **Creative Look ↔ Picture Profile Mutual Exclusion (`SonyCreativeLookApplier`):**
-   - `SonyCreativeLookApplier` shares `evaluateSharedCameraBlockers()` and `detectHlgOrLogLock()` with `SonyPictureProfileApplier`.
+6. **Creative Look ↔ Picture Profile Mutual Exclusion (`SonyCameraColorGuard`):**
+   - `SonyCreativeLookApplier` and `SonyPictureProfileApplier` both delegate blocker detection and unlock writes to `SonyCameraColorGuard` (keeping the two appliers acyclic).
    - When **Picture Profile** (`0xD23F != 0x00`), **HLG Still Image** (`0xD15D == 2`), or **Log Shooting** (`0xD03C` / `0xD196` active) is enabled, the camera locks `0xD0FA–0xD102` (`en=0`).
    - `readCurrentLook()` explicitly refuses to import while locked (instead of saving a placeholder `ST` look).
    - **1-tap recovery:** `disablePictureProfileAndApply()` writes `0xD23F = 0x00` → sleeps `80 ms` → re-fetches `0x9209` → applies the Creative Look; `disableHlgStillAndApply()` writes `0xD15D = 1` → sleeps `80 ms` → re-fetches → applies the Creative Look.
@@ -217,12 +217,36 @@ This document captures **everything learned from live hardware testing (Sony ILC
 
 ---
 
-## 6. Hardware Research Methodology & Common Pitfalls
+## 6. PC Remote Live View & Camera Control (`SonyRemoteSession`, `SonyLiveViewParser`, `SonyRemotePropCodec`)
+
+### Single-Threaded Session & Handshake
+- `SonyRemoteSession` runs on a dedicated single-threaded actor (`SonyRemoteActor`), acquiring the camera's exclusive PTP slot via `host.prepareExclusivePtpSession()`.
+- Negotiates Sony's PC Remote SDIO handshake via `0x9201` (`SDIO_Connect(1/2/3)`) and `0x9202` (`SDIO_GetExtDeviceInfo` with `SDIO_PROTOCOL_V3 = 0x012C` or legacy `SDIO_PROTOCOL_V2 = 0x00C8`).
+
+### Live View Frame Streaming (`0xFFFFC002`)
+- Polls `GetObject(0xFFFFC002)` (`PtpConstants.LIVE_VIEW_OBJECT_HANDLE`) on the actor thread.
+- `SonyLiveViewParser.extractJpegSlice(payload)` extracts a zero-copy `JpegSlice` (`buffer`, `offset`, `length`, `headerSize`) without copying ~100 KB per frame at 30fps, handling:
+  1. Raw JPEG directly at offset `0`.
+  2. Standard Sony Live View header (`uint32 LE jpegOffset`, `uint32 LE jpegSize`).
+  3. Fallback scan for JPEG SOI (`FF D8 FF`) and trailing EOI (`FF D9`).
+- `LiveViewController` decodes frames into a triple-buffered `inBitmap` pool and publishes them on `liveViewFrame: StateFlow<LiveViewFrameBitmap>`, collected exclusively by `ViewfinderBitmapLayer` so exposure HUD widgets don't recompose on every frame.
+
+### Event-Driven Property Sync
+- Asynchronous PTP/IP `PKT_EVENT` notifications (`0xC203` `EVENT_SONY_PROPERTY_CHANGED`, `0x4006` `EVENT_PTP_DEVICE_PROP_CHANGED`) in `PtpIpSession` and USB Interrupt IN events in `UsbPtpSession` wake `SonyRemoteActor` for immediate `0x9209` refreshes, allowing idle polling to drop to `3.5s`.
+
+### Key HUD Property & Control Codes (`PtpConstants`)
+- **Exposure & Status:** Aperture (`0x5007` / `0xD20C`), Shutter Speed (`0xD20D`), Exposure Comp (`0xD20E`), ISO (`0xD21E`), Drive Mode (`0xD21D`), Battery Level (`0xD218`), Recording State (`0xD21F`), Live View Status (`0xD221`).
+- **Focus & Touch AF:** Focus Mode (`0xD21B`), Focus Area (`0xD226`), Focus Indication (`0xD213`), Touch AF (`0xD2DC`; legacy `0xD2CE`).
+- **Controls (`SDIO_ControlDeviceB` / `0x9207`):** S1 Half-Press Shutter (`0xD2C1`), S2 Shutter (`0xD2C2`), Movie Record Toggle (`0xD2C8`).
+
+---
+
+## 7. Hardware Research Methodology & Common Pitfalls
 
 ### Live `0x9209` Differential Probing Beats Static Firmware RE
 Encrypted Sony firmware packages (`BODYDATA.DAT`) conceal property tables and dynamic enable/disable rules. In practice, **live differential probing over USB `PC Remote`** is vastly faster, safer, and more accurate:
 1. Connect the camera over USB-C in **`PC Remote` / `Remote Shoot`** mode (or Wi-Fi PTP/IP).
-2. Capture a baseline full `0x9209` dump (`Settings → Advanced Diagnostics → Dump USB 0x9209` or `Dump Wi-Fi 0x9209`).
+2. Capture a baseline full `0x9209` dump (`Settings → Advanced Diagnostics → Dump USB 0x9209` or `Dump Wi-Fi 0x9209`) or run **`USB Readiness`** / **`Wi-Fi Readiness`** (prints both `PictureProfileCameraReadiness` and Creative Look map). In `DEBUG` builds, probes also persist `filesDir/last_*.txt` dumps listed right in the `All` diagnostics tab.
 3. Toggle **one** setting on the camera body (e.g., `PP1` → `PP2`, `HLG Still = On`, `Log Shooting = Flexible ISO`).
 4. Dump `0x9209` again and diff property codes, data types, `getSet`, `isEnabled` (`0`/`1`/`2`), `currentValue`, and `enumValues`.
 

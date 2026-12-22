@@ -13,4 +13,6 @@ It incorporates the following open-source libraries, all free of proprietary Pla
 - **Detekt** & **nlopez Compose Rules for Detekt** — Apache License 2.0 / MIT
 - **JUnit 4** — Eclipse Public License 1.0
 - **Turbine** — Apache License 2.0 (Cash App)
+- **Robolectric** — MIT License (Robolectric contributors)
+- **AndroidX Test (`test:core-ktx`), Room Testing (`room-testing`), Compose UI Test (`ui-test-junit4`, `ui-test-manifest`)** — Apache License 2.0 (Google LLC / AOSP)
 - **LeakCanary** (debug builds only) — Apache License 2.0 (Square, Inc.)

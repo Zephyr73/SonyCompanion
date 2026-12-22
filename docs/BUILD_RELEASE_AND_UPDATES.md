@@ -12,9 +12,18 @@
   - `VERSION_PATCH` defaults to `git rev-list --count HEAD` (or `-PVERSION_PATCH=<n>` if explicitly > 0).
   - `versionName = "$major.$minor.$patch"`
   - `versionCode = major * 1_000_000 + minor * 10_000 + patch`
+- **Debug vs Release Side-by-Side Installs**:
+  - Debug builds set `applicationIdSuffix = ".debug"` and `versionNameSuffix = "-debug"` (`com.sonycompanion.app.debug`), allowing side-by-side testing next to production release installs (`com.sonycompanion.app`).
 - **Fork-friendly GitHub Repo Binding**:
   - `BuildConfig.GITHUB_OWNER_REPO` defaults to `"Zephyr73/SonyCompanion"` and can be overridden via `-PGITHUB_REPO=owner/repo`.
   - `.github/workflows/android-apk.yml` passes `-PGITHUB_REPO=${{ github.repository }}` automatically, so forks get in-app updates from their own GitHub Releases without editing Kotlin source.
+
+### CI Quality & FOSS Compliance Gates (`.github/workflows/android-apk.yml`)
+Every push to `main` and pull request runs:
+1. **Unit & Compose UI Tests**: `:core:model:test testDebugUnitTest --no-daemon`
+2. **Type-Resolved Detekt + Android Lint**: `:core:model:detektMain :core:ble:detektDebug :core:ptp:detektDebug :core:database:detektDebug :app:detektDebug` and `:app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug`
+3. **FOSS & Empty-Presets Check**: Fails if `releaseRuntimeClasspath` contains `com.google.android.gms`, `com.google.firebase`, or `com.android.billingclient`, verifies `includeInApk = false`, and verifies `StarterPresets.defaults()` returns `emptyList()`.
+4. **Checksummed Artifacts**: Publishes `.apk.sha256` alongside every release APK (and debug fallback APK).
 
 ---
 
@@ -29,6 +38,8 @@ Previously, `.github/workflows/android-apk.yml` built `:app:assembleDebug` on ep
    - `signingConfigs.release` reads credentials either from a local gitignored `keystore.properties` file or CI environment variables (`SIGNING_STORE_FILE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`).
    - `.github/workflows/android-apk.yml` builds `:app:assembleRelease` when signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are set on the repository, and gracefully falls back to `:app:assembleDebug` (with a clear CI warning) on forks that haven't added secrets yet.
 2. **Pre-Flight Verification & `PackageInstaller` (`AppUpdater.kt` + `UpdateInstallReceiver.kt`)**:
+   - Validates HTTPS GitHub asset URLs (`github.com` / `*.githubusercontent.com`) across redirect hops using `URI.resolve` for relative redirects.
+   - Discovers matching `.apk.sha256` release assets and performs streaming SHA-256 checksum verification when present.
    - Downloads to `.apk.part`, verifies non-empty byte count against GitHub asset `size`, and verifies ZIP archive magic (`PK\x03\x04`).
    - Uses `PackageManager.getPackageArchiveInfo(..., GET_SIGNING_CERTIFICATES)` **before** launching the installer to detect `SignatureMismatch`, `VersionDowngrade`, or `InvalidPackage`.
    - If `SignatureMismatch` occurs (e.g., upgrading once from an old ephemeral debug APK to the new signed release APK), the UI clearly explains why and provides **Save APK to Downloads** + **Uninstall Current** actions.
@@ -71,3 +82,15 @@ In GitHub → **Settings → Secrets and variables → Actions**, add:
 - `ANDROID_KEY_PASSWORD`: your key password
 
 Once configured, every release built on `main` uses the exact same certificate and updates in-place automatically. *(Note: any device still running an older ephemeral-signed `app-debug.apk` needs one clean uninstall before switching onto the persistent release certificate.)*
+
+---
+
+## 4. Forker Quick-Start
+
+1. **Fork** the repository on GitHub (CI automatically binds `BuildConfig.GITHUB_OWNER_REPO` to `${{ github.repository }}`).
+2. **Optional — persistent signing for in-place updates**: Add the 4 `ANDROID_KEYSTORE_*` secrets above to your fork's *Settings → Secrets and variables → Actions* (without them, CI gracefully falls back to a debug APK with a warning).
+3. **Build locally**:
+   ```bash
+   ./gradlew :app:assembleDebug -PGITHUB_REPO=<your-user>/SonyCompanion
+   ```
+4. **Add personal Creative Look recipes without committing them**: Keep recipes in a gitignored `local-creative-looks.md` (see `AGENTS.md` invariant #8) or import them via **Settings → Import JSON**.
