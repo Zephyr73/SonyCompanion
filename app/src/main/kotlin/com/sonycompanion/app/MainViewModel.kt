@@ -54,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override val hasActiveWifi: Boolean get() = connectionController.hasActiveWifi
         override val isUsbCameraConnected: Boolean get() = connectionController.isUsbCameraConnected
         override val hasActiveMediaSession: Boolean get() = transferController.hasActiveSession
+        override val liveViewStatusLabel: String get() = liveViewController.state.value.status.name
 
         override fun closeMediaSessionIfOpen() = transferController.closeSessionIfOpen()
         override suspend fun closeMediaSessionAndWait() = transferController.closeSessionAndWait()

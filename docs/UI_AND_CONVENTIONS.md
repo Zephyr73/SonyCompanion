@@ -33,7 +33,7 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
 
 ## 3. Consumer-Grade Looks UX & Blocker Presentation
 
-- **Spacious layout:** Merge `LOOKS | PROFILES` and `WI-FI | USB` onto one compact top row (`AlphaSegmentedToggle(compact = true)`), and combine filter chips with `Import / Undo / Reset` on a single slim row so more preset cards stay visible above the fold.
+- **Spacious layout:** Merge `LOOKS | PROFILES` and `WI-FI | USB` (with a live target connection indicator dot) onto Row 1 (`AlphaSegmentedToggle(compact = true)`). Put a single-baseline **Filter Dropdown** (`Filter: All (N)` / `★ Favorites` / Base Look or Profile Group counts + quick-clear `×`) on the left of Row 2 and aligned `Import`, conditional `Undo`, and `⋮` overflow (`Check Camera Status`, `Reset Camera to ST` / `Turn Picture Profile Off`) actions on the right so every control shares one `34.dp` vertical centerline.
 - **Plain-language copy:** Primary labels, preset cards, editor headers, and blocker titles use friendly camera language — never raw hex codes (`0xD23F`, `0xD15D`, `0x500E`) in everyday UI. Raw protocol details live behind an expandable *Technical details* section inside `LooksDialogs.kt`.
 - **Zero-clutter inline notices:** Show inline blocker strips **only** when blocked (never display redundant "Camera Ready" banners), and auto-dismiss status messages (`2.8s` for confirmations, `5.0s` for errors).
 - **Actionable 1-tap resolution modals:** When the camera rejects or blocks an action, offer direct fixes right in the modal (`Turn Off PP & Apply`, `Turn Off HLG & Apply`, `Switch Slot & Apply`, and `Retry`) instead of dead-end error text.

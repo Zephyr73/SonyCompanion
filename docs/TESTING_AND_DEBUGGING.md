@@ -51,11 +51,14 @@ This guide explains how to run local unit tests, Android Lint, leak/StrictMode c
 
 Open **Settings → Advanced Diagnostics**:
 - **Channel Tabs (`BLE`, `USB`, `Wi-Fi / PTP`, `All`)**:
-  - Live telemetry cards show negotiated BLE MTU, last ATT/GATT status, `CC09` state, attached USB device, active Wi-Fi SSID, and thumbnail disk cache usage (`MB / 64.0 MB`).
-  - Chronological `DiagnosticsRecorder` event stream (`500`-entry ring buffer) captures real BLE GATT, USB ZLP, SSH Port 22 TOFU, PTP/IP discovery, `MediaSessionActor`, and `SonyRemoteSession` events.
+  - **All** opens a unified developer overview showing app build/version/package, Android OS/API/device model, live session states (`Media`, `LiveView`, `Wi-Fi`), SSH pinned host count, thumbnail disk cache usage (`MB / 64.0 MB`), ring-buffer utilization (`N / 500`), and `filesDir` debug dump inventory (in `DEBUG` builds), plus quick maintenance actions (`Refresh Stats`, `Reset Sessions`, `Clear SSH Keys`, `Clear Thumb Cache`).
+  - **BLE**: Live MTU, last ATT/GATT status, `CC09` state, saved target MAC, in-place **Scan BLE** / **Stop Scan**, **Inspect Bonded**, **Run BLE Wake Probe**, and raw `0x012D` advertisement cards.
+  - **USB**: **Inspect USB**, **Query USB PTP**, **USB Readiness** (readiness + Creative Look map), **Dump USB 0x9209**, and **Probe USB SD**.
+  - **Wi-Fi / PTP**: Active Wi-Fi/host/SSH auth/pinned host summary, **Test Wi-Fi Host**, **Wi-Fi Readiness**, **Dump Wi-Fi 0x9209**, **Probe Wi-Fi SD**, **Clear SSH Keys**, **Clear Thumb Cache**, and **Reset Sessions**.
+  - Chronological `DiagnosticsRecorder` event streams (`500`-entry ring buffer) support **severity filters** (`All` / `Warn+` / `Errors` / `Proto`), **live tag/message search**, and single-stream copy, while async probes display an inline running indicator and disable conflicting probes.
 - **Privacy-Safe Export / Copy**:
   - **Copy** and **Export** support **Redact sensitive data** (enabled by default), which masks Bluetooth MAC addresses, GPS coordinates, `DIRECT-*` SSIDs, and LAN IP host octets while keeping `192.168.122.1` and `127.0.0.1` readable.
-  - Exporting a single channel (`USB` or `Wi-Fi / PTP`) never leaks unrelated BLE/GPS fields.
+  - Every report includes the Build/Device/Session header; **Wi-Fi / PTP** reports include `PTP_IP`, `MEDIA`, and `LIVE` events while single-channel exports never leak unrelated BLE/GPS fields.
 - **Clear Thumb Cache**: Evicts both `MediaBitmapStore` RAM caches and `cacheDir/media_thumbs`.
 
 ---

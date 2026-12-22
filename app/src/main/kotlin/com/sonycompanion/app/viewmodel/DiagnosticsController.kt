@@ -1,5 +1,11 @@
 package com.sonycompanion.app.viewmodel
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.os.Build
+import com.sonycompanion.app.AppPermissions
 import com.sonycompanion.app.BuildConfig
 import com.sonycompanion.app.DiagnosticsCategory
 import com.sonycompanion.app.DiagnosticsUiState
@@ -9,7 +15,9 @@ import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.runCatchingCancellable
+import com.sonycompanion.core.ptp.SonyCreativeLookApplier
 import com.sonycompanion.core.ptp.SonyPictureProfileApplier
+import com.sonycompanion.core.ptp.SonyRemoteTransport
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -53,8 +61,91 @@ internal class DiagnosticsController(
     fun refreshCacheStats() {
         host.scope.launch(host.dispatchers.io) {
             val bytes = host.bitmapStore.thumbnailCache.totalDiskBytes()
-            _state.update { it.copy(thumbnailCacheBytes = bytes) }
+            val sshHosts = SshKnownHostsStore.readHostSummaries(host.app).toImmutableList()
+            val dumpFiles = if (BuildConfig.DEBUG) {
+                host.app.filesDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("last_") && it.name.endsWith(".txt") }
+                    ?.sortedBy { it.name }
+                    ?.map { "${it.name} (${(it.length() + 1023L) / 1024L} KB)" }
+                    ?.toImmutableList()
+                    ?: persistentListOf()
+            } else {
+                persistentListOf()
+            }
+            _state.update {
+                it.copy(
+                    thumbnailCacheBytes = bytes,
+                    sshKnownHosts = sshHosts,
+                    debugDumpFiles = dumpFiles,
+                )
+            }
         }
+    }
+
+    fun clearSshKnownHosts() {
+        host.scope.launch(host.dispatchers.io) {
+            val deleted = SshKnownHostsStore.clear(host.app)
+            val sshHosts = SshKnownHostsStore.readHostSummaries(host.app).toImmutableList()
+            _state.update { it.copy(sshKnownHosts = sshHosts) }
+            val msg = if (deleted) {
+                "Cleared pinned SSH host keys (ssh_known_hosts)."
+            } else {
+                "No pinned SSH host keys found."
+            }
+            host.diagnosticsRecorder.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "SSH", msg)
+            showStatusBanner(msg)
+        }
+    }
+
+    fun resetActiveCameraSessions() {
+        host.scope.launch {
+            host.prepareExclusivePtpSession()
+            host.invalidateResolvedWifiHost()
+            val msg = "Active PTP/Media/Live sessions reset & Wi-Fi host cache cleared."
+            host.diagnosticsRecorder.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Session", msg)
+            appendPtpLog(msg, title = "Reset Sessions")
+            showStatusBanner(msg)
+            refreshCacheStats()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun inspectBondedBleDevices() {
+        if (!AppPermissions.hasBleConnectPermission(host.app)) {
+            appendBleLog("BLUETOOTH_CONNECT permission is required to inspect bonded devices.", title = "Bonded BLE")
+            return
+        }
+        val btAdapter = (host.app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (btAdapter == null) {
+            appendBleLog("Bluetooth adapter unavailable on this device.", title = "Bonded BLE")
+            return
+        }
+        val bonded = runCatching { btAdapter.bondedDevices.orEmpty() }.getOrElse { err ->
+            appendBleLog("Failed to read bonded devices: ${err.message}", title = "Bonded BLE")
+            return
+        }
+        val sonyPrefixes = listOf("ILCE-", "ILME-", "ZV-", "DSC-", "NEX-", "SLT-", "SONY")
+        val sonyMatches = bonded.filter { dev ->
+            val name = dev.name.orEmpty().uppercase(Locale.US)
+            sonyPrefixes.any { prefix -> name.startsWith(prefix) }
+        }
+        val body = buildString {
+            appendLine("Total bonded devices: ${bonded.size} | Sony matches: ${sonyMatches.size}")
+            if (sonyMatches.isEmpty()) {
+                append("No Sony-prefixed bonded Bluetooth devices found.")
+            } else {
+                sonyMatches.sortedBy { it.name.orEmpty() }.forEach { dev ->
+                    val typeLabel = when (dev.type) {
+                        BluetoothDevice.DEVICE_TYPE_LE -> "LE"
+                        BluetoothDevice.DEVICE_TYPE_DUAL -> "DUAL"
+                        BluetoothDevice.DEVICE_TYPE_CLASSIC -> "CLASSIC"
+                        else -> "UNKNOWN"
+                    }
+                    appendLine("• ${dev.name ?: "<unnamed>"} (${dev.address}) type=$typeLabel bond=${dev.bondState}")
+                }
+            }
+        }.trimEnd()
+        appendBleLog(body, title = "Bonded BLE")
     }
 
     fun clearThumbnailCache() {
@@ -178,13 +269,71 @@ internal class DiagnosticsController(
         }
     }
 
+    fun probeUsbReadinessAndLookMap() {
+        runUsbDiagnosticProbe(
+            title = "USB Readiness",
+            startMessage = "Inspecting USB camera readiness & Creative Look map…",
+        ) { sonyDev ->
+            val res = host.usbSession.withRemoteTransport(sonyDev) { transport ->
+                formatReadinessAndLookProbe(transport)
+            }
+            val text = res.getOrElse { err -> "USB readiness probe error: ${err.message}" }
+            recordProbeDebugDump(filename = "last_usb_readiness.txt", tag = "USB_READINESS", text = text)
+            text
+        }
+    }
+
+    fun testWifiHostDiscovery() {
+        launchDiagnosticProbe(label = "Test Wi-Fi Host") {
+            val settings = host.awaitTransferSettings()
+            val startMs = System.nanoTime()
+            appendPtpLog(
+                "Resolving camera host (configured='${settings.wifiHostIp.ifBlank { "auto" }}', ssid='${settings.wifiSsid.ifBlank { "<blank>" }}', ssh=${settings.useAccessAuthenSsh})…",
+                title = "Test Wi-Fi Host",
+            )
+            val config = runCatchingCancellable { host.resolveWifiPtpConfig(settings) }.getOrElse { err ->
+                val elapsed = (System.nanoTime() - startMs) / 1_000_000L
+                appendPtpLog("Host resolution failed after ${elapsed} ms: ${err.message}")
+                return@launchDiagnosticProbe
+            }
+            val discovered = runCatchingCancellable {
+                host.ptpIpSession.discoverCameraHost(socketFactory = config.socketFactory)
+            }.getOrNull()
+            val elapsed = (System.nanoTime() - startMs) / 1_000_000L
+            val summary = buildString {
+                appendLine("Resolved Host: ${config.host} (${elapsed} ms)")
+                appendLine("Discovery Probe: ${discovered ?: "<none responded on probe>"}")
+                appendLine("SSH Access Authen: ${if (config.useAccessAuthenSsh) "Enabled" else "Off"} (user=${config.sshUsername.ifBlank { "<empty>" }})")
+                append("Network SocketFactory: ${if (config.socketFactory != null) "Bound Wi-Fi Network" else "System Default"}")
+            }
+            appendPtpLog(summary)
+        }
+    }
+
+    fun probeWifiReadinessAndLookMap() {
+        launchDiagnosticProbe(label = "Wi-Fi Readiness") {
+            host.prepareExclusivePtpSession()
+            appendPtpLog("Connecting over Wi-Fi to inspect camera readiness & Creative Look map…", title = "Wi-Fi Readiness")
+            val config = runCatchingCancellable { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
+                appendPtpLog("Wi-Fi readiness error: ${err.message}")
+                return@launchDiagnosticProbe
+            }
+            val res = host.ptpIpSession.withRemoteTransport(config) { transport ->
+                formatReadinessAndLookProbe(transport)
+            }
+            val text = res.getOrElse { err -> "Wi-Fi readiness (${config.host}) failed: ${err.message}" }
+            recordProbeDebugDump(filename = "last_wifi_readiness.txt", tag = "WIFI_READINESS", text = text)
+            appendPtpLog(text)
+        }
+    }
+
     fun probeCreativeLookOverWifiForDiagnostics() {
-        host.scope.launch {
+        launchDiagnosticProbe(label = "Dump Wi-Fi 0x9209") {
             host.prepareExclusivePtpSession()
             appendPtpLog("Connecting over Wi-Fi to probe camera properties (0x9209)…", title = "Probe Wi-Fi 0x9209")
             val config = runCatchingCancellable { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 appendPtpLog("Wi-Fi probe error: ${err.message}")
-                return@launch
+                return@launchDiagnosticProbe
             }
             val res = host.ptpIpSession.withRemoteTransport(config) { transport ->
                 SonyPictureProfileApplier.probe(transport)
@@ -196,20 +345,37 @@ internal class DiagnosticsController(
     }
 
     fun probeWifiContentsProtocolForDiagnostics() {
-        host.scope.launch {
+        launchDiagnosticProbe(label = "Probe Wi-Fi SD") {
             host.prepareExclusivePtpSession()
             appendPtpLog("Probing Wi-Fi SD card / PTP opcodes…", title = "Probe Wi-Fi SD")
             val config = runCatchingCancellable { host.resolveWifiPtpConfig(host.awaitTransferSettings()) }.getOrElse { err ->
                 val msg = "Wi-Fi SD probe error: ${err.message}"
                 if (BuildConfig.DEBUG) android.util.Log.w("SonyProbe", msg)
                 appendPtpLog(msg)
-                return@launch
+                return@launchDiagnosticProbe
             }
             val res = host.ptpIpSession.probeContentsProtocol(config)
             val text = res.getOrElse { err -> "Wi-Fi SD probe (${config.host}) failed: ${err.message}" }
             recordProbeDebugDump(filename = "last_wifi_probe.txt", tag = "WIFI_PROBE", text = text)
             appendPtpLog(text)
         }
+    }
+
+    private fun formatReadinessAndLookProbe(transport: SonyRemoteTransport): String {
+        val readiness = SonyPictureProfileApplier.inspectReadiness(transport)
+        val lookProbe = SonyCreativeLookApplier.probe(transport)
+        return buildString {
+            appendLine("=== Camera Readiness ===")
+            appendLine("Mode: ${readiness.modeLabel} | Movie/S&Q: ${readiness.isMovieOrSnq}")
+            appendLine("Active PP Slot: ${readiness.activeSlot?.code ?: "Unknown"} | PP Writable: ${readiness.ppWritable}")
+            appendLine("Look Writable: ${readiness.lookWritable}")
+            appendLine("Global Blocker: ${readiness.globalBlocker?.let { "${it.code}: ${it.title}" } ?: "None"}")
+            appendLine("Look Blocker: ${readiness.lookBlocker?.let { "${it.code}: ${it.title}" } ?: "None"}")
+            appendLine("Supported PP Slots: ${readiness.supportedSlots.joinToString(", ") { it.code }.ifBlank { "-" }}")
+            appendLine()
+            appendLine("=== Creative Look Map ===")
+            append(lookProbe)
+        }.trimEnd()
     }
 
     private suspend fun recordProbeDebugDump(
@@ -243,6 +409,10 @@ internal class DiagnosticsController(
 
         val raw = buildString {
             appendLine("=== SonyCompanion Diagnostics (${category.label}) ===")
+            val buildType = if (BuildConfig.DEBUG) "DEBUG" else "RELEASE"
+            appendLine("App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [$buildType] ${BuildConfig.APPLICATION_ID}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Sessions: Media=${if (host.hasActiveMediaSession) "OPEN" else "Idle"} | LiveView=${host.liveViewStatusLabel} | Wi-FiNet=${if (host.hasActiveWifi) "Bound" else "None"}")
             appendLine("Redacted: $redactSensitive | Saved Camera: ${conn.savedCameraName ?: "<none>"}")
 
             if (includeBle) {
@@ -260,17 +430,18 @@ internal class DiagnosticsController(
 
             if (includePtp) {
                 appendLine("Wi-Fi Config: host=${s.wifiHostIp}, ssid=${s.wifiSsid.ifBlank { "<blank>" }}, ssh=${s.useAccessAuthenSsh}")
+                appendLine("SSH Known Hosts: ${diag.sshKnownHosts.size}${if (diag.sshKnownHosts.isNotEmpty()) " [${diag.sshKnownHosts.joinToString(", ")}]" else ""}")
                 val mb = diag.thumbnailCacheBytes / (1024.0 * 1024.0)
                 appendLine("Thumbnail Disk Cache: %.1f / 64.0 MB".format(Locale.US, mb))
             }
 
-            val channelFilter: DiagChannel? = when (category) {
-                DiagnosticsCategory.BLE -> DiagChannel.BLE
-                DiagnosticsCategory.USB -> DiagChannel.USB
-                DiagnosticsCategory.WIFI_PTP -> DiagChannel.PTP_IP
+            val channels: Set<DiagChannel>? = when (category) {
+                DiagnosticsCategory.BLE -> setOf(DiagChannel.BLE)
+                DiagnosticsCategory.USB -> setOf(DiagChannel.USB)
+                DiagnosticsCategory.WIFI_PTP -> setOf(DiagChannel.PTP_IP, DiagChannel.MEDIA, DiagChannel.LIVE)
                 DiagnosticsCategory.ALL -> null
             }
-            val chronological = host.diagnosticsRecorder.formatEntries(channel = channelFilter, redactSensitive = false)
+            val chronological = host.diagnosticsRecorder.formatEntries(channels = channels, redactSensitive = false)
             if (chronological.isNotBlank()) {
                 appendLine("\n--- Chronological Event Stream ---")
                 appendLine(chronological)
@@ -293,18 +464,41 @@ internal class DiagnosticsController(
         return if (redactSensitive) DiagnosticsRecorder.redact(raw) else raw
     }
 
+    private fun launchDiagnosticProbe(
+        label: String,
+        block: suspend () -> Unit,
+    ) {
+        if (_state.value.activeProbeLabel != null) {
+            showStatusBanner("Probe already running: ${_state.value.activeProbeLabel}")
+            return
+        }
+        host.scope.launch {
+            _state.update { it.copy(activeProbeLabel = label) }
+            try {
+                block()
+            } finally {
+                _state.update { it.copy(activeProbeLabel = null) }
+                refreshCacheStats()
+            }
+        }
+    }
+
     private fun runUsbDiagnosticProbe(
         title: String,
         startMessage: String,
         block: suspend (android.hardware.usb.UsbDevice) -> String,
     ) {
+        if (_state.value.activeProbeLabel != null) {
+            showStatusBanner("Probe already running: ${_state.value.activeProbeLabel}")
+            return
+        }
         host.closeMediaSessionIfOpen()
         host.withUsbDevice(
             noDeviceMessage = "No Sony USB device attached.",
             onUnavailable = { msg -> appendUsbLog(msg, title = title) },
             onPermissionDenied = { appendUsbLog("USB permission denied by user.", title = title) },
             onReady = { sonyDev ->
-                host.scope.launch {
+                launchDiagnosticProbe(label = title) {
                     host.prepareExclusivePtpSession()
                     appendUsbLog(startMessage, title = title)
                     appendUsbLog(block(sonyDev))

@@ -56,14 +56,22 @@ class DiagnosticsRecorder(
         _entries.value = emptyList()
     }
 
-    fun snapshot(channel: DiagChannel? = null): List<DiagEntry> = synchronized(lock) {
-        if (channel == null) buffer.toList() else buffer.filter { it.channel == channel }
+    fun snapshot(channel: DiagChannel? = null): List<DiagEntry> =
+        snapshot(channel?.let { setOf(it) })
+
+    fun snapshot(channels: Set<DiagChannel>?): List<DiagEntry> = synchronized(lock) {
+        if (channels == null) buffer.toList() else buffer.filter { it.channel in channels }
     }
 
     fun formatEntries(
         channel: DiagChannel? = null,
         redactSensitive: Boolean = false,
     ): String = formatEntryList(snapshot(channel), redactSensitive)
+
+    fun formatEntries(
+        channels: Set<DiagChannel>?,
+        redactSensitive: Boolean = false,
+    ): String = formatEntryList(snapshot(channels), redactSensitive)
 
     companion object {
         const val DEFAULT_MAX_ENTRIES = 500

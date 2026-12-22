@@ -14,6 +14,7 @@ import com.sonycompanion.app.MainViewModel
 import com.sonycompanion.app.SettingsAndDiagnosticsScreen
 import com.sonycompanion.app.TransferScreen
 import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.app.settings.DiagnosticsActions
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.collections.immutable.persistentListOf
@@ -187,6 +188,38 @@ internal fun SettingsTabRoute(vm: MainViewModel) {
     val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
     val bleConnection by vm.bleConnection.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val transferSettingsFlow = remember(vm) {
+        vm.transfer.map { it.settings }.distinctUntilChanged()
+    }
+    val transferSettings by transferSettingsFlow.collectAsStateWithLifecycle(initialValue = TransferSettings())
+    val liveViewStatusFlow = remember(vm) {
+        vm.liveView.map { it.status.name }.distinctUntilChanged()
+    }
+    val liveViewStatusLabel by liveViewStatusFlow.collectAsStateWithLifecycle(initialValue = "DISCONNECTED")
+    val diagnosticsActions = remember(vm) {
+        DiagnosticsActions(
+            onInspectUsb = vm.diagnosticsController::inspectUsb,
+            onQueryUsbPtp = vm.diagnosticsController::queryUsbPtpDeviceInfo,
+            onProbeUsbReadiness = vm.diagnosticsController::probeUsbReadinessAndLookMap,
+            onProbePcRemote = vm.diagnosticsController::probePcRemoteProperties,
+            onProbeUsbSd = vm.diagnosticsController::probeUsbContentsProtocolForDiagnostics,
+            onTestWifiHost = vm.diagnosticsController::testWifiHostDiscovery,
+            onProbeWifiReadiness = vm.diagnosticsController::probeWifiReadinessAndLookMap,
+            onProbeWifiProps = vm.diagnosticsController::probeCreativeLookOverWifiForDiagnostics,
+            onProbeWifiSd = vm.diagnosticsController::probeWifiContentsProtocolForDiagnostics,
+            onStartBleScan = vm.diagnosticsController::startBleScan,
+            onStopBleScan = vm.diagnosticsController::stopBleScan,
+            onInspectBondedBle = vm.diagnosticsController::inspectBondedBleDevices,
+            onWakeWifiViaBle = vm.connectionController::wakeAndJoinWifiViaBluetooth,
+            onClearSshKnownHosts = vm.diagnosticsController::clearSshKnownHosts,
+            onResetActiveSessions = vm.diagnosticsController::resetActiveCameraSessions,
+            onBuildDiagnosticsReport = vm.diagnosticsController::buildDiagnosticsReport,
+            onClearDiagnostics = vm.diagnosticsController::clearDiagnosticsLogs,
+            onClearThumbnailCache = vm.diagnosticsController::clearThumbnailCache,
+            onRefreshStats = vm.diagnosticsController::refreshCacheStats,
+            onShowBanner = vm.diagnosticsController::showStatusBanner,
+        )
+    }
 
     SettingsAndDiagnosticsScreen(
         modifier = Modifier.fillMaxSize(),
@@ -194,6 +227,10 @@ internal fun SettingsTabRoute(vm: MainViewModel) {
         profileCount = profileCount,
         connection = connection,
         diagnostics = diagnostics,
+        diagnosticsActions = diagnosticsActions,
+        transferSettings = transferSettings,
+        hasActiveMediaSession = vm.transferController.hasActiveSession,
+        liveViewStatusLabel = liveViewStatusLabel,
         diagnosticEntriesFlow = vm.diagnosticEntries,
         bleConnection = bleConnection,
         updateState = updateState,
@@ -205,17 +242,5 @@ internal fun SettingsTabRoute(vm: MainViewModel) {
         onForgetCamera = vm.connectionController::forgetSavedCamera,
         onExportPresetsJson = vm.looksController::exportBackupJson,
         onImportPresetsJson = vm.looksController::importBackupJson,
-        onInspectUsb = vm.diagnosticsController::inspectUsb,
-        onQueryUsbPtp = vm.diagnosticsController::queryUsbPtpDeviceInfo,
-        onProbePcRemote = vm.diagnosticsController::probePcRemoteProperties,
-        onProbeWifiProps = vm.diagnosticsController::probeCreativeLookOverWifiForDiagnostics,
-        onProbeWifiSd = vm.diagnosticsController::probeWifiContentsProtocolForDiagnostics,
-        onProbeUsbSd = vm.diagnosticsController::probeUsbContentsProtocolForDiagnostics,
-        onWakeWifiViaBle = vm.connectionController::wakeAndJoinWifiViaBluetooth,
-        onBuildDiagnosticsReport = vm.diagnosticsController::buildDiagnosticsReport,
-        onClearDiagnostics = vm.diagnosticsController::clearDiagnosticsLogs,
-        onClearThumbnailCache = vm.diagnosticsController::clearThumbnailCache,
-        onRefreshDiagCacheStats = vm.diagnosticsController::refreshCacheStats,
-        onShowBanner = vm.diagnosticsController::showStatusBanner,
     )
 }

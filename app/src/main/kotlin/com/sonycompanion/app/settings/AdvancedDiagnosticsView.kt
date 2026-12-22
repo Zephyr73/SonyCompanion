@@ -2,16 +2,11 @@ package com.sonycompanion.app.settings
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,16 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
@@ -50,27 +44,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
 import com.sonycompanion.app.AlphaDivider
 import com.sonycompanion.app.AlphaIconButton
 import com.sonycompanion.app.AlphaModal
+import com.sonycompanion.app.AlphaProgressBar
 import com.sonycompanion.app.AlphaSectionLabel
 import com.sonycompanion.app.AlphaSegmentedToggle
 import com.sonycompanion.app.AlphaTextLink
+import com.sonycompanion.app.BuildConfig
 import com.sonycompanion.app.ConnectionUiState
 import com.sonycompanion.app.DiagnosticsCategory
 import com.sonycompanion.app.DiagnosticsUiState
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.app.SonyToggleSwitch
-import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
+import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.di.SafTextIo
+import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagEntry
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -85,8 +85,10 @@ private val EXPORT_STAMP_FORMATTER: DateTimeFormatter =
 internal fun SettingsSectionHeader(
     icon: ImageVector,
     title: String,
+    modifier: Modifier = Modifier,
 ) {
     Row(
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -103,35 +105,27 @@ internal fun SettingsSectionHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AdvancedDiagnosticsView(
-    modifier: Modifier = Modifier,
     bleConnection: BleConnectionState,
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
-    entries: ImmutableList<DiagEntry> = kotlinx.collections.immutable.persistentListOf(),
+    actions: DiagnosticsActions,
+    modifier: Modifier = Modifier,
+    transferSettings: TransferSettings = TransferSettings(),
+    hasActiveMediaSession: Boolean = false,
+    liveViewStatusLabel: String = "DISCONNECTED",
+    entries: ImmutableList<DiagEntry> = persistentListOf(),
     onBack: () -> Unit,
-    onInspectUsb: () -> Unit,
-    onQueryUsbPtp: () -> Unit,
-    onProbePcRemote: () -> Unit,
-    onProbeWifiProps: () -> Unit,
-    onProbeWifiSd: () -> Unit,
-    onProbeUsbSd: () -> Unit,
-    onWakeWifiViaBle: () -> Unit,
-    onBuildDiagnosticsReport: (DiagnosticsCategory, Boolean) -> String,
-    onClearDiagnostics: () -> Unit,
-    onClearThumbnailCache: () -> Unit,
-    onRefreshDiagCacheStats: () -> Unit,
-    onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedCategory by rememberSaveable { mutableStateOf(DiagnosticsCategory.BLE) }
-    var showGattServices by rememberSaveable { mutableStateOf(false) }
+    var selectedCategory by rememberSaveable { mutableStateOf(DiagnosticsCategory.ALL) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var redactSensitive by rememberSaveable { mutableStateOf(true) }
     var pendingExportCategory by rememberSaveable { mutableStateOf(DiagnosticsCategory.ALL) }
+    val isProbeBusy = diagnostics.activeProbeLabel != null
 
     LaunchedEffect(Unit) {
-        onRefreshDiagCacheStats()
+        actions.onRefreshStats()
     }
 
     val exportDiagLauncher = rememberLauncherForActivityResult(
@@ -139,16 +133,22 @@ internal fun AdvancedDiagnosticsView(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                runCatching {
-                    val report = onBuildDiagnosticsReport(pendingExportCategory, redactSensitive)
+                runCatchingCancellable {
+                    val report = actions.onBuildDiagnosticsReport(pendingExportCategory, redactSensitive)
                     SafTextIo.writeUtf8(context, uri, report)
                 }.onSuccess {
-                    onShowBanner("Exported ${pendingExportCategory.label} diagnostics log.")
+                    actions.onShowBanner("Exported ${pendingExportCategory.label} diagnostics log.")
                 }.onFailure { err ->
-                    onShowBanner("Log export failed: ${err.message}")
+                    actions.onShowBanner("Log export failed: ${err.message}")
                 }
             }
         }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        actions.onShowBanner("Copied $label.")
     }
 
     fun launchExport(category: DiagnosticsCategory) {
@@ -163,15 +163,27 @@ internal fun AdvancedDiagnosticsView(
         exportDiagLauncher.launch("sonycompanion-$suffix-$stamp.txt")
     }
 
-    fun formatChronoEntries(filter: (DiagEntry) -> Boolean): String =
-        DiagnosticsRecorder.formatEntryList(entries.filter(filter))
+    val bleEntries = remember(entries) {
+        entries.filter { it.channel == DiagChannel.BLE }.toImmutableList()
+    }
+    val usbEntries = remember(entries) {
+        entries.filter { it.channel == DiagChannel.USB }.toImmutableList()
+    }
+    val wifiEntries = remember(entries) {
+        entries.filter {
+            it.channel == DiagChannel.PTP_IP ||
+                it.channel == DiagChannel.MEDIA ||
+                it.channel == DiagChannel.LIVE
+        }.toImmutableList()
+    }
+    val cacheMb = diagnostics.thumbnailCacheBytes / (1024.0 * 1024.0)
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SonyAlphaPalette.PanelDark)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -183,7 +195,7 @@ internal fun AdvancedDiagnosticsView(
             )
             AlphaSectionLabel("Diagnostics")
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AlphaIconButton(
@@ -191,10 +203,9 @@ internal fun AdvancedDiagnosticsView(
                     contentDescription = "Copy Log",
                     tint = SonyAlphaPalette.TextMuted,
                     onClick = {
-                        val report = onBuildDiagnosticsReport(selectedCategory, redactSensitive)
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText("SonyCompanion Diagnostics", report))
-                        onShowBanner("Copied ${selectedCategory.label} diagnostics (${if (redactSensitive) "redacted" else "raw"}).")
+                        val report = actions.onBuildDiagnosticsReport(selectedCategory, redactSensitive)
+                        val mode = if (redactSensitive) "redacted" else "raw"
+                        copyToClipboard("${selectedCategory.label} diagnostics ($mode)", report)
                     },
                 )
                 AlphaIconButton(
@@ -202,13 +213,14 @@ internal fun AdvancedDiagnosticsView(
                     contentDescription = "Clear Logs",
                     tint = SonyAlphaPalette.TextMuted,
                     onClick = {
-                        onClearDiagnostics()
-                        onShowBanner("Session diagnostics logs cleared.")
+                        actions.onClearDiagnostics()
+                        actions.onShowBanner("Session diagnostics logs cleared.")
                     },
                 )
-                AlphaButton(
-                    text = "Export",
+                AlphaIconButton(
                     icon = Icons.Default.IosShare,
+                    contentDescription = "Export Log",
+                    tint = SonyAlphaPalette.AlphaOrange,
                     onClick = { showExportDialog = true },
                 )
             }
@@ -220,14 +232,33 @@ internal fun AdvancedDiagnosticsView(
                 .fillMaxWidth()
                 .background(SonyAlphaPalette.PanelDark)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AlphaSegmentedToggle(
                 options = DiagnosticsCategory.entries.map { it.label }.toImmutableList(),
                 selectedIndex = DiagnosticsCategory.entries.indexOf(selectedCategory),
+                compact = true,
                 onSelect = { idx -> selectedCategory = DiagnosticsCategory.entries[idx] },
             )
+        }
+
+        AnimatedVisibility(visible = isProbeBusy) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SonyAlphaPalette.PanelElevated),
+            ) {
+                AlphaProgressBar()
+                Text(
+                    text = "Running probe: ${diagnostics.activeProbeLabel.orEmpty()}…",
+                    fontSize = 11.sp,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = SonyAlphaPalette.AlphaOrange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
         }
         AlphaDivider()
 
@@ -237,277 +268,443 @@ internal fun AdvancedDiagnosticsView(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
-            val showBle = selectedCategory == DiagnosticsCategory.BLE || selectedCategory == DiagnosticsCategory.ALL
-            val showUsb = selectedCategory == DiagnosticsCategory.USB || selectedCategory == DiagnosticsCategory.ALL
-            val showWifi = selectedCategory == DiagnosticsCategory.WIFI_PTP || selectedCategory == DiagnosticsCategory.ALL
-
-            if (showBle) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsSectionHeader(icon = Icons.Default.Bluetooth, title = "BLE & GATT")
-                    DiagTelemetryGrid(
-                        rows = listOfNotNull(
-                            "Link" to if (bleConnection.isConnected) "Connected (Bonded=${bleConnection.isBonded})" else bleConnection.statusMessage,
-                            "Model / FW" to "${bleConnection.cameraModel ?: "-"} / ${bleConnection.cameraFirmware ?: "-"}",
-                            "MTU / GATT" to "${bleConnection.negotiatedMtu ?: "-"} B / ${bleConnection.lastGattStatus ?: "-"}",
-                            bleConnection.wifiModuleState?.let { "CC09 State" to "$it (0=Off 1=Boot 2=Ready)" },
-                            bleConnection.lastCoordinatesText?.let { "Last GPS" to "$it (#${bleConnection.gpsWriteCount})" },
-                            bleConnection.wifiHotspotSsid?.let { "Hotspot" to "$it (${bleConnection.wifiHotspotBssid ?: "-"})" },
-                        ).toImmutableList(),
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AlphaButton(
-                            text = "Run BLE Wake Probe",
-                            icon = Icons.Default.Bluetooth,
-                            primary = true,
-                            onClick = onWakeWifiViaBle,
-                        )
-                    }
-
-                    val bleStream = remember(entries) {
-                        formatChronoEntries { it.channel == DiagChannel.BLE }
-                    }
-                    LogOutputCard(
-                        emptyText = "No BLE protocol events recorded in this session.",
-                        logText = bleStream,
-                    )
-
-                    if (bleConnection.discoveredServicesSummary.isNotBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                                .background(SonyAlphaPalette.PanelDark),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showGattServices = !showGattServices }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Discovered GATT Services",
-                                    fontSize = 12.sp,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    color = SonyAlphaPalette.TextPrimary,
-                                )
-                                Icon(
-                                    imageVector = if (showGattServices) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = if (showGattServices) "Collapse GATT services" else "Expand GATT services",
-                                    tint = SonyAlphaPalette.TextMuted,
-                                )
-                            }
-                            AnimatedVisibility(
-                                visible = showGattServices,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically(),
-                            ) {
-                                SelectionContainer {
-                                    Text(
-                                        text = bleConnection.discoveredServicesSummary,
-                                        fontSize = 11.sp,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = SonyAlphaPalette.TextMuted,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp)
-                                            .padding(bottom = 12.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                AlphaDivider()
-            }
-
-            if (showUsb) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsSectionHeader(icon = Icons.Default.Usb, title = "USB & OTG Probes")
-                    DiagTelemetryGrid(
-                        rows = listOf(
-                            "USB Host" to if (connection.isUsbCameraConnected) (connection.usbCameraName ?: "Attached") else "Not attached",
-                        ).toImmutableList(),
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AlphaButton(text = "Inspect USB", icon = Icons.Default.Usb, onClick = onInspectUsb)
-                        AlphaButton(text = "Query USB PTP", onClick = onQueryUsbPtp)
-                        AlphaButton(text = "Dump USB 0x9209", onClick = onProbePcRemote)
-                        AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, onClick = onProbeUsbSd)
-                    }
-                    val usbCombined = remember(entries, diagnostics.usbLog) {
-                        listOf(formatChronoEntries { it.channel == DiagChannel.USB }, diagnostics.usbLog)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n")
-                    }
-                    LogOutputCard(
-                        emptyText = "No USB diagnostics recorded in this session.",
-                        logText = usbCombined,
-                    )
-                }
-                AlphaDivider()
-            }
-
-            if (showWifi) {
-                val cacheMb = diagnostics.thumbnailCacheBytes / (1024.0 * 1024.0)
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsSectionHeader(icon = Icons.Default.Wifi, title = "Wi-Fi, PTP/IP & Cache")
-                    DiagTelemetryGrid(
-                        rows = listOf(
-                            "Active Wi-Fi" to (connection.activeWifiSsid ?: "Disconnected"),
-                            "Thumb Cache" to "%.1f / 64.0 MB".format(Locale.US, cacheMb),
-                        ).toImmutableList(),
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AlphaButton(text = "Dump Wi-Fi 0x9209", icon = Icons.Default.Wifi, onClick = onProbeWifiProps)
-                        AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, onClick = onProbeWifiSd)
-                        AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = onClearThumbnailCache)
-                    }
-                    val ptpCombined = remember(entries, diagnostics.ptpLog) {
-                        val events = formatChronoEntries {
-                            it.channel == DiagChannel.PTP_IP || it.channel == DiagChannel.MEDIA || it.channel == DiagChannel.LIVE
-                        }
-                        listOf(events, diagnostics.ptpLog)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n")
-                    }
-                    LogOutputCard(
-                        emptyText = "No Wi-Fi / PTP / Live / Media diagnostics recorded in this session.",
-                        logText = ptpCombined,
-                    )
-                }
-                AlphaDivider()
+            when (selectedCategory) {
+                DiagnosticsCategory.ALL -> AllDiagnosticsSection(
+                    bleConnection = bleConnection,
+                    connection = connection,
+                    diagnostics = diagnostics,
+                    entries = entries,
+                    hasActiveMediaSession = hasActiveMediaSession,
+                    liveViewStatusLabel = liveViewStatusLabel,
+                    cacheMb = cacheMb,
+                    isProbeBusy = isProbeBusy,
+                    actions = actions,
+                    onCopyText = ::copyToClipboard,
+                )
+                DiagnosticsCategory.BLE -> BleDiagnosticsSection(
+                    bleConnection = bleConnection,
+                    connection = connection,
+                    diagnostics = diagnostics,
+                    bleEntries = bleEntries,
+                    totalBufferCount = entries.size,
+                    actions = actions,
+                    onCopyText = ::copyToClipboard,
+                )
+                DiagnosticsCategory.USB -> UsbDiagnosticsSection(
+                    connection = connection,
+                    diagnostics = diagnostics,
+                    usbEntries = usbEntries,
+                    totalBufferCount = entries.size,
+                    hasActiveMediaSession = hasActiveMediaSession,
+                    liveViewStatusLabel = liveViewStatusLabel,
+                    isProbeBusy = isProbeBusy,
+                    actions = actions,
+                    onCopyText = ::copyToClipboard,
+                )
+                DiagnosticsCategory.WIFI_PTP -> WifiDiagnosticsSection(
+                    connection = connection,
+                    diagnostics = diagnostics,
+                    transferSettings = transferSettings,
+                    wifiEntries = wifiEntries,
+                    totalBufferCount = entries.size,
+                    hasActiveMediaSession = hasActiveMediaSession,
+                    liveViewStatusLabel = liveViewStatusLabel,
+                    cacheMb = cacheMb,
+                    isProbeBusy = isProbeBusy,
+                    actions = actions,
+                    onCopyText = ::copyToClipboard,
+                )
             }
         }
     }
 
     if (showExportDialog) {
-        AlphaModal(
-            title = "Export Diagnostics Log",
+        DiagnosticsExportModal(
+            selectedCategory = selectedCategory,
+            redactSensitive = redactSensitive,
+            onToggleRedact = { redactSensitive = it },
             onDismiss = { showExportDialog = false },
-            footer = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    AlphaTextLink(text = "Cancel", onClick = { showExportDialog = false })
-                }
+            onExport = { cat ->
+                showExportDialog = false
+                launchExport(cat)
             },
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Redact sensitive data",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SonyAlphaPalette.TextPrimary,
-                        )
-                        Text(
-                            text = "Masks MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs.",
-                            fontSize = 11.sp,
-                            color = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                    SonyToggleSwitch(
-                        checked = redactSensitive,
-                        onCheckedChange = { redactSensitive = it },
-                    )
-                }
-                AlphaDivider()
-                if (selectedCategory != DiagnosticsCategory.ALL) {
-                    AlphaButton(
-                        text = "Export ${selectedCategory.label} Log Only",
-                        icon = Icons.Default.IosShare,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            showExportDialog = false
-                            launchExport(selectedCategory)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AllDiagnosticsSection(
+    bleConnection: BleConnectionState,
+    connection: ConnectionUiState,
+    diagnostics: DiagnosticsUiState,
+    entries: ImmutableList<DiagEntry>,
+    hasActiveMediaSession: Boolean,
+    liveViewStatusLabel: String,
+    cacheMb: Double,
+    isProbeBusy: Boolean,
+    actions: DiagnosticsActions,
+    onCopyText: (String, String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsSectionHeader(icon = Icons.Default.DeveloperBoard, title = "Build, Device & Runtime")
+        val buildType = if (BuildConfig.DEBUG) "DEBUG" else "RELEASE"
+        DiagTelemetryGrid(
+            rows = buildList {
+                add("App Build" to "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $buildType")
+                add("Package" to BuildConfig.APPLICATION_ID)
+                add("Device" to "${Build.MANUFACTURER} ${Build.MODEL}")
+                add("Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                add("BLE Link" to if (bleConnection.isConnected) "Connected (Bonded=${bleConnection.isBonded})" else "Disconnected")
+                add("USB Host" to if (connection.isUsbCameraConnected) (connection.usbCameraName ?: "Attached") else "Not attached")
+                add("Wi-Fi Net" to (connection.activeWifiSsid ?: "Disconnected"))
+                add("Sessions" to "Media=${if (hasActiveMediaSession) "OPEN" else "Idle"} · Live=$liveViewStatusLabel")
+                add("SSH Keys" to "${diagnostics.sshKnownHosts.size} pinned")
+                add("Thumb Cache" to "%.1f / 64.0 MB".format(Locale.US, cacheMb))
+                add("Ring Buffer" to "${entries.size} / ${DiagnosticsRecorder.DEFAULT_MAX_ENTRIES}")
+                if (BuildConfig.DEBUG) {
+                    add(
+                        "Debug Dumps" to if (diagnostics.debugDumpFiles.isEmpty()) {
+                            "None yet"
+                        } else {
+                            "${diagnostics.debugDumpFiles.size} file(s)"
                         },
                     )
                 }
-                AlphaButton(
-                    text = "Export Full Session Log (All)",
-                    icon = Icons.Default.IosShare,
-                    primary = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        showExportDialog = false
-                        launchExport(DiagnosticsCategory.ALL)
-                    },
-                )
-            }
+            }.toImmutableList(),
+        )
+
+        if (BuildConfig.DEBUG && diagnostics.debugDumpFiles.isNotEmpty()) {
+            DiagExpandableLogViewer(
+                title = "filesDir Debug Dumps (${diagnostics.debugDumpFiles.size})",
+                log = diagnostics.debugDumpFiles.joinToString("\n"),
+                placeholder = "No dump files saved.",
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AlphaButton(
+                text = "Refresh Stats",
+                icon = Icons.Default.Refresh,
+                onClick = actions.onRefreshStats,
+            )
+            AlphaButton(
+                text = "Reset Sessions",
+                enabled = !isProbeBusy,
+                onClick = actions.onResetActiveSessions,
+            )
+            AlphaButton(
+                text = "Clear SSH Keys",
+                onClick = actions.onClearSshKnownHosts,
+            )
+            AlphaButton(
+                text = "Clear Thumb Cache",
+                icon = Icons.Default.DeleteOutline,
+                onClick = actions.onClearThumbnailCache,
+            )
+        }
+
+        AlphaDivider()
+
+        DiagEventStreamSection(
+            title = "Unified Event Stream",
+            entries = entries,
+            totalBufferCount = entries.size,
+            emptyText = "No diagnostics events recorded in this session.",
+            onCopyText = { text -> onCopyText("Unified event stream", text) },
+        )
+
+        if (bleConnection.discoveredServicesSummary.isNotBlank()) {
+            DiagExpandableLogViewer(
+                title = "BLE GATT Services",
+                log = bleConnection.discoveredServicesSummary,
+                placeholder = "No GATT services discovered.",
+                onCopy = { onCopyText("BLE GATT Services", bleConnection.discoveredServicesSummary) },
+            )
+        }
+        DiagExpandableLogViewer(
+            title = "USB Probe Output",
+            log = diagnostics.usbLog,
+            placeholder = "No USB probes run yet.",
+            onCopy = { onCopyText("USB Probe Output", diagnostics.usbLog) },
+        )
+        DiagExpandableLogViewer(
+            title = "Wi-Fi / PTP Probe Output",
+            log = diagnostics.ptpLog,
+            placeholder = "No Wi-Fi / PTP probes run yet.",
+            onCopy = { onCopyText("Wi-Fi / PTP Probe Output", diagnostics.ptpLog) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BleDiagnosticsSection(
+    bleConnection: BleConnectionState,
+    connection: ConnectionUiState,
+    diagnostics: DiagnosticsUiState,
+    bleEntries: ImmutableList<DiagEntry>,
+    totalBufferCount: Int,
+    actions: DiagnosticsActions,
+    onCopyText: (String, String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsSectionHeader(icon = Icons.Default.Bluetooth, title = "BLE & GATT")
+        DiagTelemetryGrid(
+            rows = listOfNotNull(
+                "Link" to if (bleConnection.isConnected) "Connected (Bonded=${bleConnection.isBonded})" else bleConnection.statusMessage,
+                "Saved Target" to (connection.savedCameraName ?: "<none>"),
+                "Target MAC" to (connection.savedCameraAddress ?: "-"),
+                "Model / FW" to "${bleConnection.cameraModel ?: "-"} / ${bleConnection.cameraFirmware ?: "-"}",
+                "MTU / GATT" to "${bleConnection.negotiatedMtu ?: "-"} B / ${bleConnection.lastGattStatus ?: "-"}",
+                bleConnection.wifiModuleState?.let { "CC09 State" to "$it (0=Off 1=Boot 2=Ready)" },
+                bleConnection.lastCoordinatesText?.let { "Last GPS" to "$it (#${bleConnection.gpsWriteCount})" },
+                bleConnection.wifiHotspotSsid?.let { "Hotspot" to "$it (${bleConnection.wifiHotspotBssid ?: "-"})" },
+            ).toImmutableList(),
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AlphaButton(
+                text = if (diagnostics.isScanningBle) "Stop Scan" else "Scan BLE",
+                icon = Icons.Default.Bluetooth,
+                primary = diagnostics.isScanningBle,
+                onClick = if (diagnostics.isScanningBle) actions.onStopBleScan else actions.onStartBleScan,
+            )
+            AlphaButton(
+                text = "Inspect Bonded",
+                onClick = actions.onInspectBondedBle,
+            )
+            AlphaButton(
+                text = "Run BLE Wake Probe",
+                primary = !diagnostics.isScanningBle,
+                onClick = actions.onWakeWifiViaBle,
+            )
+        }
+
+        if (diagnostics.bleDevices.isNotEmpty()) {
+            DiagBleDiscoveredList(devices = diagnostics.bleDevices)
+        }
+
+        DiagEventStreamSection(
+            title = "BLE Events",
+            entries = bleEntries,
+            totalBufferCount = totalBufferCount,
+            emptyText = "No BLE protocol events recorded in this session.",
+            onCopyText = { text -> onCopyText("BLE events", text) },
+        )
+
+        if (bleConnection.discoveredServicesSummary.isNotBlank()) {
+            DiagExpandableLogViewer(
+                title = "Discovered GATT Services",
+                log = bleConnection.discoveredServicesSummary,
+                placeholder = "No GATT services discovered.",
+                onCopy = { onCopyText("BLE GATT Services", bleConnection.discoveredServicesSummary) },
+            )
+        }
+        if (diagnostics.bleLog.isNotBlank()) {
+            DiagExpandableLogViewer(
+                title = "BLE Probe Output",
+                log = diagnostics.bleLog,
+                placeholder = "No BLE probe logs.",
+                onCopy = { onCopyText("BLE Probe Output", diagnostics.bleLog) },
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DiagTelemetryGrid(rows: ImmutableList<Pair<String, String>>) {
+private fun UsbDiagnosticsSection(
+    connection: ConnectionUiState,
+    diagnostics: DiagnosticsUiState,
+    usbEntries: ImmutableList<DiagEntry>,
+    totalBufferCount: Int,
+    hasActiveMediaSession: Boolean,
+    liveViewStatusLabel: String,
+    isProbeBusy: Boolean,
+    actions: DiagnosticsActions,
+    onCopyText: (String, String) -> Unit,
+) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.SubtleDivider)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        rows.forEach { (k, v) ->
+        SettingsSectionHeader(icon = Icons.Default.Usb, title = "USB & OTG Probes")
+        DiagTelemetryGrid(
+            rows = listOf(
+                "USB Host" to if (connection.isUsbCameraConnected) (connection.usbCameraName ?: "Attached") else "Not attached",
+                "Media Session" to if (hasActiveMediaSession) "OPEN" else "Idle",
+                "Live View" to liveViewStatusLabel,
+            ).toImmutableList(),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AlphaButton(text = "Inspect USB", icon = Icons.Default.Usb, enabled = !isProbeBusy, onClick = actions.onInspectUsb)
+            AlphaButton(text = "Query USB PTP", enabled = !isProbeBusy, onClick = actions.onQueryUsbPtp)
+            AlphaButton(text = "USB Readiness", enabled = !isProbeBusy, onClick = actions.onProbeUsbReadiness)
+            AlphaButton(text = "Dump USB 0x9209", enabled = !isProbeBusy, onClick = actions.onProbePcRemote)
+            AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, enabled = !isProbeBusy, onClick = actions.onProbeUsbSd)
+        }
+        DiagEventStreamSection(
+            title = "USB Events",
+            entries = usbEntries,
+            totalBufferCount = totalBufferCount,
+            emptyText = "No USB diagnostics recorded in this session.",
+            onCopyText = { text -> onCopyText("USB events", text) },
+        )
+        DiagExpandableLogViewer(
+            title = "USB Probe Output",
+            log = diagnostics.usbLog,
+            placeholder = "No USB probe output yet.",
+            initiallyExpanded = true,
+            onCopy = { onCopyText("USB Probe Output", diagnostics.usbLog) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WifiDiagnosticsSection(
+    connection: ConnectionUiState,
+    diagnostics: DiagnosticsUiState,
+    transferSettings: TransferSettings,
+    wifiEntries: ImmutableList<DiagEntry>,
+    totalBufferCount: Int,
+    hasActiveMediaSession: Boolean,
+    liveViewStatusLabel: String,
+    cacheMb: Double,
+    isProbeBusy: Boolean,
+    actions: DiagnosticsActions,
+    onCopyText: (String, String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsSectionHeader(icon = Icons.Default.Wifi, title = "Wi-Fi, PTP/IP, SSH & Cache")
+        val sshMode = if (transferSettings.useAccessAuthenSsh) {
+            val userTag = if (transferSettings.sshUsername.isNotBlank()) "user set" else "no user"
+            "Enabled ($userTag)"
+        } else {
+            "Off"
+        }
+        DiagTelemetryGrid(
+            rows = listOf(
+                "Active Wi-Fi" to (connection.activeWifiSsid ?: "Disconnected"),
+                "Host IP Config" to transferSettings.wifiHostIp.ifBlank { "auto" },
+                "SSH Auth" to sshMode,
+                "SSH Pinned" to if (diagnostics.sshKnownHosts.isEmpty()) {
+                    "0 hosts"
+                } else {
+                    "${diagnostics.sshKnownHosts.size}: ${diagnostics.sshKnownHosts.joinToString(", ")}"
+                },
+                "Sessions" to "Media=${if (hasActiveMediaSession) "OPEN" else "Idle"} · Live=$liveViewStatusLabel",
+                "Thumb Cache" to "%.1f / 64.0 MB".format(Locale.US, cacheMb),
+            ).toImmutableList(),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AlphaButton(text = "Test Wi-Fi Host", icon = Icons.Default.Wifi, enabled = !isProbeBusy, onClick = actions.onTestWifiHost)
+            AlphaButton(text = "Wi-Fi Readiness", enabled = !isProbeBusy, onClick = actions.onProbeWifiReadiness)
+            AlphaButton(text = "Dump Wi-Fi 0x9209", enabled = !isProbeBusy, onClick = actions.onProbeWifiProps)
+            AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, enabled = !isProbeBusy, onClick = actions.onProbeWifiSd)
+            AlphaButton(text = "Clear SSH Keys", onClick = actions.onClearSshKnownHosts)
+            AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = actions.onClearThumbnailCache)
+            AlphaButton(text = "Reset Sessions", enabled = !isProbeBusy, onClick = actions.onResetActiveSessions)
+        }
+        DiagEventStreamSection(
+            title = "Wi-Fi / Media / Live Events",
+            entries = wifiEntries,
+            totalBufferCount = totalBufferCount,
+            emptyText = "No Wi-Fi / PTP / Live / Media diagnostics recorded in this session.",
+            onCopyText = { text -> onCopyText("Wi-Fi / Media / Live events", text) },
+        )
+        DiagExpandableLogViewer(
+            title = "Wi-Fi / PTP Probe Output",
+            log = diagnostics.ptpLog,
+            placeholder = "No Wi-Fi / PTP probe output yet.",
+            initiallyExpanded = true,
+            onCopy = { onCopyText("Wi-Fi / PTP Probe Output", diagnostics.ptpLog) },
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticsExportModal(
+    selectedCategory: DiagnosticsCategory,
+    redactSensitive: Boolean,
+    onToggleRedact: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onExport: (DiagnosticsCategory) -> Unit,
+) {
+    AlphaModal(
+        title = "Export Diagnostics Log",
+        onDismiss = onDismiss,
+        footer = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                AlphaTextLink(text = "Cancel", onClick = onDismiss)
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = k, fontSize = 11.sp, color = SonyAlphaPalette.TextMuted)
-                Text(
-                    text = v,
-                    fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.TextPrimary,
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Redact sensitive data",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SonyAlphaPalette.TextPrimary,
+                    )
+                    Text(
+                        text = "Masks MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs.",
+                        fontSize = 11.sp,
+                        color = SonyAlphaPalette.TextMuted,
+                    )
+                }
+                SonyToggleSwitch(
+                    checked = redactSensitive,
+                    onCheckedChange = onToggleRedact,
                 )
             }
+            AlphaDivider()
+            if (selectedCategory != DiagnosticsCategory.ALL) {
+                AlphaButton(
+                    text = "Export ${selectedCategory.label} Log Only",
+                    icon = Icons.Default.IosShare,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onExport(selectedCategory) },
+                )
+            }
+            AlphaButton(
+                text = "Export Full Session Log (All)",
+                icon = Icons.Default.IosShare,
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onExport(DiagnosticsCategory.ALL) },
+            )
         }
-    }
-}
-
-@Composable
-private fun LogOutputCard(
-    emptyText: String,
-    logText: String,
-) {
-    SelectionContainer {
-        Text(
-            text = logText.ifBlank { emptyText },
-            fontSize = 11.sp,
-            fontFamily = JetBrainsMonoFamily,
-            color = if (logText.isBlank()) SonyAlphaPalette.TextMuted.copy(alpha = 0.7f) else SonyAlphaPalette.TextMuted,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SonyAlphaPalette.PanelDark)
-                .border(1.dp, SonyAlphaPalette.SubtleDivider)
-                .padding(10.dp),
-        )
     }
 }

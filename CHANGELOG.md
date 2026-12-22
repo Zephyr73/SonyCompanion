@@ -27,6 +27,14 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Expanded Parser & QR Unit Tests**: Added `QrScannerDecoderTest` plus OOM-guard and dual-slot handle collision tests in `SonyRemoteTransferParserTest`, `PtpParsersTest`, and `AppUpdaterTest`.
 
 ### Changed
+- **Looks Tab Visual Redesign & Alignment (`LooksToolbar`, `LooksScreen`, `LooksPresetCards`)**:
+  - Replaced the crowded horizontal chip row and misaligned inline action links with a spacious two-row toolbar: Row 1 pairs `LOOKS | PROFILES` and `WI-FI | USB` with a live square connection indicator dot; Row 2 aligns a rectangular Sony Alpha **Filter Dropdown** (`Filter: All (N)`, `★ Favorites`, and per-base/per-group counts with a quick-clear `×` button) on the exact same `34.dp` vertical centerline as `Import`, conditional `Undo`, and a `⋮` overflow menu (*Check Camera Status*, *Reset Camera to ST* / *Turn Picture Profile Off*).
+  - Balanced preset card padding (`16.dp` horizontal, `14.dp` vertical) to line up optically with the toolbar.
+- **Developer-Grade Advanced Diagnostics (`AdvancedDiagnosticsView`, `DiagnosticsComponents`, `DiagnosticsController`, `DiagnosticsRecorder`)**:
+  - Added a unified **Build, Device & Runtime** overview on the `All` tab (app version/build type/package, device model/Android API, active `Media`/`Live`/`Wi-Fi` sessions, SSH pinned host count, thumbnail cache, ring-buffer usage, and debug `filesDir` dump inventory).
+  - Added live **severity filters** (`All` / `Warn+` / `Errors` / `Proto`), **tag/message search**, single-stream copy, truncated overflow-safe telemetry rows, inline async probe busy indicators, and expandable probe output panels.
+  - Added new developer probes and actions: **Scan BLE / Stop Scan** (permission-gated), **Inspect Bonded**, **Test Wi-Fi Host**, **Wi-Fi Readiness** & **USB Readiness** (readiness + Creative Look map), **Clear SSH Keys** (clears TOFU `ssh_known_hosts` without forgetting BLE pairing), and **Reset Sessions**.
+  - Fixed `Wi-Fi / PTP` diagnostic report exports dropping `MEDIA` and `LIVE` events, and replaced bare `runCatching` in SAF log export with `runCatchingCancellable`.
 - **Lightweight Scroll Performance Optimizations**:
   - Precomputed reference linear-RGB swatches and hoisted White Balance gain calculations (`SonyColorMath.computeWhiteBalanceGains` / `applyWhiteBalanceGains`) with bounded 128-entry LRU caches (`SonyLookColorSimulator.simulateLookPalette` / `simulateProfilePalette`) keyed on visual parameters so scrolling cards back into view takes 0ms, and switched `ToneCurveMiniGraph` to `Path.rewind()`.
   - Flattened `LooksScreen` lazy grid items (removing redundant wrapper `Column` + `AlphaDivider` nodes in favor of `1.dp` grid spacing over `SubtleDivider`) and added explicit `rememberLazyGridState()`.

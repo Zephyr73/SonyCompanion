@@ -17,6 +17,37 @@ import com.sonycompanion.core.ptp.UsbPtpProbe
 import com.sonycompanion.core.ptp.UsbPtpSession
 import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.coroutines.CoroutineScope
+import java.io.File
+
+/**
+ * Shared helper for inspecting and clearing TOFU-pinned SSH host keys (`ssh_known_hosts`).
+ */
+internal object SshKnownHostsStore {
+    private const val FILENAME = "ssh_known_hosts"
+
+    fun file(context: Context): File = File(context.filesDir, FILENAME)
+
+    fun readHostSummaries(context: Context): List<String> {
+        val target = file(context)
+        if (!target.exists()) return emptyList()
+        return runCatching {
+            target.readLines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith('#') }
+                .map { line ->
+                    val parts = line.split(Regex("""\s+"""))
+                    val host = parts.getOrNull(0).orEmpty()
+                    val keyType = parts.getOrNull(1)
+                    if (!keyType.isNullOrBlank()) "$host ($keyType)" else host
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    fun clear(context: Context): Boolean {
+        val target = file(context)
+        return target.exists() && runCatching { target.delete() }.getOrDefault(false)
+    }
+}
 
 /**
  * Shared coordinator surface allowing domain controllers to share single-session PTP locking,
@@ -38,6 +69,7 @@ internal interface CameraSessionHost {
     val hasActiveWifi: Boolean
     val isUsbCameraConnected: Boolean
     val hasActiveMediaSession: Boolean
+    val liveViewStatusLabel: String
 
     fun closeMediaSessionIfOpen()
     suspend fun closeMediaSessionAndWait()

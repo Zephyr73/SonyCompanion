@@ -53,7 +53,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
+import com.sonycompanion.app.settings.DiagnosticsActions
 import com.sonycompanion.core.ble.BleConnectionState
+import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
@@ -72,8 +74,12 @@ fun SettingsAndDiagnosticsScreen(
     profileCount: Int = 0,
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
+    diagnosticsActions: DiagnosticsActions,
     bleConnection: BleConnectionState,
     updateState: AppUpdateUiState,
+    transferSettings: TransferSettings = TransferSettings(),
+    hasActiveMediaSession: Boolean = false,
+    liveViewStatusLabel: String = "DISCONNECTED",
     diagnosticEntriesFlow: StateFlow<ImmutableList<DiagEntry>> = EmptyDiagEntriesFlow,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -83,18 +89,6 @@ fun SettingsAndDiagnosticsScreen(
     onForgetCamera: () -> Unit,
     onExportPresetsJson: suspend () -> String,
     onImportPresetsJson: (String) -> Unit,
-    onInspectUsb: () -> Unit,
-    onQueryUsbPtp: () -> Unit,
-    onProbePcRemote: () -> Unit,
-    onProbeWifiProps: () -> Unit,
-    onProbeWifiSd: () -> Unit,
-    onProbeUsbSd: () -> Unit,
-    onWakeWifiViaBle: () -> Unit,
-    onBuildDiagnosticsReport: (DiagnosticsCategory, Boolean) -> String,
-    onClearDiagnostics: () -> Unit,
-    onClearThumbnailCache: () -> Unit,
-    onRefreshDiagCacheStats: () -> Unit,
-    onShowBanner: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -131,6 +125,21 @@ fun SettingsAndDiagnosticsScreen(
         }
     }
 
+    val bleScanPermFlow = rememberPermissionFlow(
+        permissions = remember { SonyBleScanner.requiredRuntimePermissions() },
+        title = "Nearby Devices Permission",
+        rationaleMessage = "Nearby Devices permission is required to scan for nearby Sony cameras from Diagnostics.",
+        onGranted = { diagnosticsActions.onStartBleScan() },
+    )
+
+    val gatedDiagnosticsActions = remember(diagnosticsActions, bleConnectPermFlow, bleScanPermFlow) {
+        diagnosticsActions.copy(
+            onStartBleScan = { bleScanPermFlow.launch() },
+            onInspectBondedBle = { runWithBleConnectPerm(diagnosticsActions.onInspectBondedBle) },
+            onWakeWifiViaBle = { runWithBleConnectPerm(diagnosticsActions.onWakeWifiViaBle) },
+        )
+    }
+
     DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && updateState.needsInstallPermission) {
@@ -150,9 +159,9 @@ fun SettingsAndDiagnosticsScreen(
                     val payload = onExportPresetsJson()
                     SafTextIo.writeUtf8(context, uri, payload)
                 }.onSuccess {
-                    onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
+                    diagnosticsActions.onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
                 }.onFailure { err ->
-                    onShowBanner("Export failed: ${err.message}")
+                    diagnosticsActions.onShowBanner("Export failed: ${err.message}")
                 }
             }
         }
@@ -168,7 +177,7 @@ fun SettingsAndDiagnosticsScreen(
                 }.onSuccess { raw ->
                     onImportPresetsJson(raw)
                 }.onFailure { err ->
-                    onShowBanner("Import failed: ${err.message}")
+                    diagnosticsActions.onShowBanner("Import failed: ${err.message}")
                 }
             }
         }
@@ -196,20 +205,12 @@ fun SettingsAndDiagnosticsScreen(
                 bleConnection = bleConnection,
                 connection = connection,
                 diagnostics = diagnostics,
+                transferSettings = transferSettings,
+                hasActiveMediaSession = hasActiveMediaSession,
+                liveViewStatusLabel = liveViewStatusLabel,
                 entries = diagEntries,
+                actions = gatedDiagnosticsActions,
                 onBack = { inAdvancedDiagnostics = false },
-                onInspectUsb = onInspectUsb,
-                onQueryUsbPtp = onQueryUsbPtp,
-                onProbePcRemote = onProbePcRemote,
-                onProbeWifiProps = onProbeWifiProps,
-                onProbeWifiSd = onProbeWifiSd,
-                onProbeUsbSd = onProbeUsbSd,
-                onWakeWifiViaBle = { runWithBleConnectPerm(onWakeWifiViaBle) },
-                onBuildDiagnosticsReport = onBuildDiagnosticsReport,
-                onClearDiagnostics = onClearDiagnostics,
-                onClearThumbnailCache = onClearThumbnailCache,
-                onRefreshDiagCacheStats = onRefreshDiagCacheStats,
-                onShowBanner = onShowBanner,
             )
         } else {
             Column(
@@ -455,7 +456,7 @@ fun SettingsAndDiagnosticsScreen(
                                 color = SonyAlphaPalette.TextPrimary,
                             )
                             Text(
-                                "Channel telemetry, protocol probes, and redacted logs",
+                                "BLE, USB, Wi-Fi/PTP, SSH keys, probes & logs",
                                 fontSize = 12.sp,
                                 color = SonyAlphaPalette.TextMuted,
                             )

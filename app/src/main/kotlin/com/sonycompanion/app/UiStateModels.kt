@@ -142,6 +142,9 @@ data class DiagnosticsUiState(
     val usbLog: String = "",
     val ptpLog: String = "",
     val thumbnailCacheBytes: Long = 0L,
+    val activeProbeLabel: String? = null,
+    val sshKnownHosts: ImmutableList<String> = persistentListOf(),
+    val debugDumpFiles: ImmutableList<String> = persistentListOf(),
     val statusBanner: String? = null,
 )
 

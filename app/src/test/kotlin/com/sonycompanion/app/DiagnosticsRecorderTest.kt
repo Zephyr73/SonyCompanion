@@ -25,6 +25,26 @@ class DiagnosticsRecorderTest {
     }
 
     @Test
+    fun `multi-channel snapshot includes selected channels in chronological order`() {
+        val recorder = DiagnosticsRecorder(maxEntries = 10)
+        recorder.record(DiagChannel.BLE, DiagSeverity.INFO, "BLE", "ble1")
+        recorder.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "PTP", "ptp1")
+        recorder.record(DiagChannel.USB, DiagSeverity.INFO, "USB", "usb1")
+        recorder.record(DiagChannel.MEDIA, DiagSeverity.WARN, "MEDIA", "media1")
+        recorder.record(DiagChannel.LIVE, DiagSeverity.ERROR, "LIVE", "live1")
+
+        val wifiGroup = recorder.snapshot(setOf(DiagChannel.PTP_IP, DiagChannel.MEDIA, DiagChannel.LIVE))
+        assertEquals(listOf("ptp1", "media1", "live1"), wifiGroup.map { it.message })
+
+        val formatted = recorder.formatEntries(setOf(DiagChannel.PTP_IP, DiagChannel.MEDIA, DiagChannel.LIVE))
+        assertTrue(formatted.contains("ptp1"))
+        assertTrue(formatted.contains("media1"))
+        assertTrue(formatted.contains("live1"))
+        assertFalse(formatted.contains("ble1"))
+        assertFalse(formatted.contains("usb1"))
+    }
+
+    @Test
     fun `redact masks MAC, GPS coords, Direct SSID, and LAN host tail while keeping camera AP IP`() {
         val raw = "Connected to AA:BB:CC:DD:EE:FF on DIRECT-kJU1:ILCE-6700 at 37.77492, -122.41942 " +
             "(LAN 192.168.43.88, Direct 192.168.122.1, Loopback 127.0.0.1)"

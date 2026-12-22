@@ -17,9 +17,15 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfileEditorDialog
+import com.sonycompanion.app.settings.AdvancedDiagnosticsView
+import com.sonycompanion.app.settings.DiagnosticsActions
 import com.sonycompanion.app.ui.rememberPermissionFlow
+import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagEntry
+import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.PictureProfileColorMode
 import com.sonycompanion.core.model.PictureProfileGamma
 import com.sonycompanion.core.model.PictureProfileParameters
@@ -340,5 +346,43 @@ class ComposeUiSmokeTest {
 
         composeRule.onNodeWithText("Filter: All (2)").assertIsDisplayed()
         composeRule.onNodeWithText("Soft IN").assertIsDisplayed()
+    }
+
+    @Test
+    fun `AdvancedDiagnosticsView shows build telemetry, filters by severity, and lists Wi-Fi probes`() {
+        val sampleEntries = persistentListOf(
+            DiagEntry(1_000L, DiagChannel.PTP_IP, DiagSeverity.INFO, "WiFi", "Host connected"),
+            DiagEntry(2_000L, DiagChannel.MEDIA, DiagSeverity.ERROR, "Media", "Thumb read failed"),
+        )
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    AdvancedDiagnosticsView(
+                        bleConnection = BleConnectionState(),
+                        connection = ConnectionUiState(),
+                        diagnostics = DiagnosticsUiState(
+                            sshKnownHosts = persistentListOf("192.168.122.1 (ssh-ed25519)"),
+                        ),
+                        entries = sampleEntries,
+                        actions = DiagnosticsActions(),
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Build, Device & Runtime", ignoreCase = true).assertIsDisplayed()
+        composeRule.onNodeWithText("1 pinned").assertIsDisplayed()
+        composeRule.onNodeWithText("Errors").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unified Event Stream (1/2 · buf 2/500)").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Wi-Fi / PTP").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Test Wi-Fi Host").assertIsDisplayed()
+        composeRule.onNodeWithText("Wi-Fi Readiness").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear SSH Keys").assertIsDisplayed()
+        composeRule.onNodeWithText("Reset Sessions").assertIsDisplayed()
     }
 }
