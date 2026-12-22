@@ -2,8 +2,8 @@ package com.sonycompanion.app
 
 import androidx.activity.compose.PredictiveBackHandler
 import kotlin.coroutines.cancellation.CancellationException
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,24 +12,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SdStorage
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
@@ -60,6 +55,7 @@ import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.transfer.MediaViewerOverlay
 import com.sonycompanion.app.transfer.TransferFastScrollbar
 import com.sonycompanion.app.transfer.TransferSettingsDialog
+import com.sonycompanion.app.transfer.TransferTopToolbar
 import com.sonycompanion.app.ui.CameraConnectionRequiredModal
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
@@ -122,94 +118,26 @@ fun TransferScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top toolbar
-        Column(modifier = Modifier.fillMaxWidth().background(SonyAlphaPalette.PanelDark)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AlphaButton(
-                        text = if (state.isScanning) "Scanning…" else "Scan SD",
-                        primary = true,
-                        enabled = !state.isScanning && !state.isDownloading,
-                        onClick = {
-                            onRefreshUsb()
-                            showMethodDialog = true
-                        },
-                    )
-                    if (filteredItems.isNotEmpty()) {
-                        AlphaButton(
-                            text = if (isMultiSelect) "Done" else "Select",
-                            onClick = {
-                                if (isMultiSelect) {
-                                    selectMode = false
-                                    onClearSelection()
-                                } else {
-                                    selectMode = true
-                                }
-                            },
-                        )
-                    }
+        TransferTopToolbar(
+            state = state,
+            filteredCount = filteredItems.size,
+            isMultiSelect = isMultiSelect,
+            onScanClick = {
+                onRefreshUsb()
+                showMethodDialog = true
+            },
+            onToggleSelectMode = {
+                if (isMultiSelect) {
+                    selectMode = false
+                    onClearSelection()
+                } else {
+                    selectMode = true
                 }
-                AlphaIconButton(
-                    icon = Icons.Default.Tune,
-                    contentDescription = "Transfer Settings",
-                    tint = SonyAlphaPalette.TextMuted,
-                    onClick = { showSettingsDialog = true },
-                )
-            }
-
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "${state.statusText} • ${state.settings.importFormat.label}",
-                    fontSize = 12.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-                if (state.downloadProgressText.isNotEmpty()) {
-                    Text(
-                        text = state.downloadProgressText,
-                        fontSize = 12.sp,
-                        color = SonyAlphaPalette.AlphaOrange,
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = state.isScanning || state.isDownloading) {
-                AlphaProgressBar()
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MediaGroupBy.entries.forEach { mode ->
-                    AlphaTabUnderline(
-                        label = mode.label,
-                        selected = state.groupBy == mode,
-                        onClick = { onGroupByChange(mode) },
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                AlphaTextLink(
-                    text = if (state.sortDescending) "Newest" else "Oldest",
-                    icon = if (state.sortDescending) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
-                    accent = true,
-                    onClick = onToggleSortOrder,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
-            AlphaDivider()
-        }
+            },
+            onOpenSettings = { showSettingsDialog = true },
+            onGroupByChange = onGroupByChange,
+            onToggleSortOrder = onToggleSortOrder,
+        )
 
         // Seamless squared Google Photos-style grid
         val gridState = rememberLazyGridState()

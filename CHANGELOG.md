@@ -26,6 +26,12 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Expanded Parser & QR Unit Tests**: Added `QrScannerDecoderTest` plus OOM-guard and dual-slot handle collision tests in `SonyRemoteTransferParserTest`, `PtpParsersTest`, and `AppUpdaterTest`.
 
 ### Changed
+- **Streamlined Transfer Tab Header (`TransferTopToolbar`, `TransferScreen`)**:
+  - Replaced the 4-row stacked toolbar and verbose `"Found N file(s)..."` summary with a compact 2-row header: a single-line status + format chip (`Wi-Fi · 3,701  JPEG + RAW`) paired with `Select`, refresh (`Scan SD`), and settings icons, showing activity/error lines only when active.
+  - Hidden the `Day | Month | Year` grouping bar until media is loaded or scanning, and toned `Newest`/`Oldest` down to a quiet neutral label.
+- **Streamlined Image Viewer (`MediaViewerOverlay`)**:
+  - Replaced the permanently docked bullet-text metadata box with an immersive full-screen OLED viewer: tap toggles chrome, zoom automatically hides overlays, and soft top/bottom scrim gradients replace hard 4-sided boxes.
+  - Added a minimal EVF exposure readout strip and thumb-friendly `Info` / `Import` bottom bar, plus an on-demand slide-up EXIF details sheet featuring a 4-column exposure bar, clean key–value specs, megapixel readouts, and human-readable EXIF/PTP timestamps.
 - **Updated In-App Help & Camera Guide (`CameraSetupGuideDialog`, `RootNavigationChrome`, `SettingsScreen`)**:
   - Exposed the `?` App Guide button in the top bar across all 5 tabs and added an **App & Camera Guide** row in **Settings**.
   - Rewrote all 7 guide sections to match current UI controls (`Connect`, `Live`, `Transfer`, `LOOKS | PROFILES`, `Filter:` dropdown, `⋮` menu, `Turn Off PP & Apply` / `Turn Off HLG & Apply`, `Advanced Diagnostics`, `Clear SSH Keys`, `Reset Sessions`) and Sony Alpha camera menu paths.
