@@ -99,7 +99,7 @@ internal fun TopHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = if (showEmblem) 10.dp else 6.dp),
+                .padding(horizontal = 16.dp, vertical = if (showEmblem) 8.dp else 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -166,7 +166,10 @@ internal fun RootMainContent(
                     vm = vm,
                     onOpenWifiSettings = onOpenWifiSettings,
                 )
-                AppTab.LIVE -> LiveTabRoute(vm = vm)
+                AppTab.LIVE -> LiveTabRoute(
+                    vm = vm,
+                    onOpenSetupGuide = onOpenSetupGuide,
+                )
                 AppTab.TRANSFER -> TransferTabRoute(
                     vm = vm,
                     onNavigateToConnect = { onSelectTab(AppTab.CAMERA) },
@@ -196,7 +199,7 @@ internal fun RootMainContent(
                 modifier = Modifier
                     .height(44.dp)
                     .background(SonyAlphaPalette.AlphaOrange)
-                    .border(1.dp, Color(0xFFFF8659))
+                    .border(1.dp, SonyAlphaPalette.ObsidianBg)
                     .clickable {
                         if (isProfileSection) {
                             onEditProfile(PictureProfilePreset(name = "New Profile"))
@@ -240,7 +243,7 @@ internal fun LandscapeNavigationRail(
         modifier = Modifier
             .width(68.dp)
             .fillMaxHeight()
-            .background(SonyAlphaPalette.PanelDark),
+            .background(SonyAlphaPalette.ObsidianBg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -258,11 +261,6 @@ internal fun LandscapeNavigationRail(
         AlphaDivider()
         AppTab.entries.forEach { tab ->
             val selected = selectedTab == tab
-            val tabBg by animateColorAsState(
-                targetValue = if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark,
-                animationSpec = tween(150),
-                label = "railTabBg",
-            )
             val indicatorColor by animateColorAsState(
                 targetValue = if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent,
                 animationSpec = tween(150),
@@ -272,7 +270,7 @@ internal fun LandscapeNavigationRail(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(tabBg)
+                    .background(SonyAlphaPalette.ObsidianBg)
                     .clickable { onSelectTab(tab) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -317,18 +315,13 @@ internal fun PortraitNavigationBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelDark)
+            .background(SonyAlphaPalette.ObsidianBg)
             .navigationBarsPadding(),
     ) {
         AlphaDivider()
         Row(modifier = Modifier.fillMaxWidth()) {
             AppTab.entries.forEach { tab ->
                 val selected = selectedTab == tab
-                val tabBg by animateColorAsState(
-                    targetValue = if (selected) SonyAlphaPalette.PanelElevated else SonyAlphaPalette.PanelDark,
-                    animationSpec = tween(150),
-                    label = "tabBg",
-                )
                 val indicatorColor by animateColorAsState(
                     targetValue = if (selected) SonyAlphaPalette.AlphaOrange else Color.Transparent,
                     animationSpec = tween(150),
@@ -338,7 +331,7 @@ internal fun PortraitNavigationBar(
                     modifier = Modifier
                         .weight(1f)
                         .clickable { onSelectTab(tab) }
-                        .background(tabBg),
+                        .background(SonyAlphaPalette.ObsidianBg),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(

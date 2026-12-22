@@ -1,23 +1,34 @@
 package com.sonycompanion.app.looks
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -29,9 +40,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
+import com.sonycompanion.app.AlphaDivider
 import com.sonycompanion.app.AlphaIconButton
-import com.sonycompanion.app.AlphaStatusBadge
+import com.sonycompanion.app.AlphaStatusIndicator
 import com.sonycompanion.app.AlphaTextLink
+import com.sonycompanion.app.InterFontFamily
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LookPaletteComparisonStrip
 import com.sonycompanion.app.PictureProfilePaletteComparisonStrip
@@ -89,9 +102,12 @@ internal fun PresetCardShell(
     onToggleFavorite: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    footerStart: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val accentStripeColor = if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.ObsidianBg
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -103,7 +119,7 @@ internal fun PresetCardShell(
                 )
             }
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
@@ -118,7 +134,8 @@ internal fun PresetCardShell(
             ) {
                 Text(
                     text = title,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
+                    fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     color = SonyAlphaPalette.TextPrimary,
                     maxLines = 1,
@@ -126,35 +143,74 @@ internal fun PresetCardShell(
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                 )
                 if (isApplied) {
-                    AlphaStatusBadge(text = "APPLIED", accentColor = SonyAlphaPalette.AlphaOrange)
+                    AlphaStatusIndicator(text = "Applied", accentColor = SonyAlphaPalette.AlphaOrange)
                 }
             }
-            AlphaIconButton(
-                icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = if (isFavorite) "Unfavorite" else "Favorite",
-                tint = if (isFavorite) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
-                onClick = onToggleFavorite,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AlphaIconButton(
+                    icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Unfavorite" else "Favorite",
+                    tint = if (isFavorite) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                    onClick = onToggleFavorite,
+                )
+                Box {
+                    AlphaIconButton(
+                        icon = Icons.Default.MoreVert,
+                        contentDescription = "Preset actions",
+                        tint = SonyAlphaPalette.TextMuted,
+                        onClick = { menuExpanded = true },
+                    )
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = SonyAlphaPalette.PanelDark,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, SonyAlphaPalette.HairlineBorder),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Edit", fontSize = 13.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.TextPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onClick()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplicate", fontSize = 13.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.TextPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onDuplicate()
+                            },
+                        )
+                        AlphaDivider()
+                        DropdownMenuItem(
+                            text = { Text("Delete", fontSize = 13.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.AlertRed) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
         }
 
-        content()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.offset(x = (-8).dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Duplicate", onClick = onDuplicate)
-                AlphaTextLink(text = "Delete", onClick = onDelete)
+            Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                footerStart?.invoke()
             }
             AlphaButton(
                 text = if (isApplied) "Reapply" else "Apply",
-                primary = true,
+                primary = false,
                 enabled = !isBusy,
                 onClick = onApply,
             )
@@ -216,9 +272,7 @@ internal fun LookPresetRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SonyAlphaPalette.PanelDark)
-                .border(1.dp, SonyAlphaPalette.SubtleDivider)
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -228,11 +282,23 @@ internal fun LookPresetRow(
                 highlighted = true,
                 modifier = Modifier.weight(1.1f),
             )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.SubtleDivider),
+            )
             PresetSpecCell(
                 label = "SLOT",
                 value = slotSpec,
                 highlighted = false,
                 modifier = Modifier.weight(0.8f),
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.SubtleDivider),
             )
             PresetSpecCell(
                 label = "WHITE BAL",
@@ -244,13 +310,7 @@ internal fun LookPresetRow(
 
         LookPaletteComparisonStrip(preset = preset, compact = true)
 
-        if (activeAdjustments.isEmpty()) {
-            Text(
-                text = "Tone & Color: Camera neutral defaults (0)",
-                fontSize = 12.sp,
-                color = SonyAlphaPalette.TextMuted,
-            )
-        } else {
+        if (activeAdjustments.isNotEmpty()) {
             PresetAdjustmentsFlowRow(items = activeAdjustments)
         }
     }
@@ -305,6 +365,13 @@ internal fun PictureProfilePresetRow(
         }
     }
 
+    val tags = remember(profile.slot) {
+        buildList {
+            if (profile.slot.requiresMovieOrSnq) add("Movie / S&Q only" to SonyAlphaPalette.BusyAmber)
+            if (profile.slot.isLogPreset) add("Check camera" to SonyAlphaPalette.BusyAmber)
+        }
+    }
+
     PresetCardShell(
         title = profile.name,
         isApplied = isApplied,
@@ -315,13 +382,25 @@ internal fun PictureProfilePresetRow(
         onToggleFavorite = onToggleFavorite,
         onDuplicate = onDuplicate,
         onDelete = onDelete,
+        footerStart = if (tags.isNotEmpty()) {
+            {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tags.forEach { (label, color) ->
+                        AlphaStatusIndicator(text = label, accentColor = color)
+                    }
+                }
+            }
+        } else {
+            null
+        },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SonyAlphaPalette.PanelDark)
-                .border(1.dp, SonyAlphaPalette.SubtleDivider)
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -331,11 +410,23 @@ internal fun PictureProfilePresetRow(
                 highlighted = true,
                 modifier = Modifier.weight(1.2f),
             )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.SubtleDivider),
+            )
             PresetSpecCell(
                 label = middleLabel,
                 value = middleValue,
                 highlighted = isCustom,
                 modifier = Modifier.weight(1.0f),
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(SonyAlphaPalette.SubtleDivider),
             )
             PresetSpecCell(
                 label = "WHITE BAL",
@@ -354,29 +445,13 @@ internal fun PictureProfilePresetRow(
 
         if (isCustom && paramPills.isNotEmpty()) {
             PresetAdjustmentsFlowRow(items = paramPills)
-        } else {
+        } else if (!isCustom && profile.slot.defaultSummary.isNotBlank()) {
             Text(
-                text = if (isCustom) "Custom recipe (default slider values)" else profile.slot.defaultSummary,
+                text = profile.slot.defaultSummary,
                 fontSize = 12.sp,
+                fontFamily = InterFontFamily,
                 color = SonyAlphaPalette.TextMuted,
             )
-        }
-
-        val tags = remember(profile.slot) {
-            buildList {
-                if (profile.slot.requiresMovieOrSnq) add("MOVIE ONLY" to SonyAlphaPalette.BusyAmber)
-                if (profile.slot.isLogPreset) add("CHECK CAMERA" to SonyAlphaPalette.BusyAmber)
-            }
-        }
-        if (tags.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                tags.forEach { (badge, color) ->
-                    AlphaStatusBadge(text = badge, accentColor = color)
-                }
-            }
         }
     }
 }

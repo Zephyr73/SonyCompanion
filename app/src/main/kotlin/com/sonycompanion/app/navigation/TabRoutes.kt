@@ -62,7 +62,10 @@ internal fun CameraTabRoute(
 }
 
 @Composable
-internal fun LiveTabRoute(vm: MainViewModel) {
+internal fun LiveTabRoute(
+    vm: MainViewModel,
+    onOpenSetupGuide: () -> Unit = {},
+) {
     val liveView by vm.liveView.collectAsStateWithLifecycle()
     val isUsbAttachedFlow = remember(vm) {
         vm.connection.map { it.isUsbCameraConnected }.distinctUntilChanged()
@@ -85,6 +88,7 @@ internal fun LiveTabRoute(vm: MainViewModel) {
         onToggleMovieRec = vm.liveViewController::toggleMovieRecording,
         onTapToFocus = vm.liveViewController::tapToFocus,
         onHalfPressFocus = vm.liveViewController::triggerHalfPressFocus,
+        onOpenSetupGuide = onOpenSetupGuide,
     )
 }
 

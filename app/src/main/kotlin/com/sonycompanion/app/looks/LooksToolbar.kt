@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -102,8 +103,8 @@ internal fun LooksTopToolbar(
 
     val hasActiveFilter = filterMode == LookFilterMode.FAVORITES || selectedCategory != null
     val filterTriggerLabel = when {
-        filterMode == LookFilterMode.FAVORITES && selectedCategory != null -> "★ $selectedCategory ($filteredCount)"
-        filterMode == LookFilterMode.FAVORITES -> "★ Favorites ($filteredCount)"
+        filterMode == LookFilterMode.FAVORITES && selectedCategory != null -> "$selectedCategory ($filteredCount)"
+        filterMode == LookFilterMode.FAVORITES -> "Favorites ($filteredCount)"
         selectedCategory != null -> "$selectedCategory ($filteredCount)"
         else -> "Filter: All ($totalCount)"
     }
@@ -188,6 +189,14 @@ internal fun LooksTopToolbar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (filterMode == LookFilterMode.FAVORITES) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = iconColor,
+                            )
+                        }
                         Text(
                             text = filterTriggerLabel,
                             fontSize = 12.sp,
@@ -220,8 +229,9 @@ internal fun LooksTopToolbar(
                             },
                         )
                         FilterDropdownItem(
-                            label = "★ Favorites ($favoriteCount)",
+                            label = "Favorites ($favoriteCount)",
                             selected = filterMode == LookFilterMode.FAVORITES,
+                            leadingStar = true,
                             onClick = {
                                 filterMenuExpanded = false
                                 onToggleFavorites()
@@ -449,6 +459,7 @@ internal fun LooksTopToolbar(
 private fun FilterDropdownItem(
     label: String,
     selected: Boolean,
+    leadingStar: Boolean = false,
     onClick: () -> Unit,
 ) {
     DropdownMenuItem(
@@ -458,12 +469,25 @@ private fun FilterDropdownItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (leadingStar) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                        )
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextPrimary,
+                    )
+                }
                 if (selected) {
                     Spacer(modifier = Modifier.width(12.dp))
                     Icon(
@@ -490,16 +514,19 @@ private fun CompactInlineBlockerStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelElevated)
-            .border(1.dp, SonyAlphaPalette.BusyAmber.copy(alpha = 0.55f))
-            .padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .background(SonyAlphaPalette.PanelElevated),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(40.dp)
+                .background(SonyAlphaPalette.BusyAmber),
+        )
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Text(
@@ -518,17 +545,19 @@ private fun CompactInlineBlockerStrip(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        when {
-            blocker.code == PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE &&
-                blocker.canDisablePictureProfile -> {
-                AlphaTextLink(text = "Turn Off PP", enabled = !isBusy, accent = true, onClick = onDisablePp)
-            }
-            blocker.code == PictureProfileBlockerCode.HLG_STILL_ACTIVE &&
-                blocker.canDisableHlgStill -> {
-                AlphaTextLink(text = "Turn Off HLG", enabled = !isBusy, accent = true, onClick = onDisableHlg)
-            }
-            else -> {
-                AlphaTextLink(text = "Refresh", enabled = !isBusy, onClick = onRefresh)
+        Box(modifier = Modifier.padding(end = 6.dp)) {
+            when {
+                blocker.code == PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE &&
+                    blocker.canDisablePictureProfile -> {
+                    AlphaTextLink(text = "Turn Off PP", enabled = !isBusy, accent = true, onClick = onDisablePp)
+                }
+                blocker.code == PictureProfileBlockerCode.HLG_STILL_ACTIVE &&
+                    blocker.canDisableHlgStill -> {
+                    AlphaTextLink(text = "Turn Off HLG", enabled = !isBusy, accent = true, onClick = onDisableHlg)
+                }
+                else -> {
+                    AlphaTextLink(text = "Refresh", enabled = !isBusy, onClick = onRefresh)
+                }
             }
         }
     }

@@ -125,11 +125,13 @@ internal fun TransferTopToolbar(
                         }
                     }
                     else -> {
-                        AlphaButton(
-                            text = if (state.isScanning) "Scanning…" else "Scan SD",
-                            primary = true,
-                            enabled = !state.isScanning && !state.isDownloading,
-                            onClick = onScanClick,
+                        Text(
+                            text = if (state.isScanning) "Scanning…" else state.settings.importFormat.label,
+                            fontSize = 12.sp,
+                            fontFamily = InterFontFamily,
+                            color = SonyAlphaPalette.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

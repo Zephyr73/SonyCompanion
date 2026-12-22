@@ -32,7 +32,9 @@ object SonyAlphaPalette {
     val ReadyGreen = Color(0xFF34C759)
     val BusyAmber = Color(0xFFF59E0B)
     val AlertRed = Color(0xFFEF4444)
+    val AlertRedSoft = Color(0xFF2B0C0C)
     val TextPrimary = Color(0xFFF2F2F2)
+    val TextSecondary = Color(0xFFB8B8B8)
     val TextMuted = Color(0xFF8C8C8C)
 }
 

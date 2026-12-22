@@ -71,9 +71,9 @@ internal fun PresetResetConfirmModal(
         ) {
             Text(
                 text = if (isProfile) {
-                    "Turns Picture Profile Off (0xD23F = 0) and restores White Balance to AWB (A0 / G0), re-enabling Creative Look."
+                    "Turns Picture Profile off and resets White Balance to AWB, re-enabling Creative Look."
                 } else {
-                    "Resets your camera's active Creative Look to Standard (ST) with tonal sliders at 0 and White Balance at AWB (A0 / G0)."
+                    "Resets your camera's active Creative Look to Standard (ST) with tonal sliders at 0 and White Balance at AWB."
                 },
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextPrimary,
@@ -105,7 +105,7 @@ internal fun PresetDeleteConfirmModal(
             ) {
                 AlphaTextLink(text = "Cancel", onClick = onDismiss)
                 Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(text = "Delete", primary = true, onClick = onConfirm)
+                AlphaButton(text = "Delete", destructive = true, onClick = onConfirm)
             }
         },
     ) {

@@ -2,8 +2,6 @@ package com.sonycompanion.app.transfer
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +24,6 @@ import com.sonycompanion.app.AlphaInputField
 import com.sonycompanion.app.AlphaModal
 import com.sonycompanion.app.AlphaSectionLabel
 import com.sonycompanion.app.AlphaSegmentedToggle
-import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.ImportFormatPreference
 import com.sonycompanion.app.SonyAlphaPalette
@@ -34,9 +31,9 @@ import com.sonycompanion.app.SonyToggleSwitch
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.qr.rememberWifiQrScanner
 import com.sonycompanion.core.ptp.PtpConstants
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WifiTransferPromptDialog(
     initial: TransferSettings,
@@ -112,47 +109,47 @@ internal fun WifiTransferPromptDialog(
                 Text(qrStatus, fontSize = 12.sp, color = SonyAlphaPalette.AlphaOrange)
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                AlphaTabUnderline(
-                    label = "Phone Hotspot / LAN",
-                    selected = isAutoDiscovery && ssid.isBlank(),
-                    onClick = {
+            AlphaSegmentedToggle(
+                options = persistentListOf("Shared Wi-Fi", "Camera Hotspot"),
+                selectedIndex = if (isAutoDiscovery && ssid.isBlank()) 0 else 1,
+                onSelect = { idx ->
+                    if (idx == 0) {
                         hostIp = "auto"
                         ssid = ""
                         wifiPw = ""
-                    },
-                )
-                AlphaTabUnderline(
-                    label = "Camera Hotspot",
-                    selected = !isAutoDiscovery,
-                    onClick = { hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP },
-                )
-            }
+                    } else {
+                        hostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP
+                    }
+                },
+            )
 
             Text(
                 text = if (isAutoDiscovery && ssid.isBlank()) {
-                    "Shared Wi-Fi / Hotspot: Camera Menu > Network > Cnct./PC Remote > PC Remote [ON] + Wi-Fi Connect."
+                    "Enable PC Remote and connect camera to your hotspot or router."
                 } else {
-                    "Camera Hotspot (192.168.122.1): PC Remote [ON] + Wi-Fi Direct, then scan QR or leave SSID blank if already joined."
+                    "Enable PC Remote with Wi-Fi Direct, or scan the camera QR code."
                 },
                 fontSize = 12.sp,
                 color = SonyAlphaPalette.TextMuted,
             )
 
             AlphaInputField(
-                label = "CAMERA IP ('auto' OR 192.168.122.1)",
+                label = "Camera IP",
+                placeholder = "auto or 192.168.122.1",
                 value = hostIp,
                 onValueChange = { hostIp = it },
             )
             if (!isAutoDiscovery) {
                 AlphaInputField(
-                    label = "HOTSPOT SSID (OPTIONAL)",
+                    label = "Hotspot SSID (optional)",
+                    placeholder = "DIRECT-xxxx:ILCE-6700",
                     value = ssid,
                     onValueChange = { ssid = it },
                 )
                 if (ssid.isNotBlank()) {
                     AlphaInputField(
-                        label = "HOTSPOT PASSWORD",
+                        label = "Hotspot password",
+                        placeholder = "Camera Wi-Fi password",
                         value = wifiPw,
                         onValueChange = { wifiPw = it },
                         isPassword = true,
@@ -168,19 +165,16 @@ internal fun WifiTransferPromptDialog(
                 Text("Access Authen. (SSH Port 22)", fontSize = 13.sp, color = SonyAlphaPalette.TextPrimary)
                 SonyToggleSwitch(checked = useSsh, onCheckedChange = { useSsh = it })
             }
-            Text(
-                "Enter User & Password from Access Authen. Info (case-sensitive), or set Access Authen. = Off on your camera.",
-                fontSize = 12.sp,
-                color = SonyAlphaPalette.TextMuted,
-            )
             if (useSsh) {
                 AlphaInputField(
-                    label = "ACCESS AUTHEN. USERNAME",
+                    label = "Access Authen. username",
+                    placeholder = "Camera username",
                     value = sshUser,
                     onValueChange = { sshUser = it },
                 )
                 AlphaInputField(
-                    label = "ACCESS AUTHEN. PASSWORD",
+                    label = "Access Authen. password",
+                    placeholder = "Case-sensitive password",
                     value = sshPw,
                     onValueChange = { sshPw = it },
                     isPassword = true,

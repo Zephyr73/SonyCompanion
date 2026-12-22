@@ -1,5 +1,6 @@
 package com.sonycompanion.app.looks
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -55,9 +56,11 @@ internal fun WhiteBalanceEditorSection(
     onGmChange: (Double) -> Unit,
 ) {
     AlphaSectionLabel("White Balance")
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         WhiteBalanceMode.entries.forEach { mode ->
             AlphaTabUnderline(
@@ -186,7 +189,7 @@ fun CreativeLookEditorDialog(
     }
 
     AlphaModal(
-        title = "Creative Look Studio",
+        title = if (initial.name == "New Look" || initial.name.isBlank()) "New Look" else "Edit Look",
         onDismiss = onDismiss,
         dismissOnClickOutside = false,
         modifier = Modifier.fillMaxHeight(0.88f),
@@ -214,7 +217,8 @@ fun CreativeLookEditorDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AlphaInputField(
-                label = "PRESET NAME",
+                label = "Name",
+                placeholder = "e.g. Classic Chrome",
                 value = name,
                 onValueChange = { name = it },
             )
@@ -267,7 +271,8 @@ fun CreativeLookEditorDialog(
             )
 
             AlphaInputField(
-                label = "NOTES",
+                label = "Notes",
+                placeholder = "Optional recipe notes",
                 value = notes,
                 onValueChange = { notes = it },
                 singleLine = false,

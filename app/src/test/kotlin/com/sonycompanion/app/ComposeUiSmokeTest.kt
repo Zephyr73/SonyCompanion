@@ -103,7 +103,7 @@ class ComposeUiSmokeTest {
         composeRule.onNodeWithText("Interview Cinetone").assertIsDisplayed()
         composeRule.onNodeWithText("Apply").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("WI-FI NOT CONNECTED").assertIsDisplayed()
+        composeRule.onNodeWithText("Wi-Fi Not Connected", ignoreCase = true).assertIsDisplayed()
         composeRule.onNodeWithText("Go to Connect").assertIsDisplayed()
     }
 

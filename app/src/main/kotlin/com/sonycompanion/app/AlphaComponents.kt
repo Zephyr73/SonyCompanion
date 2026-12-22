@@ -38,7 +38,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -85,6 +89,34 @@ fun AlphaSectionLabel(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun AlphaStatusIndicator(
+    text: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(accentColor),
+        )
+        Text(
+            text = text,
+            fontFamily = InterFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (accentColor == SonyAlphaPalette.TextMuted) SonyAlphaPalette.TextMuted else accentColor,
+            maxLines = 1,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        )
+    }
+}
+
+@Composable
 fun AlphaStatusBadge(
     text: String,
     accentColor: Color,
@@ -121,21 +153,25 @@ fun AlphaButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    destructive: Boolean = false,
     enabled: Boolean = true,
     icon: ImageVector? = null,
 ) {
     val bg = when {
         !enabled -> SonyAlphaPalette.PanelElevated
+        destructive -> SonyAlphaPalette.AlertRedSoft
         primary -> SonyAlphaPalette.AlphaOrange
         else -> SonyAlphaPalette.PanelElevated
     }
     val borderColor = when {
         !enabled -> SonyAlphaPalette.SubtleDivider
+        destructive -> SonyAlphaPalette.AlertRed.copy(alpha = 0.7f)
         primary -> SonyAlphaPalette.AlphaOrange
         else -> SonyAlphaPalette.HairlineBorder
     }
     val fg = when {
         !enabled -> SonyAlphaPalette.TextMuted
+        destructive -> SonyAlphaPalette.AlertRed
         primary -> Color.White
         else -> SonyAlphaPalette.TextPrimary
     }
@@ -216,6 +252,7 @@ fun AlphaTextLink(
     accent: Boolean = false,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    horizontalPadding: Dp = 8.dp,
 ) {
     val color = when {
         !enabled -> SonyAlphaPalette.TextMuted.copy(alpha = 0.5f)
@@ -226,7 +263,7 @@ fun AlphaTextLink(
         modifier = modifier
             .heightIn(min = 34.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -414,6 +451,14 @@ fun AlphaSlider(
         }
     }
 
+    val isBipolar = range.first < 0 && range.last > 0
+    val zeroFraction = if (isBipolar) {
+        (0 - range.first).toFloat() / span.toFloat()
+    } else {
+        0f
+    }
+    val isHighlighted = if (isBipolar) value != 0 else value != range.first
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -425,12 +470,12 @@ fun AlphaSlider(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = label, fontSize = 13.sp, color = SonyAlphaPalette.TextPrimary)
+            Text(text = label, fontSize = 13.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.TextPrimary)
             Text(
                 text = displayText,
+                style = SonyTelemetryStyle,
                 fontSize = 12.sp,
-                fontFamily = JetBrainsMonoFamily,
-                color = if (value != 0 && range.first <= 0) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
+                color = if (isHighlighted && isBipolar) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextSecondary,
             )
         }
 
@@ -488,12 +533,36 @@ fun AlphaSlider(
                         .height(2.dp)
                         .background(SonyAlphaPalette.PanelHighest),
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .height(2.dp)
-                        .background(SonyAlphaPalette.AlphaOrange),
-                )
+                if (isBipolar) {
+                    val startFrac = minOf(zeroFraction, fraction)
+                    val endFrac = maxOf(zeroFraction, fraction)
+                    val startPx = (widthPx * startFrac).roundToInt()
+                    val fillWidthPx = (widthPx * (endFrac - startFrac)).roundToInt().coerceAtLeast(0)
+                    val zeroPx = (widthPx * zeroFraction).roundToInt()
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(zeroPx, 0) }
+                            .width(1.dp)
+                            .height(8.dp)
+                            .background(SonyAlphaPalette.HairlineBorder),
+                    )
+                    if (fillWidthPx > 0) {
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(startPx, 0) }
+                                .width(with(density) { fillWidthPx.toDp() })
+                                .height(2.dp)
+                                .background(SonyAlphaPalette.AlphaOrange),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(2.dp)
+                            .background(SonyAlphaPalette.AlphaOrange),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(thumbOffsetX, 0) }
@@ -531,15 +600,19 @@ fun AlphaInputField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     isPassword: Boolean = false,
+    placeholder: String = "",
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
-            fontFamily = JetBrainsMonoFamily,
+            fontSize = 12.sp,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Medium,
             color = SonyAlphaPalette.TextMuted,
         )
         BasicTextField(
@@ -549,22 +622,28 @@ fun AlphaInputField(
             cursorBrush = SolidColor(SonyAlphaPalette.AlphaOrange),
             visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(
+                fontFamily = InterFontFamily,
                 color = SonyAlphaPalette.TextPrimary,
                 fontSize = 14.sp,
             ),
+            modifier = Modifier.onFocusChanged { isFocused = it.isFocused },
             decorationBox = { inner ->
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(SonyAlphaPalette.PanelElevated)
-                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                        .border(
+                            1.dp,
+                            if (isFocused) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.HairlineBorder,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    if (value.isEmpty()) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
                         Text(
-                            text = label,
+                            text = placeholder,
+                            fontFamily = InterFontFamily,
                             fontSize = 14.sp,
-                            color = SonyAlphaPalette.TextMuted.copy(alpha = 0.5f),
+                            color = SonyAlphaPalette.TextMuted.copy(alpha = 0.55f),
                         )
                     }
                     inner()
@@ -643,12 +722,13 @@ fun AlphaModal(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = title.uppercase(),
-                            fontSize = 13.sp,
-                            fontFamily = JetBrainsMonoFamily,
+                            text = title,
+                            fontSize = 15.sp,
+                            fontFamily = InterFontFamily,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
-                            color = SonyAlphaPalette.AlphaOrange,
+                            letterSpacing = (-0.1).sp,
+                            color = SonyAlphaPalette.TextPrimary,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                         )
                         AlphaIconButton(
                             icon = Icons.Default.Close,

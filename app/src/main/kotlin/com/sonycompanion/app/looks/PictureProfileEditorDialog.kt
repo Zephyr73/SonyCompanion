@@ -117,7 +117,7 @@ fun PictureProfileEditorDialog(
     }
 
     AlphaModal(
-        title = "Picture Profile Studio",
+        title = if (initial.name == "New Profile" || initial.name.isBlank()) "New Profile" else "Edit Profile",
         onDismiss = onDismiss,
         dismissOnClickOutside = false,
         modifier = Modifier.fillMaxHeight(0.90f),
@@ -170,7 +170,8 @@ fun PictureProfileEditorDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AlphaInputField(
-                label = "PRESET NAME",
+                label = "Name",
+                placeholder = "e.g. S-Cinetone Portrait",
                 value = name,
                 onValueChange = { name = it },
             )
@@ -273,7 +274,8 @@ fun PictureProfileEditorDialog(
             )
 
             AlphaInputField(
-                label = "NOTES",
+                label = "Notes",
+                placeholder = "Optional profile notes",
                 value = notes,
                 onValueChange = { notes = it },
                 singleLine = false,

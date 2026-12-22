@@ -195,12 +195,14 @@ fun SonyCompanionRoot(
                 .fillMaxSize()
                 .background(SonyAlphaPalette.ObsidianBg),
         ) {
-            TopHeaderBar(
-                selectedTab = selectedTab,
-                isProfileSection = isProfileSection,
-                showEmblem = true,
-                onOpenSetupGuide = { showSetupGuide = true },
-            )
+            if (selectedTab != AppTab.LIVE) {
+                TopHeaderBar(
+                    selectedTab = selectedTab,
+                    isProfileSection = isProfileSection,
+                    showEmblem = true,
+                    onOpenSetupGuide = { showSetupGuide = true },
+                )
+            }
             movableMainBody(
                 Modifier
                     .weight(1f)

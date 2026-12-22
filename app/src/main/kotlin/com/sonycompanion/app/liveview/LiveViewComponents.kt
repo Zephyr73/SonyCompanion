@@ -16,16 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,15 +43,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonycompanion.app.AlphaButton
+import com.sonycompanion.app.InterFontFamily
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.SonyAlphaPalette
+import com.sonycompanion.app.SonyTelemetryStyle
+import com.sonycompanion.app.ui.SonyIcons
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -84,7 +84,6 @@ internal fun ViewfinderCanvas(
     Box(
         modifier = modifier
             .background(Color.Black)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
             .onSizeChanged { viewportSize = it }
             // Key strictly on isConnected so 30fps frame updates never cancel detectTapGestures mid-tap.
             .pointerInput(isConnected, frameFlow) {
@@ -140,36 +139,42 @@ internal fun ViewfinderCanvas(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.Videocam,
+                    imageVector = SonyIcons.EvfViewfinder,
                     contentDescription = null,
                     tint = SonyAlphaPalette.TextMuted,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(30.dp),
                 )
                 Text(
-                    text = if (isConnected) "Live View Paused" else "Viewfinder Standby",
+                    text = if (isConnected) "Live View Paused" else "Live View Standby",
                     color = SonyAlphaPalette.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontFamily = InterFontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Set camera USB Connection to PC Remote (for USB-C) or connect Wi-Fi on the Connect tab.",
+                    text = if (isConnected) {
+                        "Waiting for video stream from camera."
+                    } else {
+                        state.statusText.ifBlank { "Connect over Wi-Fi or USB-C in PC Remote mode." }
+                    },
                     color = SonyAlphaPalette.TextMuted,
+                    fontFamily = InterFontFamily,
                     fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
 
-        // REC tally
+        // REC tally (sharp 0.dp indicator)
         if (state.isRecording) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.75f))
-                    .border(1.dp, SonyAlphaPalette.AlertRed)
+                    .padding(10.dp)
+                    .background(Color.Black.copy(alpha = 0.78f))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -177,13 +182,13 @@ internal fun ViewfinderCanvas(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .background(SonyAlphaPalette.AlertRed, CircleShape),
+                        .background(SonyAlphaPalette.AlertRed),
                 )
                 Text(
                     text = "REC",
+                    style = SonyTelemetryStyle,
                     color = SonyAlphaPalette.AlertRed,
                     fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -300,13 +305,12 @@ private fun ViewfinderBitmapLayer(
 internal fun ModeBadge(label: String) {
     Text(
         text = label,
-        color = SonyAlphaPalette.AlphaOrange,
+        style = SonyTelemetryStyle,
+        color = SonyAlphaPalette.TextSecondary,
         fontSize = 11.sp,
-        fontFamily = JetBrainsMonoFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
         modifier = Modifier
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
+            .background(SonyAlphaPalette.PanelElevated)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -315,16 +319,15 @@ internal fun ModeBadge(label: String) {
 internal fun GridToggleButton(showGrid: Boolean, onToggleGrid: () -> Unit) {
     Box(
         modifier = Modifier
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
-            .clickable(onClick = onToggleGrid)
-            .padding(6.dp),
+            .size(34.dp)
+            .clickable(onClick = onToggleGrid),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
             contentDescription = "Toggle Rule of Thirds Grid",
             tint = if (showGrid) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -335,17 +338,24 @@ internal fun StatusNoticeBox(
     isError: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelDark.copy(alpha = 0.92f))
-            .border(1.dp, if (isError) SonyAlphaPalette.AlertRed else SonyAlphaPalette.HairlineBorder)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(SonyAlphaPalette.PanelDark.copy(alpha = 0.94f)),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(30.dp)
+                .background(if (isError) SonyAlphaPalette.AlertRed else SonyAlphaPalette.HairlineBorder),
+        )
         Text(
             text = text,
+            fontFamily = InterFontFamily,
             color = if (isError) SonyAlphaPalette.AlertRed else SonyAlphaPalette.TextMuted,
             fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
 }
@@ -384,12 +394,12 @@ internal fun ConnectActionRow(
 internal fun AfFocusButton(
     enabled: Boolean,
     onClick: () -> Unit,
-    heightDp: Int = 42,
+    heightDp: Int = 46,
 ) {
     Box(
         modifier = Modifier
             .height(heightDp.dp)
-            .width(42.dp)
+            .width(46.dp)
             .background(SonyAlphaPalette.PanelElevated)
             .border(1.dp, SonyAlphaPalette.HairlineBorder)
             .clickable(enabled = enabled, onClick = onClick),
@@ -397,10 +407,11 @@ internal fun AfFocusButton(
     ) {
         Text(
             text = "AF",
-            color = SonyAlphaPalette.AlphaOrange,
-            fontSize = 11.sp,
-            fontFamily = JetBrainsMonoFamily,
-            fontWeight = FontWeight.Bold,
+            color = SonyAlphaPalette.TextPrimary,
+            fontSize = 12.sp,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
         )
     }
 }
@@ -412,56 +423,71 @@ internal fun PrimaryActionButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    heightDp: Int = 42,
+    heightDp: Int = 46,
 ) {
-    val primaryColor = when {
+    val outerBorder = when {
         isVideoMode && isRecording -> SonyAlphaPalette.AlertRed
-        isVideoMode -> SonyAlphaPalette.PanelHighest
+        isVideoMode -> SonyAlphaPalette.AlertRed.copy(alpha = 0.7f)
+        else -> SonyAlphaPalette.TextPrimary.copy(alpha = 0.85f)
+    }
+    val innerFill = when {
+        isVideoMode && isRecording -> SonyAlphaPalette.AlertRed
+        isVideoMode -> SonyAlphaPalette.AlertRedSoft
         else -> SonyAlphaPalette.AlphaOrange
     }
-    Row(
+
+    Box(
         modifier = modifier
             .height(heightDp.dp)
-            .background(primaryColor)
-            .border(1.dp, if (isVideoMode && !isRecording) SonyAlphaPalette.AlertRed else primaryColor)
-            .clickable(enabled = enabled, onClick = onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, outerBorder)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(3.dp),
     ) {
-        Icon(
-            imageVector = when {
-                isVideoMode && isRecording -> Icons.Default.Stop
-                isVideoMode -> Icons.Default.FiberManualRecord
-                else -> Icons.Default.CameraAlt
-            },
-            contentDescription = null,
-            tint = if (isVideoMode && !isRecording) SonyAlphaPalette.AlertRed else Color.White,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = when {
-                isVideoMode && isRecording -> " STOP REC"
-                isVideoMode -> " START REC"
-                else -> " SHOOT"
-            },
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(innerFill),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isVideoMode) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(if (isRecording) Color.White else SonyAlphaPalette.AlertRed),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.CameraAlt,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            Text(
+                text = when {
+                    isVideoMode && isRecording -> "  STOP"
+                    isVideoMode -> "  REC"
+                    else -> "  SHUTTER"
+                },
+                color = if (isVideoMode && !isRecording) SonyAlphaPalette.AlertRed else Color.White,
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.0.sp,
+            )
+        }
     }
 }
 
 @Composable
 internal fun DisconnectIconButton(
     onClick: () -> Unit,
-    sizeDp: Int = 42,
+    sizeDp: Int = 34,
 ) {
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .background(SonyAlphaPalette.PanelDark)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -480,22 +506,35 @@ internal fun ModeTogglePill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    heightDp: Int = 42,
+    heightDp: Int = 46,
 ) {
     Box(
         modifier = modifier
             .height(heightDp.dp)
-            .width(56.dp)
+            .width(54.dp)
             .background(if (selected) SonyAlphaPalette.PanelHighest else SonyAlphaPalette.PanelDark)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = if (selected) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
-            fontSize = 10.sp,
-            fontFamily = JetBrainsMonoFamily,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (selected && label == "VIDEO") {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .background(SonyAlphaPalette.AlertRed),
+                )
+            }
+            Text(
+                text = label,
+                color = if (selected) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                letterSpacing = 0.4.sp,
+            )
+        }
     }
 }

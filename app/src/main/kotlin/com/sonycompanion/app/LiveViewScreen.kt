@@ -29,6 +29,7 @@ fun LiveViewScreen(
     onTapToFocus: (normalizedX: Float, normalizedY: Float) -> Unit,
     onHalfPressFocus: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSetupGuide: () -> Unit = {},
 ) {
     val isConnected = state.status == SonyRemoteStatus.CONNECTED || state.status == SonyRemoteStatus.STREAMING
 
@@ -108,6 +109,7 @@ fun LiveViewScreen(
                 onToggleMovieRec = onToggleMovieRec,
                 onTapToFocus = onTapToFocus,
                 onHalfPressFocus = onHalfPressFocus,
+                onOpenSetupGuide = onOpenSetupGuide,
             )
         }
     }

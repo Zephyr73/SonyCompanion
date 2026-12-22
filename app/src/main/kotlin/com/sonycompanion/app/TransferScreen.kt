@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Usb
@@ -244,7 +245,8 @@ fun TransferScreen(
                         text = if (state.items.isEmpty()) {
                             "Tap Scan SD to browse photos and videos from your camera over USB-C or Wi-Fi."
                         } else {
-                            "${state.items.size} file(s) on SD card are hidden by your current format filter (${state.settings.importFormat.label})."
+                            val fileWord = if (state.items.size == 1) "file" else "files"
+                            "${state.items.size} $fileWord hidden by your current format filter (${state.settings.importFormat.label})."
                         },
                         fontSize = 12.sp,
                         color = SonyAlphaPalette.TextMuted,
@@ -368,14 +370,7 @@ fun TransferScreen(
             }
 
             if (state.selectedHandles.isNotEmpty()) {
-                val selectedItems = remember(state.selectedHandles, filteredItems) {
-                    filteredItems.filter { it.objectHandle in state.selectedHandles }
-                }
-                val destLabel = when {
-                    selectedItems.isNotEmpty() && selectedItems.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
-                    selectedItems.any { it.kind == CameraMediaKind.VIDEO } -> "Pictures & Movies/Imports"
-                    else -> "Pictures/Imports"
-                }
+                val selectedCount = state.selectedHandles.size
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -386,18 +381,33 @@ fun TransferScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "${state.selectedHandles.size} selected → $destLabel",
-                            fontSize = 12.sp,
-                            fontFamily = JetBrainsMonoFamily,
-                            color = SonyAlphaPalette.TextPrimary,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            AlphaIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Clear selection",
+                                tint = SonyAlphaPalette.TextMuted,
+                                onClick = {
+                                    selectMode = false
+                                    onClearSelection()
+                                },
+                            )
+                            Text(
+                                text = "$selectedCount selected",
+                                style = SonyTelemetryStyle,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SonyAlphaPalette.TextPrimary,
+                            )
+                        }
                         AlphaButton(
-                            text = if (state.isDownloading) "Importing…" else "Import (${state.selectedHandles.size})",
+                            text = if (state.isDownloading) "Importing…" else "Import",
                             icon = Icons.Default.Download,
                             primary = true,
                             enabled = !state.isDownloading,

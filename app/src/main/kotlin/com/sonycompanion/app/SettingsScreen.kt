@@ -160,7 +160,7 @@ fun SettingsAndDiagnosticsScreen(
                     val payload = onExportPresetsJson()
                     SafTextIo.writeUtf8(context, uri, payload)
                 }.onSuccess {
-                    diagnosticsActions.onShowBanner("Exported $presetCount look(s) and $profileCount profile(s).")
+                    diagnosticsActions.onShowBanner("Exported ${formatLibrarySummary(presetCount, profileCount)}.")
                 }.onFailure { err ->
                     diagnosticsActions.onShowBanner("Export failed: ${err.message}")
                 }
@@ -222,27 +222,23 @@ fun SettingsAndDiagnosticsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    AlphaSectionLabel("Camera & Connection")
+                    AlphaSectionLabel("Camera")
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
+                        Text(
+                            "Auto-connect saved camera",
+                            fontSize = 15.sp,
+                            fontFamily = InterFontFamily,
+                            color = SonyAlphaPalette.TextPrimary,
                             modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text("Auto-connect saved camera", fontSize = 15.sp, color = SonyAlphaPalette.TextPrimary)
-                            Text(
-                                "Reconnects over Bluetooth automatically on launch",
-                                fontSize = 12.sp,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                        }
+                        )
                         SonyToggleSwitch(
                             checked = connection.autoConnectEnabled,
                             onCheckedChange = { enable ->
@@ -262,11 +258,12 @@ fun SettingsAndDiagnosticsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Saved camera", fontSize = 15.sp, color = SonyAlphaPalette.TextPrimary)
-                                Text(connection.savedCameraName, fontSize = 12.sp, color = SonyAlphaPalette.TextMuted)
+                                Text("Saved camera", fontSize = 15.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.TextPrimary)
+                                Text(connection.savedCameraName, fontSize = 12.sp, fontFamily = InterFontFamily, color = SonyAlphaPalette.TextMuted)
                             }
                             AlphaTextLink(
                                 text = "Forget",
+                                horizontalPadding = 0.dp,
                                 onClick = { showForgetConfirm = true },
                             )
                         }
@@ -277,14 +274,15 @@ fun SettingsAndDiagnosticsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AlphaSectionLabel("Looks & Profiles Library")
+                    AlphaSectionLabel("Library & Backup")
                     Text(
-                        text = "$presetCount look(s) and $profileCount picture profile(s) saved locally on this device.",
+                        text = formatLibrarySummary(presetCount, profileCount),
                         fontSize = 13.sp,
-                        color = SonyAlphaPalette.TextMuted,
+                        fontFamily = InterFontFamily,
+                        color = SonyAlphaPalette.TextSecondary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -311,25 +309,34 @@ fun SettingsAndDiagnosticsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AlphaSectionLabel("App & Updates")
-                    Text(
-                        text = "Version v${updateState.currentVersion}",
-                        fontSize = 14.sp,
-                        fontFamily = JetBrainsMonoFamily,
-                        color = SonyAlphaPalette.TextPrimary,
-                    )
-                    Text(
-                        text = "Direct phone-to-camera operation. Credentials remain encrypted on this device.",
-                        fontSize = 12.sp,
-                        color = SonyAlphaPalette.TextMuted,
-                    )
+                    AlphaSectionLabel("App & Tools")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Updates",
+                            fontSize = 15.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = SonyAlphaPalette.TextPrimary,
+                        )
+                        Text(
+                            text = "v${updateState.currentVersion}",
+                            style = SonyTelemetryStyle,
+                            fontSize = 12.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                        )
+                    }
                     if (updateState.statusText.isNotBlank()) {
                         Text(
                             text = updateState.statusText,
                             fontSize = 12.sp,
+                            fontFamily = InterFontFamily,
                             color = if (updateState.availableRelease != null) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.TextMuted,
                         )
                     }
@@ -346,7 +353,8 @@ fun SettingsAndDiagnosticsScreen(
                         Text(
                             text = release.releaseNotes,
                             fontSize = 12.sp,
-                            color = SonyAlphaPalette.TextMuted,
+                            fontFamily = InterFontFamily,
+                            color = SonyAlphaPalette.TextSecondary,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(SonyAlphaPalette.PanelDark)
@@ -389,6 +397,7 @@ fun SettingsAndDiagnosticsScreen(
                                 AlphaButton(
                                     text = "Uninstall Current",
                                     icon = Icons.Default.DeleteOutline,
+                                    destructive = true,
                                     onClick = {
                                         context.startActivity(AppUpdater.buildUninstallCurrentIntent(context))
                                     },
@@ -433,80 +442,18 @@ fun SettingsAndDiagnosticsScreen(
                 }
                 AlphaDivider()
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { inAdvancedDiagnostics = true }
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AlphaSectionLabel("Diagnostics")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                "Advanced Diagnostics",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SonyAlphaPalette.TextPrimary,
-                            )
-                            Text(
-                                "BLE, USB, Wi-Fi/PTP, SSH keys, probes & logs",
-                                fontSize = 12.sp,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open Advanced Diagnostics",
-                            tint = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                }
+                SettingsNavRow(
+                    title = "Advanced Diagnostics",
+                    subtitle = "BLE, USB, Wi-Fi/PTP, SSH keys & logs",
+                    onClick = { inAdvancedDiagnostics = true },
+                )
                 AlphaDivider()
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenSetupGuide)
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AlphaSectionLabel("Help")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                "App & Camera Guide",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SonyAlphaPalette.TextPrimary,
-                            )
-                            Text(
-                                "Setup steps for BLE, Wi-Fi/SSH, Live View, Transfer & Looks",
-                                fontSize = 12.sp,
-                                color = SonyAlphaPalette.TextMuted,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open App & Camera Guide",
-                            tint = SonyAlphaPalette.TextMuted,
-                        )
-                    }
-                }
+                SettingsNavRow(
+                    title = "App & Camera Guide",
+                    subtitle = "Setup & workflow walkthrough",
+                    onClick = onOpenSetupGuide,
+                )
                 AlphaDivider()
             }
         }
@@ -526,7 +473,7 @@ fun SettingsAndDiagnosticsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     AlphaButton(
                         text = "Forget",
-                        primary = true,
+                        destructive = true,
                         onClick = {
                             showForgetConfirm = false
                             onForgetCamera()
@@ -543,4 +490,51 @@ fun SettingsAndDiagnosticsScreen(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                color = SonyAlphaPalette.TextPrimary,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                fontFamily = InterFontFamily,
+                color = SonyAlphaPalette.TextMuted,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = title,
+            tint = SonyAlphaPalette.TextMuted,
+        )
+    }
+}
+
+internal fun formatLibrarySummary(presetCount: Int, profileCount: Int): String {
+    val lookLabel = if (presetCount == 1) "look" else "looks"
+    val profileLabel = if (profileCount == 1) "profile" else "profiles"
+    return "$presetCount $lookLabel · $profileCount $profileLabel"
 }
