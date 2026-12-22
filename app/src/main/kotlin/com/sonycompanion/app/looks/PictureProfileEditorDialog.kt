@@ -65,20 +65,15 @@ import com.sonycompanion.core.model.PictureProfileKneeSensitivity
 import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
+import com.sonycompanion.core.model.SonyJson
 import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.serialization.json.Json
-
-private val ppSaverJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
 
 private val PictureProfileParametersSaver: Saver<PictureProfileParameters, String> = Saver(
-    save = { ppSaverJson.encodeToString(it) },
+    save = { SonyJson.Default.encodeToString(it) },
     restore = { raw ->
-        runCatching { ppSaverJson.decodeFromString<PictureProfileParameters>(raw) }
+        runCatching { SonyJson.Default.decodeFromString<PictureProfileParameters>(raw) }
             .getOrDefault(PictureProfileParameters())
     },
 )

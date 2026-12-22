@@ -34,15 +34,15 @@ import com.sonycompanion.app.MainViewModel
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
+import com.sonycompanion.core.model.SonyJson
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.json.Json
 
 private inline fun <reified T> nullableJsonSaver(): Saver<T?, String> = Saver(
-    save = { value -> value?.let { Json.encodeToString(it) }.orEmpty() },
+    save = { value -> value?.let { SonyJson.Default.encodeToString(it) }.orEmpty() },
     restore = { raw ->
         raw.takeIf { it.isNotBlank() }?.let {
-            runCatching { Json.decodeFromString<T>(it) }.getOrNull()
+            runCatching { SonyJson.Default.decodeFromString<T>(it) }.getOrNull()
         }
     },
 )

@@ -150,7 +150,6 @@ private val SonyTypography = Typography(
 
 @Composable
 fun SonyCompanionTheme(
-    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(

@@ -8,13 +8,8 @@ import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
+import com.sonycompanion.core.model.SonyJson
 import com.sonycompanion.core.model.WhiteBalanceMode
-import kotlinx.serialization.json.Json
-
-private val entityJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
 
 @Entity(tableName = "creative_look_presets")
 data class CreativeLookPresetEntity(
@@ -122,7 +117,7 @@ data class PictureProfilePresetEntity(
     fun toModel(): PictureProfilePreset {
         val resolvedSlot = PictureProfileSlot.entries.firstOrNull { it.name == slot } ?: PictureProfileSlot.PP11
         val resolvedParams = if (parametersJson.isNotBlank()) {
-            runCatching { entityJson.decodeFromString<PictureProfileParameters>(parametersJson) }
+            runCatching { SonyJson.Default.decodeFromString<PictureProfileParameters>(parametersJson) }
                 .getOrElse { PictureProfileParameters.defaultsForSlot(resolvedSlot) }
         } else {
             PictureProfileParameters.defaultsForSlot(resolvedSlot)
@@ -154,7 +149,7 @@ data class PictureProfilePresetEntity(
                 name = clean.name,
                 slot = clean.slot.name,
                 customizeParameters = clean.customizeParameters,
-                parametersJson = entityJson.encodeToString(clean.parameters),
+                parametersJson = SonyJson.Default.encodeToString(clean.parameters),
                 userLutIndex = clean.userLutIndex,
                 wbMode = clean.wbMode.name,
                 whiteBalanceKelvin = clean.whiteBalanceKelvin,

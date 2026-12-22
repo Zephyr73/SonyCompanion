@@ -34,49 +34,11 @@ import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 
-internal enum class LookConnectionWarning {
-    WIFI_NOT_CONNECTED,
-}
-
 internal data class PendingDeleteTarget(
     val title: String,
     val subtitle: String,
     val onConfirm: () -> Unit,
 )
-
-@Composable
-internal fun PresetConnectionWarningModal(
-    sectionLabel: String,
-    warning: LookConnectionWarning,
-    onDismiss: () -> Unit,
-    onNavigateToCamera: () -> Unit,
-) {
-    when (warning) {
-        LookConnectionWarning.WIFI_NOT_CONNECTED -> Unit
-    }
-    AlphaModal(
-        title = "Wi-Fi Not Connected",
-        onDismiss = onDismiss,
-        footer = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Cancel", onClick = onDismiss)
-                Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(text = "Go to Connect", primary = true, onClick = onNavigateToCamera)
-            }
-        },
-    ) {
-        Text(
-            text = "Connect to your camera over Wi-Fi on the Connect tab first before applying or importing $sectionLabel.",
-            fontSize = 13.sp,
-            color = SonyAlphaPalette.TextPrimary,
-            modifier = Modifier.padding(16.dp),
-        )
-    }
-}
 
 @Composable
 internal fun PresetResetConfirmModal(

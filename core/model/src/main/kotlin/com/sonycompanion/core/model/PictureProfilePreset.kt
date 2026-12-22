@@ -16,8 +16,7 @@ enum class PictureProfileSlot(
     val code: String,
     val label: String,
     val defaultSummary: String,
-    val sdkCode: Int?,
-    val candidateCodes: List<Int> = emptyList(),
+    val sdkCode: Int,
     val requiresMovieOrSnq: Boolean = false,
     val groupLabel: String,
 ) {

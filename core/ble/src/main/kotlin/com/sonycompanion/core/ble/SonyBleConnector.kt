@@ -363,7 +363,7 @@ class SonyBleConnector(
                 } else if (status != null) {
                     _state.update {
                         it.copy(
-                            lastGattStatus = formatGattStatus(status),
+                            lastGattStatus = BleCredentialParser.formatGattStatus(status),
                             statusMessage = "GPS write failed (GATT 0x${status.toString(16)})",
                         )
                     }
@@ -424,12 +424,12 @@ class SonyBleConnector(
                 } else {
                     _state.update { it.copy(wakeStatusText = "Sending BLE Wi-Fi wake command…") }
                     val writeStatus = writeCharacteristicAwait(gatt, wifiOnChar, byteArrayOf(0x01))
-                    appendWakeLog("Write CC08=[01] -> status=${formatGattStatus(writeStatus)}")
+                    appendWakeLog("Write CC08=[01] -> status=${BleCredentialParser.formatGattStatus(writeStatus)}")
                     if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
                         val hint = if (writeStatus == 0x9D) {
                             "Check camera screen / Bluetooth settings (0x9D)"
                         } else {
-                            "GATT ${formatGattStatus(writeStatus)}"
+                            "GATT ${BleCredentialParser.formatGattStatus(writeStatus)}"
                         }
                         return Result.failure(IllegalStateException("Camera rejected BLE Wi-Fi wake ($hint)"))
                     }
@@ -454,7 +454,7 @@ class SonyBleConnector(
                 if (waitedOnce) {
                     val (sStatus, sBytes) = readCharacteristicAwait(gatt, ssidChar)
                     if (sStatus == BluetoothGatt.GATT_SUCCESS && sBytes != null) {
-                        val probeSsid = parseSonyCredentialString(sBytes)
+                        val probeSsid = BleCredentialParser.parseSonyCredentialString(sBytes)
                         if (probeSsid.isNotBlank()) {
                             appendWakeLog("CC06 early hit: '$probeSsid'")
                             break
@@ -476,14 +476,14 @@ class SonyBleConnector(
                 lastSsidStatus = sSt
                 lastPwStatus = pSt
                 appendWakeLog(
-                    "Read# ${attempt + 1}: CC06=${formatGattStatus(sSt)}(${sBytes?.size ?: 0}B=${sBytes?.toHexPreview() ?: "-"}), " +
-                        "CC07=${formatGattStatus(pSt)}(${pBytes?.size ?: 0}B)",
+                    "Read# ${attempt + 1}: CC06=${BleCredentialParser.formatGattStatus(sSt)}(${sBytes?.size ?: 0}B=${sBytes?.toHexPreview() ?: "-"}), " +
+                        "CC07=${BleCredentialParser.formatGattStatus(pSt)}(${pBytes?.size ?: 0}B)",
                 )
                 if (sSt == BluetoothGatt.GATT_SUCCESS && sBytes != null) {
-                    ssid = parseSonyCredentialString(sBytes)
+                    ssid = BleCredentialParser.parseSonyCredentialString(sBytes)
                 }
                 if (pSt == BluetoothGatt.GATT_SUCCESS && pBytes != null) {
-                    password = parseSonyCredentialString(pBytes)
+                    password = BleCredentialParser.parseSonyCredentialString(pBytes)
                 }
                 if (ssid.isNotBlank() && password.isNotBlank()) return@repeat
                 delay(800L)
@@ -493,7 +493,7 @@ class SonyBleConnector(
             if (bssidChar != null) {
                 val (bSt, bBytes) = readCharacteristicAwait(gatt, bssidChar)
                 if (bSt == BluetoothGatt.GATT_SUCCESS && bBytes != null) {
-                    bssid = parseBssid(bBytes)
+                    bssid = BleCredentialParser.parseBssid(bBytes)
                     appendWakeLog("CC0C BSSID=${bssid ?: bBytes.toHexPreview()}")
                 }
             }
@@ -503,7 +503,7 @@ class SonyBleConnector(
                     lastSsidStatus == 0x9D || lastPwStatus == 0x9D ->
                         "Camera hasn't approved Wi-Fi handoff yet (ATT 0x9D). Open PC Remote / Smartphone Connection once on your camera."
                     lastSsidStatus != BluetoothGatt.GATT_SUCCESS && lastSsidStatus != null ->
-                        "Reading SSID failed (${formatGattStatus(lastSsidStatus)})."
+                        "Reading SSID failed (${BleCredentialParser.formatGattStatus(lastSsidStatus)})."
                     else ->
                         "Camera returned an empty Wi-Fi SSID after wake. Turn PC Remote ON or scan the Wi-Fi Direct QR once."
                 }
@@ -541,7 +541,7 @@ class SonyBleConnector(
         val wifiOnChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_ON_CHAR_UUID) ?: return false
 
         val status = writeCharacteristicAwait(gatt, wifiOnChar, byteArrayOf(0x00), timeoutMs = 2_000L)
-        appendWakeLog("Write CC08=[00] (Wi-Fi OFF) -> status=${formatGattStatus(status)}")
+        appendWakeLog("Write CC08=[00] (Wi-Fi OFF) -> status=${BleCredentialParser.formatGattStatus(status)}")
         if (status == BluetoothGatt.GATT_SUCCESS) {
             _state.update { it.copy(wifiModuleState = 0) }
             return true
@@ -569,7 +569,7 @@ class SonyBleConnector(
                                 isConnected = true,
                                 bondState = currentBond,
                                 isLocationReady = false,
-                                lastGattStatus = formatGattStatus(status),
+                                lastGattStatus = BleCredentialParser.formatGattStatus(status),
                                 statusMessage = "GATT connected. Negotiating MTU…",
                             )
                         }
@@ -608,7 +608,7 @@ class SonyBleConnector(
                                 isLocationReady = false,
                                 wifiModuleState = null,
                                 isWakingWifi = false,
-                                lastGattStatus = formatGattStatus(status),
+                                lastGattStatus = BleCredentialParser.formatGattStatus(status),
                                 statusMessage = if (terminatedByCamera) {
                                     "Camera disconnected (powered off / link closed)"
                                 } else {
@@ -624,8 +624,8 @@ class SonyBleConnector(
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                     mtuTimeoutJob?.cancel()
-                    appendWakeLog("MTU changed: mtu=$mtu status=${formatGattStatus(status)}")
-                    _state.update { it.copy(negotiatedMtu = mtu, lastGattStatus = formatGattStatus(status)) }
+                    appendWakeLog("MTU changed: mtu=$mtu status=${BleCredentialParser.formatGattStatus(status)}")
+                    _state.update { it.copy(negotiatedMtu = mtu, lastGattStatus = BleCredentialParser.formatGattStatus(status)) }
                     ensureDiscoverServices(gatt)
                 }
 
@@ -784,7 +784,7 @@ class SonyBleConnector(
         ccSvc.getCharacteristic(SonyBleConstants.MODEL_NAME_CHAR_UUID)?.let { ch ->
             val (st, bytes) = readCharacteristicAwait(gatt, ch)
             if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val model = parseSonyCredentialString(bytes)
+                val model = BleCredentialParser.parseSonyCredentialString(bytes)
                 if (model.isNotBlank()) {
                     _state.update { it.copy(cameraModel = model) }
                 }
@@ -793,7 +793,7 @@ class SonyBleConnector(
         ccSvc.getCharacteristic(SonyBleConstants.FIRMWARE_VERSION_CHAR_UUID)?.let { ch ->
             val (st, bytes) = readCharacteristicAwait(gatt, ch)
             if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val fw = parseSonyCredentialString(bytes)
+                val fw = BleCredentialParser.parseSonyCredentialString(bytes)
                 if (fw.isNotBlank()) {
                     _state.update { it.copy(cameraFirmware = fw) }
                 }
@@ -806,14 +806,14 @@ class SonyBleConnector(
         ccSvc.getCharacteristic(SonyBleConstants.WIFI_SSID_CHAR_UUID)?.let { ch ->
             val (st, bytes) = readCharacteristicAwait(gatt, ch)
             if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val ssid = parseSonyCredentialString(bytes)
+                val ssid = BleCredentialParser.parseSonyCredentialString(bytes)
                 if (ssid.isNotBlank()) _state.update { it.copy(wifiHotspotSsid = ssid) }
             }
         }
         ccSvc.getCharacteristic(SonyBleConstants.WIFI_PASSWORD_CHAR_UUID)?.let { ch ->
             val (st, bytes) = readCharacteristicAwait(gatt, ch)
             if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val pw = parseSonyCredentialString(bytes)
+                val pw = BleCredentialParser.parseSonyCredentialString(bytes)
                 if (pw.isNotBlank()) _state.update { it.copy(wifiHotspotPassword = pw) }
             }
         }
@@ -843,7 +843,7 @@ class SonyBleConnector(
     }
 
     private fun parseCc09Status(bytes: ByteArray) {
-        val wifiState = extractCc09WifiStatus(bytes) ?: return
+        val wifiState = BleCredentialParser.extractCc09WifiStatus(bytes) ?: return
         _state.update { it.copy(wifiModuleState = wifiState) }
     }
 
@@ -907,27 +907,7 @@ class SonyBleConnector(
     }
 
     companion object {
-        /**
-         * Sony CC06/CC07/CC0A characteristics return `[header(3B), ASCII...]` (e.g. `[01, 00, len, ...]`
-         * or `[len, 00, 00, ...]`). Falls back to decoding from index 0 if bytes already start with printable ASCII.
-         */
-        fun parseSonyCredentialString(bytes: ByteArray): String =
-            BleCredentialParser.parseSonyCredentialString(bytes)
-
-        fun parseBssid(bytes: ByteArray): String? =
-            BleCredentialParser.parseBssid(bytes)
-
-        /**
-         * Parses Sony CC09 camera status TLV tuples for Tag 0x0001 (Wi-Fi status):
-         * 0 = Terminated, 1 = Launching, 2 = Launched, 3 = Terminating.
-         */
-        fun extractCc09WifiStatus(bytes: ByteArray): Int? =
-            BleCredentialParser.extractCc09WifiStatus(bytes)
-
         private const val TAG = "SonyBleConnector"
         private const val MAX_LOG_LINES = 300
-
-        private fun formatGattStatus(status: Int?): String =
-            BleCredentialParser.formatGattStatus(status)
     }
 }

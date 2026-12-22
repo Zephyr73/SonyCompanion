@@ -459,20 +459,6 @@ object SonyCreativeLookApplier {
         ).clamped()
     }
 
-    internal fun resolveWbEnumCode(wbDesc: SonyExtPropDesc, mode: WhiteBalanceMode): Long? =
-        SonyWhiteBalanceApplier.resolveWbEnumCode(wbDesc, mode)
-
-    internal fun encodeColorTemp(desc: SonyExtPropDesc, kelvin: Int): Long =
-        SonyWhiteBalanceApplier.encodeColorTemp(desc, kelvin)
-
-    internal fun encodeFilterShift(desc: SonyExtPropDesc, shift: Double): Long =
-        SonyWhiteBalanceApplier.encodeFilterShift(desc, shift)
-
-    internal fun decodeFilterShift(
-        desc: SonyExtPropDesc?,
-        stepIncrement: Double = CreativeLookPreset.WB_AB_STEP,
-    ): Double = SonyWhiteBalanceApplier.decodeFilterShift(desc, stepIncrement)
-
     fun resolveMap(props: List<SonyExtPropDesc>): CreativeLookPropMap {
         val byCode = props.associateBy { it.propCode }
         val coreLooks = listOf(1L, 2L, 3L, 4L, 6L) // ST, PT, NT, VV, FL

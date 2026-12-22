@@ -24,7 +24,6 @@ enum class PictureProfileBlockerCode {
     LOG_SHOOTING_ACTIVE,
     PROP_DISABLED_OR_LOCKED,
     SLOT_NOT_AVAILABLE,
-    PPLUT_CODE_UNVERIFIED,
     WRITE_REJECTED,
     VALUE_DID_NOT_APPLY,
 }
@@ -355,30 +354,19 @@ object SonyPictureProfileApplier {
             .filter { it != PictureProfileSlot.OFF }
             .joinToString(", ") { it.code }
             .ifBlank { enumSummary }
-        return if (targetSlot.sdkCode == null) {
-            PictureProfileBlocker(
-                code = PictureProfileBlockerCode.PPLUT_CODE_UNVERIFIED,
-                title = "${targetSlot.code} Isn't Available",
-                message = "Your camera didn't list ${targetSlot.code} in this shooting mode.",
-                fixHint = "Switch to Movie or S&Q mode and register a User LUT first.",
-                rawDetail = "$rawContext enums=[$enumSummary]",
-                supportedSlots = supportedSlots,
-            )
-        } else {
-            PictureProfileBlocker(
-                code = PictureProfileBlockerCode.SLOT_NOT_AVAILABLE,
-                title = "${targetSlot.code} Isn't Available",
-                message = "Your camera doesn't offer ${targetSlot.code} right now.",
-                fixHint = buildString {
-                    if (targetSlot.isLogPreset) {
-                        append("Cameras like the ILCE-6700 use Log Shooting instead of PP7–PP9. ")
-                    }
-                    append("Pick one of: $selectableList.")
-                },
-                rawDetail = "$rawContext enums=[$enumSummary]",
-                supportedSlots = supportedSlots,
-            )
-        }
+        return PictureProfileBlocker(
+            code = PictureProfileBlockerCode.SLOT_NOT_AVAILABLE,
+            title = "${targetSlot.code} Isn't Available",
+            message = "Your camera doesn't offer ${targetSlot.code} right now.",
+            fixHint = buildString {
+                if (targetSlot.isLogPreset) {
+                    append("Cameras like the ILCE-6700 use Log Shooting instead of PP7–PP9. ")
+                }
+                append("Pick one of: $selectableList.")
+            },
+            rawDetail = "$rawContext enums=[$enumSummary]",
+            supportedSlots = supportedSlots,
+        )
     }
 
     fun applyPreset(
@@ -795,12 +783,8 @@ object SonyPictureProfileApplier {
     }
 
     internal fun resolveTargetWireCode(desc: SonyExtPropDesc, slot: PictureProfileSlot): Long? {
-        slot.sdkCode?.let { confirmed ->
-            val target = confirmed.toLong()
-            return if (desc.enumValues.isEmpty() || target in desc.enumValues) target else null
-        }
-        // Unverified PPLUT slots: only match when explicitly advertised by the camera's active enum list.
-        return slot.candidateCodes.map { it.toLong() }.firstOrNull { it in desc.enumValues }
+        val target = slot.sdkCode.toLong()
+        return if (desc.enumValues.isEmpty() || target in desc.enumValues) target else null
     }
 
     private fun captureSnapshot(props: List<SonyExtPropDesc>): PictureProfilePreset? {

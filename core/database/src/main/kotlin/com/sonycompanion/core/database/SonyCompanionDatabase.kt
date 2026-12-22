@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sonycompanion.core.model.CreativeLookBackupBundle
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
-import kotlinx.serialization.json.Json
+import com.sonycompanion.core.model.SonyJson
 
 @Database(
     entities = [
@@ -144,11 +144,7 @@ abstract class SonyCompanionDatabase : RoomDatabase() {
  * Portable JSON backup encoder/decoder for Creative Look presets.
  */
 object PresetBackupCodec {
-    private val json = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = SonyJson.Pretty
 
     fun encode(
         presets: List<CreativeLookPreset>,

@@ -3,7 +3,6 @@ package com.sonycompanion.app.looks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -31,10 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
-import com.sonycompanion.app.AlphaDivider
 import com.sonycompanion.app.AlphaIconButton
 import com.sonycompanion.app.AlphaStatusBadge
-import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LookPaletteComparisonStrip
@@ -46,49 +42,6 @@ import com.sonycompanion.core.model.PictureProfileKneeMode
 import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
-
-@Composable
-internal fun PresetFilterBar(
-    totalCount: Int,
-    favoriteSelected: Boolean,
-    categoryLabels: List<String>,
-    selectedCategory: String?,
-    showBottomDivider: Boolean,
-    onSelectAll: () -> Unit,
-    onToggleFavorites: () -> Unit,
-    onSelectCategory: (String) -> Unit,
-) {
-    Column(modifier = Modifier.background(SonyAlphaPalette.ObsidianBg)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AlphaTabUnderline(
-                label = "All ($totalCount)",
-                selected = !favoriteSelected && selectedCategory == null,
-                onClick = onSelectAll,
-            )
-            AlphaTabUnderline(
-                label = "Favorites",
-                selected = favoriteSelected,
-                onClick = onToggleFavorites,
-            )
-            categoryLabels.forEach { label ->
-                AlphaTabUnderline(
-                    label = label,
-                    selected = selectedCategory == label,
-                    onClick = { onSelectCategory(label) },
-                )
-            }
-        }
-        if (showBottomDivider) {
-            AlphaDivider()
-        }
-    }
-}
 
 @Composable
 internal fun PresetEmptyState(

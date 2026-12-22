@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -60,6 +59,7 @@ import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.transfer.MediaViewerOverlay
 import com.sonycompanion.app.transfer.TransferFastScrollbar
 import com.sonycompanion.app.transfer.TransferSettingsDialog
+import com.sonycompanion.app.ui.CameraConnectionRequiredModal
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
 import com.sonycompanion.core.ptp.MediaStoreSaver
@@ -67,10 +67,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-
-private enum class TransferConnectionWarning {
-    WIFI_NOT_CONNECTED,
-}
 
 @Composable
 fun TransferScreen(
@@ -96,7 +92,7 @@ fun TransferScreen(
     onVisibleHandlesChanged: (List<Int>) -> Unit = {},
 ) {
     var showMethodDialog by rememberSaveable { mutableStateOf(false) }
-    var connectionWarning by rememberSaveable { mutableStateOf<TransferConnectionWarning?>(null) }
+    var showWifiWarning by rememberSaveable { mutableStateOf(false) }
     var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
     var selectMode by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -532,7 +528,7 @@ fun TransferScreen(
                         if (wifiReady) {
                             onScanViaWifi(state.settings)
                         } else {
-                            connectionWarning = TransferConnectionWarning.WIFI_NOT_CONNECTED
+                            showWifiWarning = true
                         }
                     },
                 )
@@ -540,39 +536,16 @@ fun TransferScreen(
         }
     }
 
-    connectionWarning?.let { warning ->
-        when (warning) {
-            TransferConnectionWarning.WIFI_NOT_CONNECTED -> Unit
-        }
-        AlphaModal(
+    if (showWifiWarning) {
+        CameraConnectionRequiredModal(
             title = "Wi-Fi Not Connected",
-            onDismiss = { connectionWarning = null },
-            footer = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AlphaTextLink(text = "Cancel", onClick = { connectionWarning = null })
-                    Spacer(modifier = Modifier.width(8.dp))
-                    AlphaButton(
-                        text = "Go to Connect",
-                        primary = true,
-                        onClick = {
-                            connectionWarning = null
-                            onNavigateToCamera()
-                        },
-                    )
-                }
+            message = "Connect to your camera over Wi-Fi on the Connect tab first before scanning the SD card wirelessly.",
+            onDismiss = { showWifiWarning = false },
+            onGoToConnect = {
+                showWifiWarning = false
+                onNavigateToCamera()
             },
-        ) {
-            Text(
-                text = "Connect to your camera over Wi-Fi on the Connect tab first before scanning the SD card wirelessly.",
-                fontSize = 13.sp,
-                color = SonyAlphaPalette.TextPrimary,
-                modifier = Modifier.padding(16.dp),
-            )
-        }
+        )
     }
 
     if (showSettingsDialog) {

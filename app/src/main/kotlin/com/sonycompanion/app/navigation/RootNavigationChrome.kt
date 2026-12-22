@@ -45,11 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.sonycompanion.app.AlphaButton
 import com.sonycompanion.app.AlphaDivider
 import com.sonycompanion.app.AlphaIconButton
-import com.sonycompanion.app.AlphaModal
-import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.InterFontFamily
 import com.sonycompanion.app.MainViewModel
 import com.sonycompanion.app.R
@@ -58,6 +55,7 @@ import com.sonycompanion.app.looks.CreativeLookEditorDialog
 import com.sonycompanion.app.looks.PictureProfileEditorDialog
 import com.sonycompanion.app.settings.CameraSetupGuideDialog
 import com.sonycompanion.app.transfer.WifiTransferPromptDialog
+import com.sonycompanion.app.ui.CameraConnectionRequiredModal
 import com.sonycompanion.app.ui.SonyIcons
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
@@ -425,49 +423,19 @@ internal fun RootOverlayDialogs(
     }
 
     editorApplyWarning?.let { warning ->
-        AlphaModal(
-            title = when (warning) {
-                EditorApplyWarning.WIFI_NOT_CONNECTED -> "Saved — Wi-Fi Not Connected"
-                EditorApplyWarning.USB_NOT_CONNECTED -> "Saved — USB Not Connected"
-            },
-            onDismiss = onDismissWarning,
-            footer = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    when (warning) {
-                        EditorApplyWarning.WIFI_NOT_CONNECTED -> {
-                            AlphaTextLink(text = "OK", onClick = onDismissWarning)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            AlphaButton(
-                                text = "Go to Connect",
-                                primary = true,
-                                onClick = onNavigateToConnect,
-                            )
-                        }
-                        EditorApplyWarning.USB_NOT_CONNECTED -> {
-                            AlphaButton(
-                                text = "Got It",
-                                primary = true,
-                                onClick = onDismissWarning,
-                            )
-                        }
-                    }
-                }
-            },
-        ) {
-            Text(
-                text = when (warning) {
-                    EditorApplyWarning.WIFI_NOT_CONNECTED ->
-                        "Your preset was saved. Connect to your camera over Wi-Fi on the Connect tab first before applying it."
-                    EditorApplyWarning.USB_NOT_CONNECTED ->
-                        "Your preset was saved. Connect your camera via USB-C in PC Remote mode before applying it."
-                },
-                fontSize = 13.sp,
-                color = SonyAlphaPalette.TextPrimary,
-                modifier = Modifier.padding(16.dp),
+        when (warning) {
+            EditorApplyWarning.WIFI_NOT_CONNECTED -> CameraConnectionRequiredModal(
+                title = "Saved — Wi-Fi Not Connected",
+                message = "Your preset was saved. Connect to your camera over Wi-Fi on the Connect tab first before applying it.",
+                dismissLabel = "OK",
+                onDismiss = onDismissWarning,
+                onGoToConnect = onNavigateToConnect,
+            )
+            EditorApplyWarning.USB_NOT_CONNECTED -> CameraConnectionRequiredModal(
+                title = "Saved — USB Not Connected",
+                message = "Your preset was saved. Connect your camera via USB-C in PC Remote mode before applying it.",
+                primaryActionLabel = "Got It",
+                onDismiss = onDismissWarning,
             )
         }
     }

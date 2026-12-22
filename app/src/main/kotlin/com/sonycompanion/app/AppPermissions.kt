@@ -50,10 +50,6 @@ internal object AppPermissions {
             true
         }
 
-    fun hasCameraPermission(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-
     fun isLocationServicesEnabled(context: Context): Boolean {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
         return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)

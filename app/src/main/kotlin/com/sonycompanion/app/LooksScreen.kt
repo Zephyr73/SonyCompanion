@@ -42,15 +42,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sonycompanion.app.looks.LookConnectionWarning
 import com.sonycompanion.app.looks.LookPresetRow
 import com.sonycompanion.app.looks.PendingDeleteTarget
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfilePresetRow
-import com.sonycompanion.app.looks.PresetConnectionWarningModal
 import com.sonycompanion.app.looks.PresetDeleteConfirmModal
 import com.sonycompanion.app.looks.PresetEmptyState
 import com.sonycompanion.app.looks.PresetResetConfirmModal
+import com.sonycompanion.app.ui.CameraConnectionRequiredModal
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
@@ -108,7 +107,7 @@ fun CreativeLooksScreen(
     var filterMode by rememberSaveable { mutableStateOf(LookFilterMode.ALL) }
     var selectedBaseFilter by rememberSaveable { mutableStateOf<CreativeLookBase?>(null) }
     var selectedProfileGroupFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var connectionWarning by remember { mutableStateOf<LookConnectionWarning?>(null) }
+    var showWifiWarning by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
 
@@ -158,7 +157,7 @@ fun CreativeLooksScreen(
     fun runWithConnectionCheck(action: () -> Unit) {
         when (looksState.applyTarget) {
             LookApplyTarget.WIFI -> if (!wifiConnected) {
-                connectionWarning = LookConnectionWarning.WIFI_NOT_CONNECTED
+                showWifiWarning = true
             } else {
                 action()
             }
@@ -315,13 +314,13 @@ fun CreativeLooksScreen(
         }
     }
 
-    connectionWarning?.let { warning ->
-        PresetConnectionWarningModal(
-            sectionLabel = looksState.activeSection.label,
-            warning = warning,
-            onDismiss = { connectionWarning = null },
-            onNavigateToCamera = {
-                connectionWarning = null
+    if (showWifiWarning) {
+        CameraConnectionRequiredModal(
+            title = "Wi-Fi Not Connected",
+            message = "Connect to your camera over Wi-Fi on the Connect tab first before applying or importing ${looksState.activeSection.label}.",
+            onDismiss = { showWifiWarning = false },
+            onGoToConnect = {
+                showWifiWarning = false
                 onNavigateToCamera()
             },
         )

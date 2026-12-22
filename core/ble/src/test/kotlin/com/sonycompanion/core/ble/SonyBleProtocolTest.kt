@@ -38,23 +38,23 @@ class SonyBleProtocolTest {
     @Test
     fun `parseSonyCredentialString handles Sony 3-byte prefix and raw ASCII`() {
         val prefixed = byteArrayOf(0x01, 0x00, 0x0B) + "DIRECT-Sony".toByteArray() + byteArrayOf(0x00)
-        assertEquals("DIRECT-Sony", SonyBleConnector.parseSonyCredentialString(prefixed))
+        assertEquals("DIRECT-Sony", BleCredentialParser.parseSonyCredentialString(prefixed))
 
         val raw = "ILCE-6700\u0000\u0000".toByteArray()
-        assertEquals("ILCE-6700", SonyBleConnector.parseSonyCredentialString(raw))
+        assertEquals("ILCE-6700", BleCredentialParser.parseSonyCredentialString(raw))
 
-        assertEquals("", SonyBleConnector.parseSonyCredentialString(byteArrayOf()))
+        assertEquals("", BleCredentialParser.parseSonyCredentialString(byteArrayOf()))
     }
 
     @Test
     fun `parseBssid decodes binary MAC and ASCII MAC`() {
         val rawMac = byteArrayOf(0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E)
-        assertEquals("00:1A:2B:3C:4D:5E", SonyBleConnector.parseBssid(rawMac))
+        assertEquals("00:1A:2B:3C:4D:5E", BleCredentialParser.parseBssid(rawMac))
 
         val asciiMac = "AA:BB:CC:DD:EE:FF\u0000".toByteArray()
-        assertEquals("AA:BB:CC:DD:EE:FF", SonyBleConnector.parseBssid(asciiMac))
+        assertEquals("AA:BB:CC:DD:EE:FF", BleCredentialParser.parseBssid(asciiMac))
 
-        assertNull(SonyBleConnector.parseBssid(byteArrayOf(0x01, 0x02)))
+        assertNull(BleCredentialParser.parseBssid(byteArrayOf(0x01, 0x02)))
     }
 
     @Test
@@ -64,12 +64,12 @@ class SonyBleProtocolTest {
             0x00, 0x02, 0x01, 0x05, // unrelated TLV tag 0x0002
             0x00, 0x01, 0x01, 0x02, // tag 0x0001 -> state 2 (Launched)
         )
-        assertEquals(2, SonyBleConnector.extractCc09WifiStatus(withLengthPrefix))
+        assertEquals(2, BleCredentialParser.extractCc09WifiStatus(withLengthPrefix))
 
         val directTuple = byteArrayOf(0x00, 0x01, 0x01, 0x01)
-        assertEquals(1, SonyBleConnector.extractCc09WifiStatus(directTuple))
+        assertEquals(1, BleCredentialParser.extractCc09WifiStatus(directTuple))
 
-        assertNull(SonyBleConnector.extractCc09WifiStatus(byteArrayOf(0x00, 0x02)))
+        assertNull(BleCredentialParser.extractCc09WifiStatus(byteArrayOf(0x00, 0x02)))
     }
 
     @Test
