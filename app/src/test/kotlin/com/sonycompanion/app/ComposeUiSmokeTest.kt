@@ -12,16 +12,23 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.sonycompanion.app.looks.PictureProfileBlockerModal
+import com.sonycompanion.app.looks.PictureProfileEditorDialog
 import com.sonycompanion.app.ui.rememberPermissionFlow
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfileColorMode
+import com.sonycompanion.core.model.PictureProfileGamma
+import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
 import kotlinx.collections.immutable.persistentListOf
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -180,5 +187,100 @@ class ComposeUiSmokeTest {
 
         composeRule.onNodeWithText("Scan QR").performClick()
         assertTrue(granted)
+    }
+
+    @Test
+    fun `PictureProfileEditorDialog switching to HLG2 reconciles BT2020 and locks Black Gamma`() {
+        var saved: PictureProfilePreset? = null
+        val initial = PictureProfilePreset(
+            id = "pp-hlg-test",
+            name = "Custom PP2",
+            slot = PictureProfileSlot.PP2,
+            customizeParameters = true,
+            parameters = PictureProfileParameters(
+                gamma = PictureProfileGamma.STILL,
+                colorMode = PictureProfileColorMode.STILL,
+            ),
+        )
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    PictureProfileEditorDialog(
+                        initial = initial,
+                        onDismiss = {},
+                        onSave = { saved = it },
+                        onSaveAndApply = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("HLG2").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("BT.2020").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("BLACK GAMMA").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Black Gamma Level is locked to 0 by the camera while using HLG gamma.")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        composeRule.onNodeWithText("Save").performClick()
+        assertEquals(PictureProfileGamma.HLG2, saved?.parameters?.gamma)
+        assertEquals(PictureProfileColorMode.BT2020, saved?.parameters?.colorMode)
+    }
+
+    @Test
+    fun `PictureProfileBlockerModal triggers PP off, HLG off, and fallback slot callbacks`() {
+        var ppDisabled = false
+        var hlgDisabled = false
+        var pickedSlot: PictureProfileSlot? = null
+        var activeBlocker by mutableStateOf(
+            PictureProfileBlocker(
+                code = PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE,
+                title = "PP4 Active",
+                message = "PP4 blocks Creative Look.",
+                fixHint = "Turn PP off.",
+                canDisablePictureProfile = true,
+            ),
+        )
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                PictureProfileBlockerModal(
+                    blocker = activeBlocker,
+                    onDismiss = {},
+                    onDisablePpAndRetry = { ppDisabled = true },
+                    onDisableHlgAndRetry = { hlgDisabled = true },
+                    onPickFallbackSlot = { pickedSlot = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Turn Off PP & Apply").performClick()
+        assertTrue(ppDisabled)
+
+        activeBlocker = PictureProfileBlocker(
+            code = PictureProfileBlockerCode.HLG_STILL_ACTIVE,
+            title = "HLG Still On",
+            message = "HLG blocks PP.",
+            fixHint = "Turn HLG off.",
+            canDisableHlgStill = true,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Turn Off HLG & Apply").performClick()
+        assertTrue(hlgDisabled)
+
+        activeBlocker = PictureProfileBlocker(
+            code = PictureProfileBlockerCode.SLOT_NOT_AVAILABLE,
+            title = "PP8 Isn't Available",
+            message = "Omitted on body.",
+            fixHint = "Pick another slot.",
+            supportedSlots = listOf(PictureProfileSlot.OFF, PictureProfileSlot.PP11),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("PP11").performClick()
+        assertEquals(PictureProfileSlot.PP11, pickedSlot)
     }
 }

@@ -52,15 +52,15 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
   - `di/` — `AppContainer.kt`, `CameraPreferencesStore.kt`, `SafTextIo.kt` (`"wt"` truncating SAF writes).
   - `diagnostics/` — `DiagnosticsRecorder.kt` (500-entry chronological ring buffer + PII redaction).
   - `media/` — `MediaBitmapStore.kt` (off-main-thread sampled JPEG decoding + bounded RAM LRU).
-  - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography).
-  - `looks/` — `LooksDialogs.kt`, `LooksEditorDialogs.kt`, `LooksPresetCards.kt`, `PictureProfileEditorDialog.kt`.
+  - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography), `ConnectionModals.kt` (`CameraConnectionRequiredModal`).
+  - `looks/` — `LooksDialogs.kt`, `LooksEditorDialogs.kt`, `LooksPresetCards.kt`, `PictureProfileEditorDialog.kt`, `PictureProfileParamSections.kt`.
   - `SonyColorMath.kt` / `SonyLookColorPreview.kt` — Linear-light + OKLCH color simulation, 10-swatch strips, and aligned tone curve graph.
   - `MainActivity.kt` — Edge-to-edge dark system bars (`SystemBarStyle.dark`), optical `ic_sony_alpha` header alignment, 5-tab root (`Connect`, `Live`, `Transfer`, `Looks`, `Settings`) with landscape navigation rail on `Live`.
   - `MainViewModel.kt` + `viewmodel/` — Connection coordinator (`BLE`, Wi-Fi Direct/Shared Wi-Fi, USB-C OTG) delegating cleanly to `LiveViewController`, `TransferController`, `TransferCatalogPipeline`, `LooksController`, `DiagnosticsController`, and `UpdateController` via `CameraSessionHost`.
-- **`:core:model`** — Pure JVM Kotlin (`org.jetbrains.kotlin.jvm`) `@Serializable` domain & diagnostics models (`CameraModels`, `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`).
+- **`:core:model`** — Pure JVM Kotlin (`org.jetbrains.kotlin.jvm`) `@Serializable` domain & diagnostics models (`CameraModels`, `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`, `SonyJson`).
 - **`:core:database`** — Room database v5 (`SonyCompanionDatabase` with exported schema JSONs under `schemas/`, `MIGRATION_1_2`–`MIGRATION_4_5`, `CreativeLookDao`, `PictureProfileDao`, `PairedCameraDao`, `StarterPresets`, `PresetBackupCodec` v4 with BOM + trailing-bytes recovery).
-- **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
-- **`:core:ptp`** — `MediaSessionActor` (single-threaded 3-tier priority coordinator with `shutdown()`), `SonyRemoteSession` (`0x9201` PC Remote Live View + zero-copy `SonyLiveViewFrame` + 500ms telemetry throttle + `shutdown()`), `SonyLiveViewParser`, `SonyRemotePropCodec`, `MediaThumbnailCache`, `PtpIpSession`, `UsbPtpSession` / `UsbPtpProbe`, `SonyRemoteTransferParser`, `PtpObjectParser`, `SonyExtPropParser`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyWhiteBalanceApplier`, `MediaMetadataExtractor`, and `MediaStoreSaver`.
+- **`:core:ble`** — BLE scanner (`SonyBleScanner` + `0x012D` TLV parser), GATT connector (`SonyBleConnector`, `SonyBleWifiWakeController`, `SonyBleLocationChannel`), UUID constants (`SonyBleConstants`), and GPS binary encoder (`SonyGpsPayloadEncoder`).
+- **`:core:ptp`** — `MediaSessionActor` (`MediaCatalogScanner`, `MediaViewerFetcher`, `MediaDownloadRunner`, single-threaded 3-tier priority coordinator with `shutdown()`), `SonyRemoteSession` (`0x9201` PC Remote Live View + zero-copy `SonyLiveViewFrame` + 500ms telemetry throttle + `shutdown()`), `SonyLiveViewParser`, `SonyRemotePropCodec`, `MediaThumbnailCache`, `PtpIpSession`, `UsbPtpSession` / `UsbPtpProbe`, `SonySdioProtocol`, `SonyRemoteTransferParser`, `PtpObjectParser`, `SonyExtPropParser`, `SonyCameraColorGuard`, `SonyPropDumpFormatter`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, `SonyWhiteBalanceApplier`, `MediaMetadataExtractor`, and `MediaStoreSaver`.
 
 ---
 
