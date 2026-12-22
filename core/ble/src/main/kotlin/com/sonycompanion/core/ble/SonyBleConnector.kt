@@ -39,7 +39,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class WifiHotspotCredentials(
     val ssid: String,
@@ -98,15 +97,26 @@ class SonyBleConnector(
     private var serviceInitJob: Job? = null
     @Volatile
     private var bondConfirmedForSession = false
-    @Volatile
-    private var requireTimezoneAndDst: Boolean = true
-    private val isGpsWriteInFlight = AtomicBoolean(false)
     private val sessionLogLines = mutableListOf<String>()
     private val logTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
         .withZone(ZoneId.systemDefault())
 
     private val _state = MutableStateFlow(BleConnectionState())
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
+
+    private val locationChannel = SonyBleLocationChannel(
+        gattQueue = gattQueue,
+        state = _state,
+        scope = scope,
+        activeGattProvider = { activeGatt },
+    )
+    private val wifiWakeController = SonyBleWifiWakeController(
+        gattQueue = gattQueue,
+        state = _state,
+        hasConnectPermission = ::hasConnectPermission,
+        activeGattProvider = { activeGatt },
+        appendWakeLog = { appendWakeLog(it) },
+    )
 
     private val bondReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -326,228 +336,20 @@ class SonyBleConnector(
         return true
     }
 
-    @SuppressLint("MissingPermission")
-    fun sendLocationUpdate(latitude: Double, longitude: Double, epochMs: Long): Boolean {
-        val gatt = activeGatt ?: return false
-        if (!_state.value.isLocationReady) return false
-        val svc = gatt.getService(SonyBleConstants.LOCATION_SERVICE_UUID) ?: return false
-        val writeChar = svc.getCharacteristic(SonyBleConstants.LOCATION_WRITE_CHAR_UUID) ?: return false
-        if (!isGpsWriteInFlight.compareAndSet(false, true)) return false
-
-        val payload = SonyGpsPayloadEncoder.encode(
-            latitude = latitude,
-            longitude = longitude,
-            epochMs = epochMs,
-            includeTimezoneAndDst = requireTimezoneAndDst,
-        )
-
-        val coordText = "%.5f, %.5f".format(latitude, longitude)
-        _state.update {
-            it.copy(
-                lastCoordinatesText = coordText,
-                statusMessage = "Writing GPS ($coordText) to camera…",
-            )
-        }
-        scope.launch {
-            try {
-                val status = writeCharacteristicAwait(gatt, writeChar, payload)
-                if (activeGatt !== gatt || _state.value.connectedAddress == null) return@launch
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    _state.update {
-                        it.copy(
-                            lastGpsWriteEpochMs = System.currentTimeMillis(),
-                            gpsWriteCount = it.gpsWriteCount + 1,
-                            statusMessage = "GPS packet ACKed (${it.lastCoordinatesText.orEmpty()})",
-                        )
-                    }
-                } else if (status != null) {
-                    _state.update {
-                        it.copy(
-                            lastGattStatus = BleCredentialParser.formatGattStatus(status),
-                            statusMessage = "GPS write failed (GATT 0x${status.toString(16)})",
-                        )
-                    }
-                }
-            } finally {
-                isGpsWriteInFlight.set(false)
-            }
-        }
-        return true
-    }
+    fun sendLocationUpdate(latitude: Double, longitude: Double, epochMs: Long): Boolean =
+        locationChannel.sendLocationUpdate(latitude, longitude, epochMs)
 
     /**
      * Wakes the camera's Wi-Fi Direct Access Point via BLE (8000CC00 / CC08 -> {0x01}),
      * monitors CC09 status notifications, and reads SSID (CC06), Password (CC07), and BSSID (CC0C).
      */
-    @SuppressLint("MissingPermission")
-    suspend fun wakeCameraWifi(timeoutMs: Long = 16_000L): Result<WifiHotspotCredentials> {
-        if (!hasConnectPermission()) {
-            return Result.failure(SecurityException("Bluetooth Connect permission required."))
-        }
-        val gatt = activeGatt
-            ?: return Result.failure(IllegalStateException("Camera is not connected over Bluetooth."))
-        if (!_state.value.isConnected || !_state.value.isBonded) {
-            return Result.failure(IllegalStateException("Wait for Bluetooth pairing & connection to finish first."))
-        }
-        val ccSvc = gatt.getService(SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID)
-            ?: return Result.failure(IllegalStateException("Camera Control BLE service (8000CC00) not available."))
-
-        val wifiOnChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_ON_CHAR_UUID)
-        val ssidChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_SSID_CHAR_UUID)
-        val pwChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_PASSWORD_CHAR_UUID)
-        val bssidChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_BSSID_CHAR_UUID)
-        val statusChar = ccSvc.getCharacteristic(SonyBleConstants.CAMERA_STATUS_CHAR_UUID)
-        val pushChar = ccSvc.getCharacteristic(SonyBleConstants.CAMERA_CONTROL_PUSH_NOTIFY_CHAR_UUID)
-
-        if (ssidChar == null || pwChar == null) {
-            return Result.failure(IllegalStateException("Camera did not expose CC06/CC07 Wi-Fi credentials characteristics."))
-        }
-
-        _state.update { it.copy(isWakingWifi = true, wakeStatusText = "Subscribing to camera status…") }
-        appendWakeLog("Starting BLE Wi-Fi wake sequence")
-
-        return try {
-            if (statusChar != null) {
-                val notifyRes = enableNotificationsAwait(gatt, statusChar)
-                appendWakeLog("CC09 notify CCCD: $notifyRes")
-                readAndParseStatusChar(gatt, statusChar)
-            }
-            if (pushChar != null) {
-                val pushRes = enableNotificationsAwait(gatt, pushChar)
-                appendWakeLog("CC03 notify CCCD: $pushRes")
-            }
-
-            if (wifiOnChar != null) {
-                val currentWifiState = _state.value.wifiModuleState
-                if (currentWifiState == 2) {
-                    appendWakeLog("CC09 already reports Wi-Fi Launched (2); skipping CC08 write")
-                } else {
-                    _state.update { it.copy(wakeStatusText = "Sending BLE Wi-Fi wake command…") }
-                    val writeStatus = writeCharacteristicAwait(gatt, wifiOnChar, byteArrayOf(0x01))
-                    appendWakeLog("Write CC08=[01] -> status=${BleCredentialParser.formatGattStatus(writeStatus)}")
-                    if (writeStatus != BluetoothGatt.GATT_SUCCESS) {
-                        val hint = if (writeStatus == 0x9D) {
-                            "Check camera screen / Bluetooth settings (0x9D)"
-                        } else {
-                            "GATT ${BleCredentialParser.formatGattStatus(writeStatus)}"
-                        }
-                        return Result.failure(IllegalStateException("Camera rejected BLE Wi-Fi wake ($hint)"))
-                    }
-                }
-            } else {
-                appendWakeLog("CC08 missing; trying direct CC06/CC07 read")
-            }
-
-            // Wait for camera AP to boot: check CC09 state (Launched = 2) with bounded polling.
-            _state.update { it.copy(wakeStatusText = "Waiting for camera Wi-Fi hotspot to start…") }
-            val deadline = SystemClock.elapsedRealtime() + (timeoutMs - 3_500L).coerceAtLeast(4_000L)
-            var waitedOnce = false
-            while (SystemClock.elapsedRealtime() < deadline) {
-                if (_state.value.wifiModuleState == 2) break
-                delay(900L)
-                waitedOnce = true
-                if (statusChar != null) {
-                    readAndParseStatusChar(gatt, statusChar)
-                    if (_state.value.wifiModuleState == 2) break
-                }
-                // After ~2.0s try reading SSID early in case camera already populated CC06 without CC09=2
-                if (waitedOnce) {
-                    val (sStatus, sBytes) = readCharacteristicAwait(gatt, ssidChar)
-                    if (sStatus == BluetoothGatt.GATT_SUCCESS && sBytes != null) {
-                        val probeSsid = BleCredentialParser.parseSonyCredentialString(sBytes)
-                        if (probeSsid.isNotBlank()) {
-                            appendWakeLog("CC06 early hit: '$probeSsid'")
-                            break
-                        }
-                    }
-                }
-            }
-
-            // Read SSID, Password, and optional BSSID with retry if AP is still initializing.
-            _state.update { it.copy(wakeStatusText = "Reading Wi-Fi name & password…") }
-            var ssid = ""
-            var password = ""
-            var lastSsidStatus: Int? = null
-            var lastPwStatus: Int? = null
-
-            repeat(3) { attempt ->
-                val (sSt, sBytes) = readCharacteristicAwait(gatt, ssidChar)
-                val (pSt, pBytes) = readCharacteristicAwait(gatt, pwChar)
-                lastSsidStatus = sSt
-                lastPwStatus = pSt
-                appendWakeLog(
-                    "Read# ${attempt + 1}: CC06=${BleCredentialParser.formatGattStatus(sSt)}(${sBytes?.size ?: 0}B=${sBytes?.toHexPreview() ?: "-"}), " +
-                        "CC07=${BleCredentialParser.formatGattStatus(pSt)}(${pBytes?.size ?: 0}B)",
-                )
-                if (sSt == BluetoothGatt.GATT_SUCCESS && sBytes != null) {
-                    ssid = BleCredentialParser.parseSonyCredentialString(sBytes)
-                }
-                if (pSt == BluetoothGatt.GATT_SUCCESS && pBytes != null) {
-                    password = BleCredentialParser.parseSonyCredentialString(pBytes)
-                }
-                if (ssid.isNotBlank() && password.isNotBlank()) return@repeat
-                delay(800L)
-            }
-
-            var bssid: String? = null
-            if (bssidChar != null) {
-                val (bSt, bBytes) = readCharacteristicAwait(gatt, bssidChar)
-                if (bSt == BluetoothGatt.GATT_SUCCESS && bBytes != null) {
-                    bssid = BleCredentialParser.parseBssid(bBytes)
-                    appendWakeLog("CC0C BSSID=${bssid ?: bBytes.toHexPreview()}")
-                }
-            }
-
-            if (ssid.isBlank()) {
-                val errHint = when {
-                    lastSsidStatus == 0x9D || lastPwStatus == 0x9D ->
-                        "Camera hasn't approved Wi-Fi handoff yet (ATT 0x9D). Open PC Remote / Smartphone Connection once on your camera."
-                    lastSsidStatus != BluetoothGatt.GATT_SUCCESS && lastSsidStatus != null ->
-                        "Reading SSID failed (${BleCredentialParser.formatGattStatus(lastSsidStatus)})."
-                    else ->
-                        "Camera returned an empty Wi-Fi SSID after wake. Turn PC Remote ON or scan the Wi-Fi Direct QR once."
-                }
-                return Result.failure(IllegalStateException(errHint))
-            }
-
-            val creds = WifiHotspotCredentials(
-                ssid = ssid,
-                password = password,
-                bssid = bssid,
-            )
-            _state.update {
-                it.copy(
-                    wifiHotspotSsid = ssid,
-                    wifiHotspotPassword = password.ifBlank { it.wifiHotspotPassword },
-                    wifiHotspotBssid = bssid ?: it.wifiHotspotBssid,
-                    wakeStatusText = "Camera hotspot ready: $ssid",
-                )
-            }
-            Result.success(creds)
-        } finally {
-            _state.update { it.copy(isWakingWifi = false) }
-        }
-    }
+    suspend fun wakeCameraWifi(timeoutMs: Long = 16_000L): Result<WifiHotspotCredentials> =
+        wifiWakeController.wakeCameraWifi(timeoutMs)
 
     /**
      * Commands the camera to turn off its Wi-Fi module via BLE (0000CC08 -> {0x00}).
      */
-    @SuppressLint("MissingPermission")
-    suspend fun turnOffCameraWifi(): Boolean {
-        if (!hasConnectPermission()) return false
-        val gatt = activeGatt ?: return false
-        if (!_state.value.isConnected || !_state.value.isBonded) return false
-        val ccSvc = gatt.getService(SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID) ?: return false
-        val wifiOnChar = ccSvc.getCharacteristic(SonyBleConstants.WIFI_ON_CHAR_UUID) ?: return false
-
-        val status = writeCharacteristicAwait(gatt, wifiOnChar, byteArrayOf(0x00), timeoutMs = 2_000L)
-        appendWakeLog("Write CC08=[00] (Wi-Fi OFF) -> status=${BleCredentialParser.formatGattStatus(status)}")
-        if (status == BluetoothGatt.GATT_SUCCESS) {
-            _state.update { it.copy(wifiModuleState = 0) }
-            return true
-        }
-        return false
-    }
+    suspend fun turnOffCameraWifi(): Boolean = wifiWakeController.turnOffCameraWifi()
 
     @SuppressLint("MissingPermission")
     private fun connectGattInternal(device: BluetoothDevice, autoConnect: Boolean) {
@@ -677,8 +479,8 @@ class SonyBleConnector(
                     }
                     serviceInitJob?.cancel()
                     serviceInitJob = scope.launch {
-                        initializeLocationService(gatt, locService)
-                        readCameraControlBasics(gatt)
+                        locationChannel.initialize(gatt, locService)
+                        wifiWakeController.readCameraControlBasics(gatt)
                     }
                 }
 
@@ -739,132 +541,18 @@ class SonyBleConnector(
         )
     }
 
-    @SuppressLint("MissingPermission")
-    private suspend fun initializeLocationService(
-        gatt: BluetoothGatt,
-        locService: android.bluetooth.BluetoothGattService,
-    ) {
-        val configChar = locService.getCharacteristic(SonyBleConstants.LOCATION_CONFIG_CHAR_UUID)
-        val lockChar = locService.getCharacteristic(SonyBleConstants.LOCATION_LOCK_CHAR_UUID)
-        val enableChar = locService.getCharacteristic(SonyBleConstants.LOCATION_ENABLE_CHAR_UUID)
-
-        if (configChar != null) {
-            val (st, bytes) = readCharacteristicAwait(gatt, configChar)
-            if (st == BluetoothGatt.GATT_SUCCESS && bytes != null && bytes.size >= 5) {
-                requireTimezoneAndDst = (bytes[4].toInt() and 0x02) != 0
-            }
-        }
-        if (lockChar != null) {
-            writeCharacteristicAwait(gatt, lockChar, byteArrayOf(0x01))
-        }
-        if (enableChar != null) {
-            val st = writeCharacteristicAwait(gatt, enableChar, byteArrayOf(0x01))
-            if (st == BluetoothGatt.GATT_SUCCESS) {
-                _state.update {
-                    it.copy(
-                        isLocationReady = true,
-                        statusMessage = "BLE Location ready — waiting for phone GPS fix…",
-                    )
-                }
-            }
-        } else {
-            _state.update {
-                it.copy(
-                    isLocationReady = true,
-                    statusMessage = "BLE Location ready — waiting for phone GPS fix…",
-                )
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private suspend fun readCameraControlBasics(gatt: BluetoothGatt) {
-        val ccSvc = gatt.getService(SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID) ?: return
-
-        ccSvc.getCharacteristic(SonyBleConstants.MODEL_NAME_CHAR_UUID)?.let { ch ->
-            val (st, bytes) = readCharacteristicAwait(gatt, ch)
-            if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val model = BleCredentialParser.parseSonyCredentialString(bytes)
-                if (model.isNotBlank()) {
-                    _state.update { it.copy(cameraModel = model) }
-                }
-            }
-        }
-        ccSvc.getCharacteristic(SonyBleConstants.FIRMWARE_VERSION_CHAR_UUID)?.let { ch ->
-            val (st, bytes) = readCharacteristicAwait(gatt, ch)
-            if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val fw = BleCredentialParser.parseSonyCredentialString(bytes)
-                if (fw.isNotBlank()) {
-                    _state.update { it.copy(cameraFirmware = fw) }
-                }
-            }
-        }
-        ccSvc.getCharacteristic(SonyBleConstants.CAMERA_STATUS_CHAR_UUID)?.let { ch ->
-            enableNotificationsAwait(gatt, ch)
-            readAndParseStatusChar(gatt, ch)
-        }
-        ccSvc.getCharacteristic(SonyBleConstants.WIFI_SSID_CHAR_UUID)?.let { ch ->
-            val (st, bytes) = readCharacteristicAwait(gatt, ch)
-            if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val ssid = BleCredentialParser.parseSonyCredentialString(bytes)
-                if (ssid.isNotBlank()) _state.update { it.copy(wifiHotspotSsid = ssid) }
-            }
-        }
-        ccSvc.getCharacteristic(SonyBleConstants.WIFI_PASSWORD_CHAR_UUID)?.let { ch ->
-            val (st, bytes) = readCharacteristicAwait(gatt, ch)
-            if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-                val pw = BleCredentialParser.parseSonyCredentialString(bytes)
-                if (pw.isNotBlank()) _state.update { it.copy(wifiHotspotPassword = pw) }
-            }
-        }
-    }
-
-    private suspend fun readAndParseStatusChar(
-        gatt: BluetoothGatt,
-        statusChar: BluetoothGattCharacteristic,
-    ) {
-        val (st, bytes) = readCharacteristicAwait(gatt, statusChar)
-        if (st == BluetoothGatt.GATT_SUCCESS && bytes != null) {
-            appendWakeLog("CC09 read (${bytes.size}B): ${bytes.toHexPreview()}")
-            parseCc09Status(bytes)
-        }
-    }
-
     private fun handleCharacteristicNotification(uuid: UUID, value: ByteArray) {
         when (uuid) {
             SonyBleConstants.CAMERA_STATUS_CHAR_UUID -> {
                 appendWakeLog("CC09 notify (${value.size}B): ${value.toHexPreview()}")
-                parseCc09Status(value)
+                val wifiState = BleCredentialParser.extractCc09WifiStatus(value) ?: return
+                _state.update { it.copy(wifiModuleState = wifiState) }
             }
             SonyBleConstants.CAMERA_CONTROL_PUSH_NOTIFY_CHAR_UUID -> {
                 appendWakeLog("CC03 notify (${value.size}B): ${value.toHexPreview()}")
             }
         }
     }
-
-    private fun parseCc09Status(bytes: ByteArray) {
-        val wifiState = BleCredentialParser.extractCc09WifiStatus(bytes) ?: return
-        _state.update { it.copy(wifiModuleState = wifiState) }
-    }
-
-    private suspend fun readCharacteristicAwait(
-        gatt: BluetoothGatt,
-        ch: BluetoothGattCharacteristic,
-        timeoutMs: Long = 4_000L,
-    ): Pair<Int?, ByteArray?> = gattQueue.readCharacteristic(gatt, ch, timeoutMs)
-
-    private suspend fun writeCharacteristicAwait(
-        gatt: BluetoothGatt,
-        ch: BluetoothGattCharacteristic,
-        value: ByteArray,
-        timeoutMs: Long = 4_000L,
-    ): Int? = gattQueue.writeCharacteristic(gatt, ch, value, timeoutMs)
-
-    private suspend fun enableNotificationsAwait(
-        gatt: BluetoothGatt,
-        ch: BluetoothGattCharacteristic,
-        timeoutMs: Long = 3_500L,
-    ): Boolean = gattQueue.enableNotifications(gatt, ch, timeoutMs)
 
     fun clearSessionLog() {
         synchronized(sessionLogLines) {

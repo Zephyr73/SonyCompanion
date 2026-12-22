@@ -1,8 +1,6 @@
 package com.sonycompanion.app.viewmodel
 
-import android.content.Context
 import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbManager
 import com.sonycompanion.app.CreativeLooksUiState
 import com.sonycompanion.app.LookApplyTarget
 import com.sonycompanion.app.LooksSection
@@ -19,7 +17,7 @@ import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.ApplyPictureProfileResult
 import com.sonycompanion.core.ptp.ApplyPresetResult
-import com.sonycompanion.core.ptp.PtpConstants
+import com.sonycompanion.core.ptp.SonyCameraColorGuard
 import com.sonycompanion.core.ptp.SonyCreativeLookApplier
 import com.sonycompanion.core.ptp.SonyPictureProfileApplier
 import com.sonycompanion.core.ptp.SonyRemoteTransport
@@ -222,7 +220,7 @@ internal class LooksController(
         executeRemoteTransportOp(
             usbStartMessage = "Checking camera…",
             wifiStartMessage = "Checking camera…",
-            transportOp = { transport -> SonyPictureProfileApplier.inspectReadiness(transport) },
+            transportOp = SonyCameraColorGuard::inspectReadiness,
             onSuccess = { _, readiness ->
                 _state.update {
                     it.copy(
@@ -426,20 +424,7 @@ internal class LooksController(
         executeRemoteTransportOp(
             usbStartMessage = "Turning off HLG Still…",
             wifiStartMessage = "Turning off HLG Still…",
-            transportOp = { transport ->
-                try {
-                    transport.openSdioSession()
-                    val props = transport.fetchAllExtProps()
-                    val hlg = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_HLG_STILL_IMAGE }
-                    if (hlg != null && hlg.isWritable && hlg.currentValue == PtpConstants.HLG_STILL_ON) {
-                        transport.setExtPropValue(hlg.propCode, hlg.dataType, PtpConstants.HLG_STILL_OFF)
-                        Thread.sleep(120)
-                    }
-                    SonyPictureProfileApplier.inspectReadiness(transport.fetchAllExtProps())
-                } finally {
-                    transport.closeSessionQuietly()
-                }
-            },
+            transportOp = SonyCameraColorGuard::disableHlgStillAndInspectReadiness,
             onSuccess = { _, readiness ->
                 _state.update {
                     it.copy(isBusy = false, cameraReadiness = readiness).withStatus("HLG Still turned Off")
@@ -528,56 +513,51 @@ internal class LooksController(
         attemptedLook: CreativeLookPreset? = null,
         transportOp: (SonyRemoteTransport) -> ApplyPresetResult,
         onApplied: (CreativeLooksUiState, ApplyPresetResult) -> CreativeLooksUiState,
-    ) {
-        executeRemoteTransportOp(
-            usbStartMessage = startMessage,
-            wifiStartMessage = startMessage,
-            transportOp = transportOp,
-            onSuccess = { _, applied ->
-                val blocker = applied.blocker
-                _state.update { current ->
-                    val withReadiness = current.copy(
-                        cameraReadiness = applied.readiness ?: current.cameraReadiness,
-                    )
-                    if (blocker != null) {
-                        withReadiness.copy(
-                            isBusy = false,
-                            activeBlocker = blocker,
-                            pendingBlockedLook = attemptedLook,
-                            pendingBlockedProfile = null,
-                            statusText = "",
-                            statusIsError = false,
-                        )
-                    } else {
-                        onApplied(withReadiness, applied)
-                    }
-                }
-            },
-        )
-    }
+    ) = executeBlockerAwareOp(
+        startMessage = startMessage,
+        transportOp = transportOp,
+        extractBlocker = { it.blocker },
+        extractReadiness = { it.readiness },
+        setPendingOnBlocked = { it.copy(pendingBlockedLook = attemptedLook, pendingBlockedProfile = null) },
+        onApplied = onApplied,
+    )
 
     private fun executeProfileOp(
         startMessage: String,
         attemptedProfile: PictureProfilePreset? = null,
         transportOp: (SonyRemoteTransport) -> ApplyPictureProfileResult,
         onApplied: (CreativeLooksUiState, ApplyPictureProfileResult) -> CreativeLooksUiState,
+    ) = executeBlockerAwareOp(
+        startMessage = startMessage,
+        transportOp = transportOp,
+        extractBlocker = { it.blocker },
+        extractReadiness = { it.readiness },
+        setPendingOnBlocked = { it.copy(pendingBlockedLook = null, pendingBlockedProfile = attemptedProfile) },
+        onApplied = onApplied,
+    )
+
+    private fun <T> executeBlockerAwareOp(
+        startMessage: String,
+        transportOp: (SonyRemoteTransport) -> T,
+        extractBlocker: (T) -> com.sonycompanion.core.ptp.PictureProfileBlocker?,
+        extractReadiness: (T) -> com.sonycompanion.core.ptp.PictureProfileCameraReadiness?,
+        setPendingOnBlocked: (CreativeLooksUiState) -> CreativeLooksUiState,
+        onApplied: (CreativeLooksUiState, T) -> CreativeLooksUiState,
     ) {
         executeRemoteTransportOp(
             usbStartMessage = startMessage,
             wifiStartMessage = startMessage,
             transportOp = transportOp,
             onSuccess = { _, applied ->
-                val blocker = applied.blocker
+                val blocker = extractBlocker(applied)
                 _state.update { current ->
                     val withReadiness = current.copy(
-                        cameraReadiness = applied.readiness ?: current.cameraReadiness,
+                        cameraReadiness = extractReadiness(applied) ?: current.cameraReadiness,
                     )
                     if (blocker != null) {
-                        withReadiness.copy(
+                        setPendingOnBlocked(withReadiness).copy(
                             isBusy = false,
                             activeBlocker = blocker,
-                            pendingBlockedLook = null,
-                            pendingBlockedProfile = attemptedProfile,
                             statusText = "",
                             statusIsError = false,
                         )
@@ -669,52 +649,37 @@ internal class LooksController(
         host.closeMediaSessionIfOpen()
         val target = _state.value.applyTarget
         if (target == LookApplyTarget.USB) {
-            host.refreshUsbDeviceState()
-            val sonyDev = host.usbProbe.findFirstSonyDevice()
-            if (sonyDev == null) {
-                _state.update {
-                    it.withStatus("Connect your camera via USB-C in PC Remote mode.", isError = true)
-                }
-                return
-            }
-            val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-            val runUsb = {
-                lookJob?.cancel()
-                lookJob = host.scope.launch {
-                    host.prepareExclusivePtpSession()
-                    _state.update {
-                        it.copy(
-                            isBusy = true,
-                            activeBlocker = null,
-                            statusText = usbStartMessage,
-                            statusIsError = false,
-                        )
-                    }
-                    usbOp(sonyDev)
-                        .onSuccess { onSuccess("USB", it) }
-                        .onFailure { err ->
-                            if (onFailure != null) {
-                                onFailure("USB", err)
-                            } else {
-                                _state.update {
-                                    it.copy(isBusy = false).withStatus(err.message ?: "USB error", isError = true)
+            host.withUsbDevice(
+                noDeviceMessage = "Connect your camera via USB-C in PC Remote mode.",
+                onUnavailable = { msg -> _state.update { it.withStatus(msg, isError = true) } },
+                onRequestingPermission = { _state.update { it.withStatus("Allow USB access to continue…") } },
+                onPermissionDenied = { _state.update { it.withStatus("USB permission denied.", isError = true) } },
+                onReady = { sonyDev ->
+                    lookJob?.cancel()
+                    lookJob = host.scope.launch {
+                        host.prepareExclusivePtpSession()
+                        _state.update {
+                            it.copy(
+                                isBusy = true,
+                                activeBlocker = null,
+                                statusText = usbStartMessage,
+                                statusIsError = false,
+                            )
+                        }
+                        usbOp(sonyDev)
+                            .onSuccess { onSuccess("USB", it) }
+                            .onFailure { err ->
+                                if (onFailure != null) {
+                                    onFailure("USB", err)
+                                } else {
+                                    _state.update {
+                                        it.copy(isBusy = false).withStatus(err.message ?: "USB error", isError = true)
+                                    }
                                 }
                             }
-                        }
-                }
-                Unit
-            }
-            if (!usbManager.hasPermission(sonyDev)) {
-                _state.update { it.withStatus("Allow USB access to continue…") }
-                host.requestUsbPermission(
-                    usbManager = usbManager,
-                    device = sonyDev,
-                    onGranted = runUsb,
-                    onDenied = { _state.update { it.withStatus("USB permission denied.", isError = true) } },
-                )
-                return
-            }
-            runUsb()
+                    }
+                },
+            )
         } else {
             lookJob?.cancel()
             lookJob = host.scope.launch {

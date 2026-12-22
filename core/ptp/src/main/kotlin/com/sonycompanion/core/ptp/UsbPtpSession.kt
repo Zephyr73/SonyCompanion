@@ -182,43 +182,18 @@ class UsbPtpSession(
                 MediaSessionSource.LegacyPtp(devInfo, handles)
             }
 
-            val endpoint = object : PtpEndpoint {
-                override val label: String = "USB(${device.productName ?: device.deviceName})"
-                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
-                    val res = executeCommand(usb, opCode, params, expectDataOut)
-                    return PtpResult(res.responseCode, res.data)
-                }
-
-                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
-                    sendCommandWithData(usb, opCode, params, payload)
-
-                override fun streamData(
-                    opCode: Short,
-                    params: IntArray,
-                    destination: OutputStream,
-                    onProgress: (Long) -> Unit,
-                ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
-
-                override fun setEventListener(listener: ((Int) -> Unit)?) {
-                    usb.eventListener = listener
-                    if (listener != null) {
-                        usb.startEventReaderIfSupported()
-                    }
-                }
-
-                override fun closeQuietly() {
+            val endpoint = createEndpoint(
+                usb = usb,
+                label = "USB(${device.productName ?: device.deviceName})",
+                onCloseQuietly = {
                     if (!supportsRemoteTransfer && devInfo?.supportsSonySdio == true) {
                         runCatching {
                             executeCommand(usb, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 0, 1), expectDataOut = false)
                         }
                     }
                     runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION) }
-                }
-
-                override fun close() {
-                    usb.close()
-                }
-            }
+                },
+            )
             return endpoint to source
         } catch (t: Throwable) {
             usb.close()
@@ -240,43 +215,53 @@ class UsbPtpSession(
                 devInfo = devInfo,
                 sdioVersion = sdioVersion,
             )
-            val endpoint = object : PtpEndpoint {
-                override val label: String = caps.transportLabel
-                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
-                    val res = executeCommand(usb, opCode, params, expectDataOut)
-                    return PtpResult(res.responseCode, res.data)
-                }
-
-                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
-                    sendCommandWithData(usb, opCode, params, payload)
-
-                override fun streamData(
-                    opCode: Short,
-                    params: IntArray,
-                    destination: OutputStream,
-                    onProgress: (Long) -> Unit,
-                ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
-
-                override fun setEventListener(listener: ((Int) -> Unit)?) {
-                    usb.eventListener = listener
-                    if (listener != null) {
-                        usb.startEventReaderIfSupported()
-                    }
-                }
-
-                override fun closeQuietly() {
+            val endpoint = createEndpoint(
+                usb = usb,
+                label = caps.transportLabel,
+                onCloseQuietly = {
                     runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
-                }
-
-                override fun close() {
-                    usb.close()
-                }
-            }
+                },
+            )
             return endpoint to caps
         } catch (t: Throwable) {
             runCatching { executeCommand(usb, PtpConstants.OP_CLOSE_SESSION, expectDataOut = false) }
             usb.close()
             throw t
+        }
+    }
+
+    private fun createEndpoint(
+        usb: OpenConnection,
+        label: String,
+        onCloseQuietly: () -> Unit,
+    ): PtpEndpoint = object : PtpEndpoint {
+        override val label: String = label
+        override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+            val res = executeCommand(usb, opCode, params, expectDataOut)
+            return PtpResult(res.responseCode, res.data)
+        }
+
+        override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+            sendCommandWithData(usb, opCode, params, payload)
+
+        override fun streamData(
+            opCode: Short,
+            params: IntArray,
+            destination: OutputStream,
+            onProgress: (Long) -> Unit,
+        ): Int = streamCommandData(usb, opCode, params, destination, onProgress)
+
+        override fun setEventListener(listener: ((Int) -> Unit)?) {
+            usb.eventListener = listener
+            if (listener != null) {
+                usb.startEventReaderIfSupported()
+            }
+        }
+
+        override fun closeQuietly() = onCloseQuietly()
+
+        override fun close() {
+            usb.close()
         }
     }
 
@@ -291,32 +276,35 @@ class UsbPtpSession(
             runCatchingCancellable {
                 openSonyUsb(device).use { usb ->
                     ensureSessionOpen(usb)
-                    val sb = StringBuilder()
                     val devInfo = fetchDeviceInfo(usb)
-                    sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
-                    sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
-
                     val s1 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
                     val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                    sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
 
                     var activeIds = ids1
+                    var s2Result: PtpResult? = null
                     if (devInfo?.supportsSonySdio == true) {
                         prepareSonyMediaMode(usb)
                         val s2 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                        s2Result = s2?.let { PtpResult(it.responseCode, it.data) }
                         val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                        sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
                         if (ids2.isNotEmpty()) activeIds = ids2
                     }
-                    if (activeIds.isNotEmpty()) {
-                        val handles = collectStorageHandles(usb, activeIds.first())
-                        sb.appendLine("Handles(0x%08X): count=${handles.size}".format(activeIds.first()))
-                        handles.lastOrNull()?.let { h ->
-                            val th = runCatching { executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(h)) }.getOrNull()
-                            sb.appendLine("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
+                    val extras = buildList {
+                        if (activeIds.isNotEmpty()) {
+                            val handles = collectStorageHandles(usb, activeIds.first())
+                            add("Handles(0x%08X): count=${handles.size}".format(activeIds.first()))
+                            handles.lastOrNull()?.let { h ->
+                                val th = runCatching { executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(h)) }.getOrNull()
+                                add("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
+                            }
                         }
                     }
-                    sb.toString().trim()
+                    SonySdioProtocol.formatContentsProtocolProbe(
+                        devInfo = devInfo,
+                        initialStorage = s1?.let { PtpResult(it.responseCode, it.data) },
+                        postSdioStorage = s2Result,
+                        extraLines = extras,
+                    )
                 }
             }
         }
@@ -339,14 +327,14 @@ class UsbPtpSession(
         if (ids.isNotEmpty()) return ids
 
         prepareSonyMediaMode(usb)
-        var lastCode = 0
-        for (attempt in 0 until 4) {
-            if (attempt > 0) Thread.sleep(250)
-            val retry = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-            lastCode = retry?.responseCode ?: -1
-            val retryIds = retry?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-            if (retryIds.isNotEmpty()) return retryIds
-        }
+        val (retryIds, lastCode) = SonySdioProtocol.pollStorageIdsWithRetry(
+            readStorageIds = {
+                runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                    ?.let { PtpResult(it.responseCode, it.data) }
+            },
+            maxAttempts = 4,
+        )
+        if (retryIds.isNotEmpty()) return retryIds
         val vendorOps = devInfo?.operationsSupported
             ?.filter { it >= 0x9000 }
             ?.sorted()

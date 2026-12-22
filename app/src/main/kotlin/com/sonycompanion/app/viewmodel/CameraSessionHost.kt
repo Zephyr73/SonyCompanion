@@ -1,5 +1,6 @@
 package com.sonycompanion.app.viewmodel
 
+import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
@@ -54,6 +55,37 @@ internal interface CameraSessionHost {
         onGranted: (() -> Unit)? = null,
         onDenied: (() -> Unit)? = null,
     )
+
+    /**
+     * Refreshes attached USB state, verifies a Sony device is present, and requests runtime
+     * permission when needed before invoking [onReady].
+     */
+    fun withUsbDevice(
+        noDeviceMessage: String,
+        onUnavailable: (String) -> Unit,
+        onRequestingPermission: () -> Unit = {},
+        onPermissionDenied: () -> Unit = { onUnavailable("USB permission denied.") },
+        onReady: (UsbDevice) -> Unit,
+    ) {
+        refreshUsbDeviceState()
+        val sonyDev = usbProbe.findFirstSonyDevice()
+        if (sonyDev == null) {
+            onUnavailable(noDeviceMessage)
+            return
+        }
+        val usbManager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+        if (!usbManager.hasPermission(sonyDev)) {
+            onRequestingPermission()
+            requestUsbPermission(
+                usbManager = usbManager,
+                device = sonyDev,
+                onGranted = { onReady(sonyDev) },
+                onDenied = onPermissionDenied,
+            )
+            return
+        }
+        onReady(sonyDev)
+    }
     suspend fun resolveWifiPtpConfig(settings: TransferSettings, onProgress: (String) -> Unit = {}): WifiPtpConfig
     fun invalidateResolvedWifiHost()
 

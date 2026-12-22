@@ -71,6 +71,41 @@ internal object SonySdioProtocol {
         return "SDIO(0x%04X,0x%04X,ext=0x%04X,0x%04X) 0x9212=(0x%04X/0x%04X)".format(c1, c2, ext, c3, ct2, ct1)
     }
 
+    fun pollStorageIdsWithRetry(
+        readStorageIds: () -> PtpResult?,
+        maxAttempts: Int = 5,
+        retryDelayMs: Long = 250L,
+    ): Pair<List<Int>, Int> {
+        var lastCode = 0
+        for (attempt in 0 until maxAttempts) {
+            if (attempt > 0) Thread.sleep(retryDelayMs)
+            val retry = readStorageIds()
+            lastCode = retry?.responseCode ?: -1
+            val retryIds = retry?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            if (retryIds.isNotEmpty()) return retryIds to lastCode
+        }
+        return emptyList<Int>() to lastCode
+    }
+
+    fun formatContentsProtocolProbe(
+        devInfo: PtpDeviceInfo?,
+        initialStorage: PtpResult?,
+        postSdioStorage: PtpResult?,
+        extraLines: List<String> = emptyList(),
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
+        sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
+        val ids1 = initialStorage?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+        sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(initialStorage?.responseCode ?: 0))
+        extraLines.forEach { sb.appendLine(it) }
+        if (postSdioStorage != null) {
+            val ids2 = postSdioStorage.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(postSdioStorage.responseCode))
+        }
+        return sb.toString().trim()
+    }
+
     fun createRemoteTransport(
         transportName: String,
         ensureSessionOpen: () -> Unit,

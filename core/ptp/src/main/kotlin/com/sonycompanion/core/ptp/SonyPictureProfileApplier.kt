@@ -13,84 +13,6 @@ import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 import java.util.UUID
 
-enum class PictureProfileBlockerCode {
-    RECORDING_ACTIVE,
-    AUTO_SHOOTING_MODE,
-    SCENE_SELECTION_MODE,
-    PPLUT_REQUIRES_MOVIE_MODE,
-    PROP_NOT_EXPOSED,
-    PICTURE_PROFILE_ACTIVE,
-    HLG_STILL_ACTIVE,
-    LOG_SHOOTING_ACTIVE,
-    PROP_DISABLED_OR_LOCKED,
-    SLOT_NOT_AVAILABLE,
-    WRITE_REJECTED,
-    VALUE_DID_NOT_APPLY,
-}
-
-/**
- * Structured plain-language explanation returned whenever the camera cannot change Picture Profile
- * or Creative Look. Technical diagnostics remain separated in [rawDetail].
- */
-data class PictureProfileBlocker(
-    val code: PictureProfileBlockerCode,
-    val title: String,
-    val message: String,
-    val fixHint: String,
-    val rawDetail: String = "",
-    val canDisableHlgStill: Boolean = false,
-    val canDisablePictureProfile: Boolean = false,
-    val activeSlotCode: String? = null,
-    val supportedSlots: List<PictureProfileSlot> = emptyList(),
-) {
-    fun toSummary(): String = "$title — $message"
-}
-
-/**
- * Snapshot of the connected camera's live Picture Profile & Creative Look readiness, active mode,
- * and supported slot list so the UI can warn cleanly before applying or editing.
- */
-data class PictureProfileCameraReadiness(
-    val modeLabel: String,
-    val isMovieOrSnq: Boolean,
-    val activeSlot: PictureProfileSlot?,
-    val supportedSlots: List<PictureProfileSlot>,
-    val ppWritable: Boolean,
-    val globalBlocker: PictureProfileBlocker?,
-    val lookWritable: Boolean = true,
-    val lookBlocker: PictureProfileBlocker? = null,
-    val checkedAtEpochMs: Long = System.currentTimeMillis(),
-) {
-    fun blockerFor(slot: PictureProfileSlot): PictureProfileBlocker? {
-        if (globalBlocker != null) return globalBlocker
-        if (slot.requiresMovieOrSnq && !isMovieOrSnq) {
-            return PictureProfileBlocker(
-                code = PictureProfileBlockerCode.PPLUT_REQUIRES_MOVIE_MODE,
-                title = "${slot.code} Needs Movie or S&Q",
-                message = "User LUT profiles are only available in Movie or S&Q mode.",
-                fixHint = "Switch your camera to Movie or S&Q mode, then try again.",
-                supportedSlots = supportedSlots,
-            )
-        }
-        if (supportedSlots.isNotEmpty() && slot !in supportedSlots) {
-            val enumSummary = supportedSlots.filter { it != PictureProfileSlot.OFF }.joinToString(", ") { it.code }
-            return PictureProfileBlocker(
-                code = PictureProfileBlockerCode.SLOT_NOT_AVAILABLE,
-                title = "${slot.code} Isn't Available",
-                message = "Your camera doesn't offer ${slot.code} right now.",
-                fixHint = buildString {
-                    if (slot.isLogPreset) {
-                        append("Cameras like the ILCE-6700 use Log Shooting instead of PP7–PP9. ")
-                    }
-                    append("Pick one of: $enumSummary.")
-                },
-                supportedSlots = supportedSlots,
-            )
-        }
-        return null
-    }
-}
-
 data class ApplyPictureProfileResult(
     val updatedCount: Int,
     val unchangedCount: Int,
@@ -115,131 +37,18 @@ object SonyPictureProfileApplier {
     private const val GAMMA_SETTLE_MS = 80L
     private const val MODE_SETTLE_MS = 60L
     private const val PARAM_STEP_MS = 20L
-    private const val HLG_SETTLE_MS = 120L
 
     /**
      * Queries the connected camera's live Picture Profile readiness, active mode, and supported slots.
      */
-    fun inspectReadiness(transport: SonyRemoteTransport): PictureProfileCameraReadiness {
-        return try {
-            transport.openSdioSession()
-            inspectReadiness(transport.fetchAllExtProps())
-        } finally {
-            transport.closeSessionQuietly()
-        }
-    }
+    fun inspectReadiness(transport: SonyRemoteTransport): PictureProfileCameraReadiness =
+        SonyCameraColorGuard.inspectReadiness(transport)
 
     /**
      * Builds a [PictureProfileCameraReadiness] snapshot from an already-fetched `0x9209` descriptor list.
      */
-    fun inspectReadiness(props: List<SonyExtPropDesc>): PictureProfileCameraReadiness {
-        val byCode = props.associateBy { it.propCode }
-        val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]
-        val expProgRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]?.currentValue
-        val expModeRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]?.currentValue
-        val primaryModeRaw = expProgRaw ?: expModeRaw
-        val modeLabel = primaryModeRaw?.let { SonyRemotePropCodec.formatExposureMode(it) } ?: "Unknown"
-        val isMovieOrSnq = listOfNotNull(expProgRaw, expModeRaw).any { SonyRemotePropCodec.isMovieMode(it) }
-        val supportedSlots = ppDesc?.enumValues
-            ?.mapNotNull { PictureProfileSlot.fromConfirmedCode(it) }
-            .orEmpty()
-        val globalBlocker = evaluateGlobalAvailability(props)
-        val lookBlocker = SonyCreativeLookApplier.evaluateAvailability(props)
-        return PictureProfileCameraReadiness(
-            modeLabel = modeLabel,
-            isMovieOrSnq = isMovieOrSnq,
-            activeSlot = PictureProfileSlot.fromConfirmedCode(ppDesc?.currentValue),
-            supportedSlots = supportedSlots,
-            ppWritable = ppDesc?.isWritable == true && globalBlocker == null,
-            globalBlocker = globalBlocker,
-            lookWritable = lookBlocker == null,
-            lookBlocker = lookBlocker,
-        )
-    }
-
-    /**
-     * Evaluates shared camera blockers (recording active, Auto mode, Scene Selection) reused by
-     * both Picture Profile and Creative Look appliers.
-     */
-    internal fun evaluateSharedCameraBlockers(props: List<SonyExtPropDesc>): PictureProfileBlocker? {
-        val byCode = props.associateBy { it.propCode }
-        val expProgRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]?.currentValue
-        val expModeRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]?.currentValue
-        val primaryModeRaw = expProgRaw ?: expModeRaw
-        val recStateDesc = byCode[PtpConstants.DPC_SONY_RECORDING_STATE]
-        val rawContext = buildRawContext(props.size, byCode)
-
-        return when {
-            SonyRemotePropCodec.isRecordingActive(recStateDesc) -> PictureProfileBlocker(
-                code = PictureProfileBlockerCode.RECORDING_ACTIVE,
-                title = "Camera Is Recording",
-                message = "Stop video recording before changing looks or profiles.",
-                fixHint = "Stop recording on your camera, then tap Retry.",
-                rawDetail = rawContext,
-            )
-            primaryModeRaw != null && SonyRemotePropCodec.isAutoExposureMode(primaryModeRaw) -> {
-                val modeLabel = SonyRemotePropCodec.formatExposureMode(primaryModeRaw)
-                PictureProfileBlocker(
-                    code = PictureProfileBlockerCode.AUTO_SHOOTING_MODE,
-                    title = "Switch Out of $modeLabel Mode",
-                    message = "Looks and Picture Profiles can't be changed in $modeLabel mode.",
-                    fixHint = "Turn the mode dial to P, A, S, M, Movie, or S&Q.",
-                    rawDetail = rawContext,
-                )
-            }
-            primaryModeRaw != null && SonyRemotePropCodec.isSceneSelectionMode(primaryModeRaw) -> {
-                val modeLabel = SonyRemotePropCodec.formatExposureMode(primaryModeRaw)
-                PictureProfileBlocker(
-                    code = PictureProfileBlockerCode.SCENE_SELECTION_MODE,
-                    title = "Switch Out of Scene Mode",
-                    message = "Looks and Picture Profiles can't be changed in $modeLabel mode.",
-                    fixHint = "Turn the mode dial to P, A, S, M, Movie, or S&Q.",
-                    rawDetail = rawContext,
-                )
-            }
-            else -> null
-        }
-    }
-
-    /**
-     * Checks whether HLG Still Image or Log Shooting Setting is currently locking color controls.
-     */
-    internal fun detectHlgOrLogLock(
-        byCode: Map<Int, SonyExtPropDesc>,
-        rawContext: String,
-    ): PictureProfileBlocker? {
-        val hlgDesc = byCode[PtpConstants.DPC_SONY_HLG_STILL_IMAGE]
-        if (hlgDesc != null &&
-            hlgDesc.isEnabled != PtpConstants.PROP_ENABLE_FALSE &&
-            hlgDesc.currentValue == PtpConstants.HLG_STILL_ON
-        ) {
-            return PictureProfileBlocker(
-                code = PictureProfileBlockerCode.HLG_STILL_ACTIVE,
-                title = "HLG Still Image Is On",
-                message = "Turn off HLG Still Image to use Creative Looks or Picture Profiles.",
-                fixHint = if (hlgDesc.isWritable) {
-                    "Tap 'Turn Off HLG & Apply', or switch it off in Shooting → Image Quality/Rec → HLG Still Image."
-                } else {
-                    "On your camera: Menu → Shooting → Image Quality/Rec → HLG Still Image → Off."
-                },
-                rawDetail = rawContext,
-                canDisableHlgStill = hlgDesc.isWritable,
-            )
-        }
-
-        val logLutActive = byCode[PtpConstants.DPC_SONY_LOG_SELECT_LUT]?.isEnabled == PtpConstants.PROP_ENABLE_TRUE
-        val logSubActive = byCode[PtpConstants.DPC_SONY_LOG_SHOOTING_SUB]?.isEnabled == PtpConstants.PROP_ENABLE_TRUE
-        if (logLutActive || logSubActive) {
-            return PictureProfileBlocker(
-                code = PictureProfileBlockerCode.LOG_SHOOTING_ACTIVE,
-                title = "Log Shooting Is On",
-                message = "Log Shooting locks Creative Looks and Picture Profiles.",
-                fixHint = "On your camera: Menu → Shooting → Image Quality/Rec → Log Shooting Setting → Off.",
-                rawDetail = rawContext,
-            )
-        }
-        return null
-    }
+    fun inspectReadiness(props: List<SonyExtPropDesc>): PictureProfileCameraReadiness =
+        SonyCameraColorGuard.inspectReadiness(props)
 
     /**
      * Evaluates all known camera-side conditions that prevent changing Picture Profile to [targetSlot].
@@ -249,7 +58,7 @@ object SonyPictureProfileApplier {
         props: List<SonyExtPropDesc>,
         targetSlot: PictureProfileSlot,
     ): PictureProfileBlocker? {
-        evaluateGlobalAvailability(props)?.let { return it }
+        SonyCameraColorGuard.evaluatePictureProfileGlobalAvailability(props)?.let { return it }
 
         val byCode = props.associateBy { it.propCode }
         val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE] ?: return null
@@ -257,7 +66,7 @@ object SonyPictureProfileApplier {
         val expModeRaw = byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]?.currentValue
         val modeCandidates = listOfNotNull(expProgRaw, expModeRaw)
         val isMovieOrSnq = modeCandidates.any { SonyRemotePropCodec.isMovieMode(it) }
-        val rawContext = buildRawContext(props.size, byCode)
+        val rawContext = SonyCameraColorGuard.buildRawContext(props.size, byCode)
         val supportedSlots = ppDesc.enumValues.mapNotNull { PictureProfileSlot.fromConfirmedCode(it) }
 
         if (targetSlot.requiresMovieOrSnq && modeCandidates.isNotEmpty() && !isMovieOrSnq) {
@@ -274,73 +83,6 @@ object SonyPictureProfileApplier {
             return buildUnavailableSlotBlocker(ppDesc, targetSlot, rawContext, supportedSlots)
         }
         return null
-    }
-
-    private fun evaluateGlobalAvailability(props: List<SonyExtPropDesc>): PictureProfileBlocker? {
-        evaluateSharedCameraBlockers(props)?.let { return it }
-        val byCode = props.associateBy { it.propCode }
-        val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]
-        val rawContext = buildRawContext(props.size, byCode)
-
-        return when {
-            ppDesc == null -> PictureProfileBlocker(
-                code = PictureProfileBlockerCode.PROP_NOT_EXPOSED,
-                title = "Picture Profile Unavailable",
-                message = "Your camera isn't exposing Picture Profile controls right now.",
-                fixHint = "Turn on PC Remote, exit Playback or menus, and make sure you're in P, A, S, M, or Movie mode.",
-                rawDetail = rawContext,
-            )
-            !ppDesc.isWritable -> buildLockedBlocker(ppDesc, byCode, rawContext)
-            else -> null
-        }
-    }
-
-    internal fun buildRawContext(
-        propCount: Int,
-        byCode: Map<Int, SonyExtPropDesc>,
-    ): String = buildString {
-        append("props=$propCount")
-        byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]?.let {
-            append(
-                " 0xD23F(gs=${it.getSet},en=${it.isEnabled}," +
-                    "cur=${it.currentValue?.let { v -> "0x%02X".format(v) } ?: "null"}," +
-                    "enums=${it.enumValues.size})",
-            )
-        }
-        byCode[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]?.currentValue?.let {
-            append(" prog=${SonyRemotePropCodec.formatExposureMode(it)}(0x%08X)".format(it))
-        }
-        byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]?.currentValue?.let {
-            append(" mode=${SonyRemotePropCodec.formatExposureMode(it)}(0x%04X)".format(it and 0xFFFFL))
-        }
-        byCode[PtpConstants.DPC_SONY_RECORDING_STATE]?.let {
-            append(" rec=${it.currentValue}(enums=${it.enumValues})")
-        }
-        byCode[PtpConstants.DPC_SONY_HLG_STILL_IMAGE]?.let {
-            append(" hlg(en=${it.isEnabled},cur=${it.currentValue})")
-        }
-        byCode[PtpConstants.DPC_SONY_LOG_SHOOTING_SUB]?.let {
-            append(" log(en=${it.isEnabled},cur=${it.currentValue})")
-        }
-        byCode[PtpConstants.DPC_SONY_LOG_SELECT_LUT]?.let {
-            append(" lutSel(en=${it.isEnabled})")
-        }
-        byCode[PtpConstants.DPC_SONY_CREATIVE_LOOK]?.let { append(" cl(en=${it.isEnabled})") }
-    }
-
-    private fun buildLockedBlocker(
-        ppDesc: SonyExtPropDesc,
-        byCode: Map<Int, SonyExtPropDesc>,
-        rawContext: String,
-    ): PictureProfileBlocker {
-        detectHlgOrLogLock(byCode, rawContext)?.let { return it }
-        return PictureProfileBlocker(
-            code = PictureProfileBlockerCode.PROP_DISABLED_OR_LOCKED,
-            title = "Picture Profile Is Locked",
-            message = "Your camera isn't letting Picture Profile change right now.",
-            fixHint = "Exit Playback or camera menus, wait for saving to finish, and make sure Log Shooting and HLG Still Image are Off.",
-            rawDetail = "$rawContext lock(gs=${ppDesc.getSet},en=${ppDesc.isEnabled})",
-        )
     }
 
     private fun buildUnavailableSlotBlocker(
@@ -394,39 +136,29 @@ object SonyPictureProfileApplier {
     ): ApplyPictureProfileResult {
         return try {
             transport.openSdioSession()
-            val props = transport.fetchAllExtProps()
-            val hlgDesc = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_HLG_STILL_IMAGE }
-            if (hlgDesc != null && hlgDesc.isWritable && hlgDesc.currentValue == PtpConstants.HLG_STILL_ON) {
-                val resp = transport.setExtPropValue(
-                    hlgDesc.propCode,
-                    hlgDesc.dataType,
-                    PtpConstants.HLG_STILL_OFF,
+            val unlock = SonyCameraColorGuard.disableHlgStillInOpenSession(
+                transport = transport,
+                initialProps = transport.fetchAllExtProps(),
+                failureTitle = "Failed to Turn Off HLG Still Image",
+                failureMessage = { resp ->
+                    "Camera returned PTP 0x%04X (%s) when turning off HLG Still Image.".format(
+                        resp and 0xFFFF,
+                        describePtpResponse(resp),
+                    )
+                },
+                settleDelay = settleDelay,
+            )
+            when (unlock) {
+                is GuardUnlockResult.Blocked -> ApplyPictureProfileResult(
+                    updatedCount = 0,
+                    unchangedCount = 0,
+                    failedDetails = listOf(unlock.blocker.title),
+                    summary = unlock.blocker.toSummary(),
+                    blocker = unlock.blocker,
+                    readiness = SonyCameraColorGuard.inspectReadiness(unlock.props),
                 )
-                if (resp != PtpConstants.RESP_OK) {
-                    val readiness = inspectReadiness(props)
-                    val blocker = PictureProfileBlocker(
-                        code = PictureProfileBlockerCode.HLG_STILL_ACTIVE,
-                        title = "Failed to Turn Off HLG Still Image",
-                        message = "Camera returned PTP 0x%04X (%s) when turning off HLG Still Image.".format(
-                            resp and 0xFFFF,
-                            describePtpResponse(resp),
-                        ),
-                        fixHint = "On the camera: Menu → Shooting → Image Quality/Rec → HLG Still Image → Off.",
-                        rawDetail = "0xD15D resp=0x%04X".format(resp and 0xFFFF),
-                        canDisableHlgStill = false,
-                    )
-                    return ApplyPictureProfileResult(
-                        updatedCount = 0,
-                        unchangedCount = 0,
-                        failedDetails = listOf(blocker.title),
-                        summary = blocker.toSummary(),
-                        blocker = blocker,
-                        readiness = readiness,
-                    )
-                }
-                settleDelay(HLG_SETTLE_MS)
+                is GuardUnlockResult.Ready -> applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay, unlock.props)
             }
-            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -437,9 +169,10 @@ object SonyPictureProfileApplier {
         preset: PictureProfilePreset,
         capturePrevious: Boolean,
         settleDelay: (Long) -> Unit,
+        preloadedProps: List<SonyExtPropDesc>? = null,
     ): ApplyPictureProfileResult {
         val clean = preset.clamped()
-        var props = transport.fetchAllExtProps()
+        var props = preloadedProps ?: transport.fetchAllExtProps()
         val readiness = inspectReadiness(props)
 
         val blocker = evaluateAvailability(props, clean.slot)
@@ -754,46 +487,10 @@ object SonyPictureProfileApplier {
      * Formats the complete `0x9209` property stream for USB/Wi-Fi diagnostics so unknown Picture Profile
      * sub-parameters, Log Shooting flags, and HLG Still flags can be mapped by diffing live dumps.
      */
-    fun formatFullPropDump(props: List<SonyExtPropDesc>): String {
-        val byCode = props.associateBy { it.propCode }
-        val sb = StringBuilder()
-        sb.appendLine("Parsed ${props.size} Sony extended properties (0x9209).")
+    fun formatFullPropDump(props: List<SonyExtPropDesc>): String =
+        SonyPropDumpFormatter.formatFullPropDump(props) { evaluateAvailability(it, PictureProfileSlot.PP11) }
 
-        val ppDesc = byCode[PtpConstants.DPC_SONY_PICTURE_PROFILE]
-        val expMode = byCode[PtpConstants.DPC_SONY_EXPOSURE_MODE]
-        val expProg = byCode[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
-        val recState = byCode[PtpConstants.DPC_SONY_RECORDING_STATE]
-        val creativeLook = byCode[PtpConstants.DPC_SONY_CREATIVE_LOOK]
-
-        sb.appendLine("--- Picture Profile Readiness ---")
-        sb.appendLine("  0xD23F PP: ${ppDesc?.let { formatDescLine(it, includeEnums = true) } ?: "<not found>"}")
-        sb.appendLine("  Mode (0xD201): ${expMode?.let { "${SonyRemotePropCodec.formatExposureMode(it.currentValue ?: 0L)} (${formatDescLine(it, includeEnums = false)})" } ?: "<not found>"}")
-        sb.appendLine("  Program (0x500E): ${expProg?.let { "${SonyRemotePropCodec.formatExposureMode(it.currentValue ?: 0L)} (${formatDescLine(it, includeEnums = false)})" } ?: "<not found>"}")
-        sb.appendLine("  RecState (0xD21F): ${recState?.let { formatDescLine(it, includeEnums = false) } ?: "<not found>"}")
-        sb.appendLine("  CreativeLook (0xD0FA): ${creativeLook?.let { formatDescLine(it, includeEnums = false) } ?: "<not found>"}")
-        val sampleBlocker = evaluateAvailability(props, PictureProfileSlot.PP11)
-        sb.appendLine("  PP11 Ready: ${if (sampleBlocker == null) "YES" else "BLOCKED (${sampleBlocker.code}: ${sampleBlocker.title})"}")
-
-        sb.appendLine("--- All Properties (sorted by code) ---")
-        props.sortedBy { it.propCode }.forEach { desc ->
-            sb.appendLine("  ${formatDescLine(desc, includeEnums = true)}")
-        }
-        return sb.toString().trim()
-    }
-
-    fun describePtpResponse(code: Int): String = when (code and 0xFFFF) {
-        PtpConstants.RESP_OK -> "OK"
-        PtpConstants.RESP_GENERAL_ERROR -> "General Error"
-        PtpConstants.RESP_SESSION_NOT_OPEN -> "Session Not Open"
-        PtpConstants.RESP_OPERATION_NOT_SUPPORTED -> "Operation Not Supported"
-        PtpConstants.RESP_DEVICE_PROP_NOT_SUPPORTED -> "Property Not Supported"
-        PtpConstants.RESP_ACCESS_DENIED -> "Access Denied"
-        PtpConstants.RESP_DEVICE_BUSY -> "Device Busy"
-        PtpConstants.RESP_INVALID_DEVICE_PROP_FORMAT -> "Invalid Property Format"
-        PtpConstants.RESP_INVALID_DEVICE_PROP_VALUE -> "Invalid Property Value"
-        PtpConstants.RESP_INVALID_PARAMETER -> "Invalid Parameter"
-        else -> "Unknown PTP Error"
-    }
+    fun describePtpResponse(code: Int): String = SonyCameraColorGuard.describePtpResponse(code)
 
     internal fun resolveTargetWireCode(desc: SonyExtPropDesc, slot: PictureProfileSlot): Long? {
         val target = slot.sdkCode.toLong()
@@ -938,40 +635,5 @@ object SonyPictureProfileApplier {
     private fun formatSlotValue(raw: Long): String {
         val known = PictureProfileSlot.fromConfirmedCode(raw)
         return if (known != null) known.code else "0x%02X".format(raw)
-    }
-
-    private fun formatDescLine(desc: SonyExtPropDesc, includeEnums: Boolean): String {
-        val cur = desc.currentValue?.let { v ->
-            if (desc.dataType == SonyExtPropParser.DTC_INT8 || desc.dataType == SonyExtPropParser.DTC_INT16 || desc.dataType == SonyExtPropParser.DTC_INT32) {
-                v.toString()
-            } else {
-                "$v (0x%X)".format(v)
-            }
-        } ?: "null"
-        val rangePart = if (desc.minValue != null || desc.maxValue != null) {
-            " range=[${desc.minValue}..${desc.maxValue} step=${desc.stepValue}]"
-        } else {
-            ""
-        }
-        val arrayPart = if (desc.arrayValues.isNotEmpty()) {
-            " arr=[${desc.arrayValues.take(16).joinToString(",")}${if (desc.arrayValues.size > 16) ",..." else ""}]"
-        } else {
-            ""
-        }
-        val enumPart = if (includeEnums && desc.enumValues.isNotEmpty()) {
-            " enum(${desc.enumValues.size})=[${desc.enumValues.take(24).joinToString(",") { "0x%X".format(it) }}${if (desc.enumValues.size > 24) ",..." else ""}]"
-        } else {
-            ""
-        }
-        return "0x%04X t=0x%04X gs=%d en=%d cur=%s%s%s%s".format(
-            desc.propCode,
-            desc.dataType,
-            desc.getSet,
-            desc.isEnabled,
-            cur,
-            rangePart,
-            arrayPart,
-            enumPart,
-        )
     }
 }

@@ -153,41 +153,16 @@ class PtpIpSession internal constructor(
                 MediaSessionSource.LegacyPtp(devInfo, handles)
             }
 
-            val endpoint = object : PtpEndpoint {
-                override val label: String = "Wi-Fi(${config.host})"
-                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
-                    val res = executeCommand(ip, opCode, params)
-                    return PtpResult(res.responseCode, res.data)
-                }
-
-                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
-                    sendCommandWithData(ip, opCode, params, payload)
-
-                override fun streamData(
-                    opCode: Short,
-                    params: IntArray,
-                    destination: OutputStream,
-                    onProgress: (Long) -> Unit,
-                ): Int = streamCommandData(ip, opCode, params, destination, onProgress)
-
-                override fun setEventListener(listener: ((Int) -> Unit)?) {
-                    ip.eventListener = listener
-                }
-
-                override fun closeQuietly() {
+            val endpoint = createEndpoint(
+                ip = ip,
+                label = "Wi-Fi(${config.host})",
+                onCloseQuietly = {
                     if (!supportsRemoteTransfer) {
                         runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 0, 1)) }
                     }
                     runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
-                }
-
-                override fun close() {
-                    if (activeConnection === ip) {
-                        activeConnection = null
-                    }
-                    ip.close()
-                }
-            }
+                },
+            )
             return endpoint to source
         } catch (t: Throwable) {
             if (activeConnection === ip) {
@@ -217,38 +192,11 @@ class PtpIpSession internal constructor(
                 devInfo = devInfo,
                 sdioVersion = sdioVersion,
             )
-            val endpoint = object : PtpEndpoint {
-                override val label: String = caps.transportLabel
-                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
-                    val res = executeCommand(ip, opCode, params)
-                    return PtpResult(res.responseCode, res.data)
-                }
-
-                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
-                    sendCommandWithData(ip, opCode, params, payload)
-
-                override fun streamData(
-                    opCode: Short,
-                    params: IntArray,
-                    destination: OutputStream,
-                    onProgress: (Long) -> Unit,
-                ): Int = streamCommandData(ip, opCode, params, destination, onProgress)
-
-                override fun setEventListener(listener: ((Int) -> Unit)?) {
-                    ip.eventListener = listener
-                }
-
-                override fun closeQuietly() {
-                    runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
-                }
-
-                override fun close() {
-                    if (activeConnection === ip) {
-                        activeConnection = null
-                    }
-                    ip.close()
-                }
-            }
+            val endpoint = createEndpoint(
+                ip = ip,
+                label = caps.transportLabel,
+                onCloseQuietly = { runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) } },
+            )
             return endpoint to caps
         } catch (t: Throwable) {
             if (activeConnection === ip) {
@@ -257,6 +205,41 @@ class PtpIpSession internal constructor(
             runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
             ip.close()
             throw t
+        }
+    }
+
+    private fun createEndpoint(
+        ip: OpenIpConnection,
+        label: String,
+        onCloseQuietly: () -> Unit,
+    ): PtpEndpoint = object : PtpEndpoint {
+        override val label: String = label
+        override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+            val res = executeCommand(ip, opCode, params)
+            return PtpResult(res.responseCode, res.data)
+        }
+
+        override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+            sendCommandWithData(ip, opCode, params, payload)
+
+        override fun streamData(
+            opCode: Short,
+            params: IntArray,
+            destination: OutputStream,
+            onProgress: (Long) -> Unit,
+        ): Int = streamCommandData(ip, opCode, params, destination, onProgress)
+
+        override fun setEventListener(listener: ((Int) -> Unit)?) {
+            ip.eventListener = listener
+        }
+
+        override fun closeQuietly() = onCloseQuietly()
+
+        override fun close() {
+            if (activeConnection === ip) {
+                activeConnection = null
+            }
+            ip.close()
         }
     }
 
@@ -270,24 +253,19 @@ class PtpIpSession internal constructor(
                     activeConnection = ip
                     try {
                         ensureSessionOpen(ip)
-                        val sb = StringBuilder()
                         val devInfo = runCatching {
                             executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
                         }.getOrNull()
-                        sb.appendLine("Model: ${devInfo?.model ?: "?"} | SDIO=${devInfo?.supportsSonySdio} | PartialObj=${devInfo?.supportsPartialObject}")
-                        sb.appendLine("Ops(${devInfo?.operationsSupported?.size ?: 0}): ${devInfo?.operationsSupported?.sorted()?.joinToString { "0x%04X".format(it) } ?: "none"}")
-
                         val s1 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                        val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                        sb.appendLine("Initial GetStorageIDs: code=0x%04X ids=${ids1.map { "0x%08X".format(it) }}".format(s1?.responseCode ?: 0))
-
                         trySonySdioHandshake(ip)
                         val ct1 = runCatching { executeCommand(ip, PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0)) }.getOrNull()
-                        sb.appendLine("0x9212(2,1,0): code=0x%04X".format(ct1?.responseCode ?: 0))
                         val s2 = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                        val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                        sb.appendLine("Post-SDIO GetStorageIDs: code=0x%04X ids=${ids2.map { "0x%08X".format(it) }}".format(s2?.responseCode ?: 0))
-                        sb.toString().trim()
+                        SonySdioProtocol.formatContentsProtocolProbe(
+                            devInfo = devInfo,
+                            initialStorage = s1?.let { PtpResult(it.responseCode, it.data) },
+                            postSdioStorage = s2?.let { PtpResult(it.responseCode, it.data) },
+                            extraLines = listOf("0x9212(2,1,0): code=0x%04X".format(ct1?.responseCode ?: 0)),
+                        )
                     } finally {
                         closeMediaSessionQuietly(ip)
                     }
@@ -373,14 +351,14 @@ class PtpIpSession internal constructor(
 
         // Activate Sony SDIO + ContentsTransferMode (0x9212) and poll briefly for storage readiness.
         val diag = prepareSonyMediaMode(ip)
-        var lastCode = 0
-        for (attempt in 0 until 8) {
-            if (attempt > 0) Thread.sleep(250)
-            val retry = runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-            lastCode = retry?.responseCode ?: -1
-            val retryIds = retry?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-            if (retryIds.isNotEmpty()) return retryIds
-        }
+        val (retryIds, lastCode) = SonySdioProtocol.pollStorageIdsWithRetry(
+            readStorageIds = {
+                runCatching { executeCommand(ip, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
+                    ?.let { PtpResult(it.responseCode, it.data) }
+            },
+            maxAttempts = 8,
+        )
+        if (retryIds.isNotEmpty()) return retryIds
 
         val vendorOps = devInfo?.operationsSupported
             ?.filter { it >= 0x9000 }

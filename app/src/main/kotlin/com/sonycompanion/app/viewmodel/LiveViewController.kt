@@ -326,52 +326,36 @@ internal class LiveViewController(
     fun connectOverUsb() {
         manuallyPausedOnTab = false
         host.closeMediaSessionIfOpen()
-        host.refreshUsbDeviceState()
-        val sonyDev = host.usbProbe.findFirstSonyDevice()
-        if (sonyDev == null) {
-            _state.update {
-                it.copy(
-                    errorText = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.",
-                    statusText = "No Sony USB device found.",
-                )
-            }
-            return
-        }
-        val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!usbManager.hasPermission(sonyDev)) {
-            _state.update { it.copy(statusText = "Waiting for USB permission…") }
-            host.requestUsbPermission(
-                usbManager = usbManager,
-                device = sonyDev,
-                onGranted = { connectOverUsb() },
-                onDenied = {
+        host.withUsbDevice(
+            noDeviceMessage = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.",
+            onUnavailable = { msg ->
+                _state.update { it.copy(errorText = msg, statusText = "No Sony USB device found.") }
+            },
+            onRequestingPermission = {
+                _state.update { it.copy(statusText = "Waiting for USB permission…") }
+            },
+            onPermissionDenied = {
+                _state.update { it.copy(errorText = "USB permission denied.", statusText = "USB permission denied.") }
+            },
+            onReady = { sonyDev ->
+                connectJob?.cancel()
+                connectJob = host.scope.launch {
+                    host.closeMediaSessionAndWait()
                     _state.update {
                         it.copy(
-                            errorText = "USB permission denied.",
-                            statusText = "USB permission denied.",
+                            isBusy = true,
+                            errorText = null,
+                            statusText = "Opening USB-C PC Remote session…",
                         )
                     }
-                },
-            )
-            return
-        }
-
-        connectJob?.cancel()
-        connectJob = host.scope.launch {
-            host.closeMediaSessionAndWait()
-            _state.update {
-                it.copy(
-                    isBusy = true,
-                    errorText = null,
-                    statusText = "Opening USB-C PC Remote session…",
-                )
-            }
-            val connectResult = remoteSession.connect { host.usbSession.openRemoteEndpoint(sonyDev) }
-            if (connectResult.isSuccess) {
-                remoteSession.startLiveView()
-            }
-            _state.update { it.copy(isBusy = false) }
-        }
+                    val connectResult = remoteSession.connect { host.usbSession.openRemoteEndpoint(sonyDev) }
+                    if (connectResult.isSuccess) {
+                        remoteSession.startLiveView()
+                    }
+                    _state.update { it.copy(isBusy = false) }
+                }
+            },
+        )
     }
 
     fun disconnect() {

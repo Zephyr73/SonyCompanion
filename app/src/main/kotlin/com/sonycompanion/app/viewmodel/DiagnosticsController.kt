@@ -1,7 +1,5 @@
 package com.sonycompanion.app.viewmodel
 
-import android.content.Context
-import android.hardware.usb.UsbManager
 import com.sonycompanion.app.BuildConfig
 import com.sonycompanion.app.DiagnosticsCategory
 import com.sonycompanion.app.DiagnosticsUiState
@@ -136,19 +134,18 @@ internal class DiagnosticsController(
         host.refreshUsbDeviceState()
         val report = host.usbProbe.inspectConnectedDevices()
         appendUsbLog(report.diagnosticLog, title = "Inspect USB")
-
-        val sonyDev = host.usbProbe.findFirstSonyDevice() ?: return
-        val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!usbManager.hasPermission(sonyDev)) {
-            host.requestUsbPermission(usbManager, sonyDev)
-        }
+        host.withUsbDevice(
+            noDeviceMessage = "",
+            onUnavailable = {},
+            onPermissionDenied = {},
+            onReady = {},
+        )
     }
 
     fun queryUsbPtpDeviceInfo() {
         runUsbDiagnosticProbe(
             title = "Query USB PTP",
             startMessage = "Sending PTP GetDeviceInfo (0x1001)…",
-            onRetryAfterPermission = ::queryUsbPtpDeviceInfo,
         ) { sonyDev ->
             host.usbProbe.queryPtpDeviceInfo(sonyDev).getOrElse { err -> "PTP probe error: ${err.message}" }
         }
@@ -158,7 +155,6 @@ internal class DiagnosticsController(
         runUsbDiagnosticProbe(
             title = "Probe USB 0x9209",
             startMessage = "Probing PC Remote properties (0x9201 -> 0x9209)…",
-            onRetryAfterPermission = ::probePcRemoteProperties,
         ) { sonyDev ->
             val text = host.usbSession.probePcRemoteProperties(sonyDev).getOrElse { err -> "PC Remote probe error: ${err.message}" }
             recordProbeDebugDump(filename = "last_usb_0x9209.txt", tag = "USB_0x9209", text = text)
@@ -170,7 +166,6 @@ internal class DiagnosticsController(
         runUsbDiagnosticProbe(
             title = "Probe USB SD",
             startMessage = "Probing USB SD card / PTP opcodes…",
-            onRetryAfterPermission = ::probeUsbContentsProtocolForDiagnostics,
         ) { sonyDev ->
             val res = host.usbSession.probeContentsProtocol(sonyDev)
             val text = res.getOrElse { err -> "USB SD probe error: ${err.message}" }
@@ -297,31 +292,21 @@ internal class DiagnosticsController(
     private fun runUsbDiagnosticProbe(
         title: String,
         startMessage: String,
-        onRetryAfterPermission: () -> Unit,
         block: suspend (android.hardware.usb.UsbDevice) -> String,
     ) {
         host.closeMediaSessionIfOpen()
-        host.refreshUsbDeviceState()
-        val sonyDev = host.usbProbe.findFirstSonyDevice()
-        if (sonyDev == null) {
-            appendUsbLog("No Sony USB device attached.", title = title)
-            return
-        }
-        val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!usbManager.hasPermission(sonyDev)) {
-            host.requestUsbPermission(
-                usbManager = usbManager,
-                device = sonyDev,
-                onGranted = onRetryAfterPermission,
-                onDenied = { appendUsbLog("USB permission denied by user.", title = title) },
-            )
-            return
-        }
-        host.scope.launch {
-            host.prepareExclusivePtpSession()
-            appendUsbLog(startMessage, title = title)
-            appendUsbLog(block(sonyDev))
-        }
+        host.withUsbDevice(
+            noDeviceMessage = "No Sony USB device attached.",
+            onUnavailable = { msg -> appendUsbLog(msg, title = title) },
+            onPermissionDenied = { appendUsbLog("USB permission denied by user.", title = title) },
+            onReady = { sonyDev ->
+                host.scope.launch {
+                    host.prepareExclusivePtpSession()
+                    appendUsbLog(startMessage, title = title)
+                    appendUsbLog(block(sonyDev))
+                }
+            },
+        )
     }
 
     private fun appendToLog(existing: String, title: String?, body: String): String {

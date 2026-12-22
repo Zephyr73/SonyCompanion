@@ -194,135 +194,96 @@ internal class TransferController(
     }
 
     fun scanSdCardViaUsb() {
-        host.refreshUsbDeviceState()
-        val sonyDev = host.usbProbe.findFirstSonyDevice()
-        if (sonyDev == null) {
-            _state.update {
-                it.copy(statusText = "No Sony USB device found. Connect your camera via USB-C (MTP or PC Remote mode).")
-            }
-            return
-        }
-        val usbManager = host.app.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!usbManager.hasPermission(sonyDev)) {
-            _state.update { it.copy(statusText = "Waiting for USB permission…") }
-            host.requestUsbPermission(
-                usbManager = usbManager,
-                device = sonyDev,
-                onGranted = { scanSdCardViaUsb() },
-                onDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
-            )
-            return
-        }
-
-        scanMediaJob?.cancel()
-        scanMediaJob = host.scope.launch {
-            host.ensureRemoteSessionClosed()
-            host.bitmapStore.clearViewerPreviews()
-            _state.update {
-                it.copy(
-                    activeMethod = TransferMethod.USB,
-                    isScanning = true,
-                    items = emptyList(),
-                    selectedHandles = persistentSetOf(),
-                    viewerHandle = null,
-                    viewerPreviewVersions = persistentMapOf(),
-                    viewerMetadata = persistentMapOf(),
-                    statusText = "Scanning SD card over USB-C…",
+        host.withUsbDevice(
+            noDeviceMessage = "No Sony USB device found. Connect your camera via USB-C (MTP or PC Remote mode).",
+            onUnavailable = { msg -> _state.update { it.copy(statusText = msg) } },
+            onRequestingPermission = { _state.update { it.copy(statusText = "Waiting for USB permission…") } },
+            onPermissionDenied = { _state.update { it.copy(statusText = "USB permission denied.") } },
+            onReady = { sonyDev ->
+                launchMediaScan(
+                    method = TransferMethod.USB,
+                    initialStatus = "Scanning SD card over USB-C…",
+                    labelPrefix = "USB",
+                    failPrefix = "USB scan failed",
+                    resolveTarget = { { host.usbSession.openMediaEndpoint(sonyDev) } },
                 )
-            }
-            val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
-            _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
-
-            runCatchingCancellable {
-                mediaActor.startSession(
-                    openEndpoint = { host.usbSession.openMediaEndpoint(sonyDev) },
-                    onCatalogUpdate = { partial, scanned, total ->
-                        _state.update {
-                            it.copy(
-                                items = partial,
-                                statusText = "USB: Scanning $scanned/$total (${partial.size} media)…",
-                            )
-                        }
-                    },
-                    onCatalogComplete = { list ->
-                        _state.update {
-                            it.copy(
-                                isScanning = false,
-                                items = list,
-                                statusText = if (list.isEmpty()) {
-                                    "0 media files found on SD card."
-                                } else {
-                                    formatFoundSummary("USB", list)
-                                },
-                            )
-                        }
-                    },
-                    onCatalogError = { err ->
-                        _state.update {
-                            it.copy(isScanning = false, statusText = "USB scan failed: ${err.message}")
-                        }
-                    },
-                    onThumbnailLoaded = { handle, _ ->
-                        host.bitmapStore.notifyHandleUpdated(handle)
-                    },
-                )
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(isScanning = false, statusText = "USB scan failed: ${err.message}")
-                }
-            }
-        }
+            },
+        )
     }
 
     fun scanSdCardViaWifi(settings: TransferSettings) {
         updateSettings(settings)
+        val initialStatus = if (settings.wifiSsid.isNotBlank()) {
+            "Joining Wi-Fi '${settings.wifiSsid}'…"
+        } else {
+            "Searching for Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
+        }
+        var resolvedHost = settings.wifiHostIp.ifBlank { "auto" }
+        launchMediaScan(
+            method = TransferMethod.WIFI,
+            initialStatus = initialStatus,
+            labelPrefix = "Wi-Fi",
+            failPrefix = "Wi-Fi scan failed",
+            dynamicLabel = { "Wi-Fi ($resolvedHost)" },
+            dynamicFailPrefix = { "Wi-Fi scan failed ($resolvedHost)" },
+            resolveTarget = {
+                val config = runCatchingCancellable {
+                    host.resolveWifiPtpConfig(settings) { step ->
+                        _state.update { it.copy(statusText = step) }
+                    }
+                }.getOrElse { err ->
+                    _state.update {
+                        it.copy(
+                            isScanning = false,
+                            statusText = err.message ?: "Wi-Fi connection failed.",
+                        )
+                    }
+                    return@launchMediaScan null
+                }
+                resolvedHost = config.host
+                _state.update { it.copy(statusText = "Opening PTP/IP session on $resolvedHost…") }
+                return@launchMediaScan { host.ptpIpSession.openMediaEndpoint(config) }
+            },
+        )
+    }
+
+    private fun launchMediaScan(
+        method: TransferMethod,
+        initialStatus: String,
+        labelPrefix: String,
+        failPrefix: String,
+        dynamicLabel: () -> String = { labelPrefix },
+        dynamicFailPrefix: () -> String = { failPrefix },
+        resolveTarget: suspend () -> (() -> Pair<com.sonycompanion.core.ptp.PtpEndpoint, com.sonycompanion.core.ptp.MediaSessionSource>)?,
+    ) {
         scanMediaJob?.cancel()
         scanMediaJob = host.scope.launch {
             host.ensureRemoteSessionClosed()
             host.bitmapStore.clearViewerPreviews()
             _state.update {
                 it.copy(
-                    activeMethod = TransferMethod.WIFI,
+                    activeMethod = method,
                     isScanning = true,
                     items = emptyList(),
                     selectedHandles = persistentSetOf(),
                     viewerHandle = null,
                     viewerPreviewVersions = persistentMapOf(),
                     viewerMetadata = persistentMapOf(),
-                    statusText = if (settings.wifiSsid.isNotBlank()) {
-                        "Joining Wi-Fi '${settings.wifiSsid}'…"
-                    } else {
-                        "Searching for Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
-                    },
+                    statusText = initialStatus,
                 )
             }
             val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
             _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
 
-            val config = runCatchingCancellable {
-                host.resolveWifiPtpConfig(settings) { step ->
-                    _state.update { it.copy(statusText = step) }
-                }
-            }.getOrElse { err ->
-                _state.update {
-                    it.copy(
-                        isScanning = false,
-                        statusText = err.message ?: "Wi-Fi connection failed.",
-                    )
-                }
-                return@launch
-            }
-            val resolvedHost = config.host
-
-            _state.update { it.copy(statusText = "Opening PTP/IP session on $resolvedHost…") }
+            val openEndpoint = resolveTarget() ?: return@launch
             runCatchingCancellable {
                 mediaActor.startSession(
-                    openEndpoint = { host.ptpIpSession.openMediaEndpoint(config) },
+                    openEndpoint = openEndpoint,
                     onCatalogUpdate = { partial, scanned, total ->
                         _state.update {
                             it.copy(
                                 items = partial,
-                                statusText = "Wi-Fi ($resolvedHost): Scanning $scanned/$total (${partial.size} media)…",
+                                statusText = "${dynamicLabel()}: Scanning $scanned/$total (${partial.size} media)…",
                             )
                         }
                     },
@@ -334,17 +295,14 @@ internal class TransferController(
                                 statusText = if (list.isEmpty()) {
                                     "0 media files found on SD card."
                                 } else {
-                                    formatFoundSummary("Wi-Fi ($resolvedHost)", list)
+                                    formatFoundSummary(dynamicLabel(), list)
                                 },
                             )
                         }
                     },
                     onCatalogError = { err ->
                         _state.update {
-                            it.copy(
-                                isScanning = false,
-                                statusText = "Wi-Fi scan failed ($resolvedHost): ${err.message}",
-                            )
+                            it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
                         }
                     },
                     onThumbnailLoaded = { handle, _ ->
@@ -353,10 +311,7 @@ internal class TransferController(
                 )
             }.onFailure { err ->
                 _state.update {
-                    it.copy(
-                        isScanning = false,
-                        statusText = "Wi-Fi scan failed ($resolvedHost): ${err.message}",
-                    )
+                    it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
                 }
             }
         }
