@@ -1,6 +1,8 @@
 package com.sonycompanion.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,25 +18,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
-import com.sonycompanion.core.model.WhiteBalanceMode
+import com.sonycompanion.core.model.PictureProfileColorMode
+import com.sonycompanion.core.model.PictureProfileKneeMode
+import com.sonycompanion.core.model.PictureProfileParameters
+import com.sonycompanion.core.model.PictureProfilePreset
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
-import kotlin.math.abs
-import kotlin.math.pow
 
 /**
- * Curated 8-swatch photographic reference palette representing Standard (ST / neutral 0) tones:
- * Highlight -> Skin -> Warm Gold -> Foliage -> Coastal Cyan -> Deep Sky -> Crimson -> Shadow.
+ * Curated 10-swatch ColorChecker-inspired photographic reference strip:
+ * Deep Black -> Shadow -> Skin -> Red -> Gold -> Foliage -> Cyan -> Sky -> Magenta -> Highlight.
  */
 data class PaletteSwatchSpec(
     val label: String,
@@ -42,223 +52,212 @@ data class PaletteSwatchSpec(
 )
 
 enum class SwatchRole {
-    HIGHLIGHT,
+    DEEP_BLACK,
+    SHADOW,
     SKIN,
+    RED,
     WARM,
     GREEN,
     CYAN,
     BLUE,
-    RED,
-    SHADOW,
+    MAGENTA,
+    HIGHLIGHT,
 }
 
 object SonyLookColorSimulator {
     val referenceSwatches: List<PaletteSwatchSpec> = listOf(
-        PaletteSwatchSpec("HL", Color(0xFFEDE6DA), SwatchRole.HIGHLIGHT),
+        PaletteSwatchSpec("Blk", Color(0xFF14161B), SwatchRole.DEEP_BLACK),
+        PaletteSwatchSpec("Shdw", Color(0xFF343944), SwatchRole.SHADOW),
         PaletteSwatchSpec("Skin", Color(0xFFDDA587), SwatchRole.SKIN),
-        PaletteSwatchSpec("Gold", Color(0xFFD4973A), SwatchRole.WARM),
-        PaletteSwatchSpec("Leaf", Color(0xFF4F874E), SwatchRole.GREEN),
-        PaletteSwatchSpec("Teal", Color(0xFF3E97A1), SwatchRole.CYAN),
-        PaletteSwatchSpec("Sky", Color(0xFF376CB5), SwatchRole.BLUE),
-        PaletteSwatchSpec("Red", Color(0xFFB53E47), SwatchRole.RED),
-        PaletteSwatchSpec("Shdw", Color(0xFF262A33), SwatchRole.SHADOW),
+        PaletteSwatchSpec("Red", Color(0xFFC23B43), SwatchRole.RED),
+        PaletteSwatchSpec("Gold", Color(0xFFD99B34), SwatchRole.WARM),
+        PaletteSwatchSpec("Leaf", Color(0xFF4A8C4D), SwatchRole.GREEN),
+        PaletteSwatchSpec("Teal", Color(0xFF3698A2), SwatchRole.CYAN),
+        PaletteSwatchSpec("Sky", Color(0xFF356AC0), SwatchRole.BLUE),
+        PaletteSwatchSpec("Mag", Color(0xFFAC499A), SwatchRole.MAGENTA),
+        PaletteSwatchSpec("HL", Color(0xFFEFEAE0), SwatchRole.HIGHLIGHT),
     )
 
-    fun simulateSwatch(spec: PaletteSwatchSpec, preset: CreativeLookPreset): Color {
-        var r = spec.baseColor.red
-        var g = spec.baseColor.green
-        var b = spec.baseColor.blue
-
-        // 1. Apply Sony base look profile characteristics
-        val baseProfile = when (preset.baseLook) {
-            CreativeLookBase.ST -> BaseProfile()
-            CreativeLookBase.PT -> BaseProfile(contrast = -0.10f, saturation = 0.04f, highlightLift = 0.04f, shadowLift = 0.04f, warmBias = 0.04f)
-            CreativeLookBase.NT -> BaseProfile(contrast = -0.20f, saturation = -0.20f, highlightLift = -0.02f, shadowLift = 0.03f)
-            CreativeLookBase.VV -> BaseProfile(contrast = 0.16f, saturation = 0.30f, greenRich = 0.05f, blueDeep = 0.06f)
-            CreativeLookBase.VV2 -> BaseProfile(contrast = 0.12f, saturation = 0.36f, highlightLift = 0.05f, clarityPop = 0.05f)
-            CreativeLookBase.FL -> BaseProfile(contrast = 0.22f, saturation = -0.10f, fade = 0.06f, greenDeep = 0.10f, cyanMood = 0.08f, warmMuted = 0.08f)
-            CreativeLookBase.IN -> BaseProfile(contrast = 0.08f, saturation = -0.28f, fade = 0.14f, slateShadowTint = 0.07f, warmBias = -0.02f)
-            CreativeLookBase.SH -> BaseProfile(contrast = -0.22f, saturation = -0.14f, highlightLift = 0.08f, shadowLift = 0.14f, warmBias = 0.02f)
-            CreativeLookBase.BW -> BaseProfile(contrast = 0.16f, monochrome = true)
-            CreativeLookBase.SE -> BaseProfile(contrast = 0.06f, monochrome = true, sepia = true)
-        }
-
-        // Convert to HSV for controlled saturation & role-specific film curve emulation
-        val hsv = FloatArray(3)
-        rgbToHsv(r, g, b, hsv)
-
-        val satFactor = (1f + baseProfile.saturation + (preset.saturation / 9f) * 0.55f).coerceIn(0f, 1.85f)
-        hsv[1] = (hsv[1] * satFactor).coerceIn(0f, 1f)
-
-        // Role nuances inspired by Sony's Creative Look color matrices
-        when (spec.role) {
-            SwatchRole.GREEN -> {
-                if (baseProfile.greenDeep > 0f) {
-                    hsv[0] = (hsv[0] + 10f).coerceIn(0f, 360f) // deeper emerald/pine shift in FL
-                    hsv[2] = (hsv[2] - baseProfile.greenDeep).coerceIn(0.05f, 1f)
-                }
-                if (baseProfile.greenRich > 0f) {
-                    hsv[1] = (hsv[1] + baseProfile.greenRich).coerceIn(0f, 1f)
-                }
-            }
-            SwatchRole.CYAN -> {
-                if (baseProfile.cyanMood > 0f) {
-                    hsv[0] = (hsv[0] + 6f).coerceIn(0f, 360f)
-                    hsv[1] = (hsv[1] * 0.92f).coerceIn(0f, 1f)
-                }
-            }
-            SwatchRole.BLUE -> {
-                if (baseProfile.blueDeep > 0f) {
-                    hsv[1] = (hsv[1] + baseProfile.blueDeep).coerceIn(0f, 1f)
-                    hsv[2] = (hsv[2] - 0.04f).coerceIn(0.05f, 1f)
-                }
-            }
-            SwatchRole.WARM, SwatchRole.RED -> {
-                if (baseProfile.warmMuted > 0f) {
-                    hsv[1] = (hsv[1] * (1f - baseProfile.warmMuted * 0.9f)).coerceIn(0f, 1f)
-                }
-            }
-            else -> Unit
-        }
-
-        val rgb = hsvToRgb(hsv[0], hsv[1], hsv[2])
-        r = rgb[0]
-        g = rgb[1]
-        b = rgb[2]
-
-        // 2. Monochrome / Sepia handling (BW & SE)
-        if (baseProfile.monochrome) {
-            val luma = 0.299f * r + 0.587f * g + 0.114f * b
-            if (baseProfile.sepia) {
-                r = (luma * 1.12f + 0.04f).coerceIn(0f, 1f)
-                g = (luma * 0.98f + 0.01f).coerceIn(0f, 1f)
-                b = (luma * 0.80f).coerceIn(0f, 1f)
-            } else {
-                r = luma
-                g = luma
-                b = luma
-            }
-        }
-
-        // 3. Tone curve: Contrast, Highlights, Shadows, Clarity & Fade
-        val totalContrast = (baseProfile.contrast + (preset.contrast / 9f) * 0.45f + (preset.clarity / 9f) * 0.12f)
-            .coerceIn(-0.6f, 0.75f)
-        val gamma = (1f - totalContrast * 0.45f).coerceIn(0.55f, 1.5f)
-        fun shapeChannel(c: Float): Float {
-            val contrasted = ((c - 0.5f) * (1f + totalContrast) + 0.5f).coerceIn(0f, 1f)
-            var out = contrasted.pow(gamma)
-
-            val lumaApprox = out
-            // Highlights slider (-9..+9) emphasizes upper 45%
-            val hlWeight = ((lumaApprox - 0.55f) / 0.45f).coerceIn(0f, 1f)
-            out += (preset.highlights / 9f) * 0.18f * hlWeight + baseProfile.highlightLift * hlWeight
-
-            // Shadows slider (-9..+9) emphasizes lower 45%
-            val shWeight = ((0.45f - lumaApprox) / 0.45f).coerceIn(0f, 1f)
-            out += (preset.shadows / 9f) * 0.20f * shWeight + baseProfile.shadowLift * shWeight
-
-            // Fade (0..9) raises black floor and compresses bottom end
-            val fadeFloor = (preset.fade / 9f) * 0.22f + baseProfile.fade
-            out = fadeFloor + out * (1f - fadeFloor)
-            return out.coerceIn(0f, 1f)
-        }
-
-        r = shapeChannel(r)
-        g = shapeChannel(g)
-        b = shapeChannel(b)
-
-        // Subtle cool-slate shadow cast for IN look
-        if (baseProfile.slateShadowTint > 0f && spec.role == SwatchRole.SHADOW) {
-            b = (b + baseProfile.slateShadowTint).coerceIn(0f, 1f)
-            g = (g + baseProfile.slateShadowTint * 0.4f).coerceIn(0f, 1f)
-        }
-
-        // 4. White balance mode / Kelvin + A-B / G-M live preview
-        val effectiveWb = preset.effectiveWbMode
-        val abTerm = (preset.wbShiftAmberBlue.toFloat() / 7f) * 0.10f
-        val warmShift = when (effectiveWb) {
-            WhiteBalanceMode.KEEP_CAMERA -> 0f
-            WhiteBalanceMode.KELVIN -> ((preset.whiteBalanceKelvin - 5500) / 3500f).coerceIn(-0.8f, 0.9f) * 0.14f + abTerm
-            WhiteBalanceMode.DAYLIGHT, WhiteBalanceMode.AWB -> abTerm
-            WhiteBalanceMode.SHADE -> 0.06f + abTerm
-            WhiteBalanceMode.CLOUDY -> 0.03f + abTerm
-            WhiteBalanceMode.INCANDESCENT -> -0.08f + abTerm
-            WhiteBalanceMode.FLUORESCENT -> -0.03f + abTerm
-        } + baseProfile.warmBias
-
-        val gmShift = if (effectiveWb != WhiteBalanceMode.KEEP_CAMERA) {
-            (preset.wbShiftGreenMagenta.toFloat() / 7f) * 0.10f
-        } else {
-            0f
-        }
-
-        r = (r + warmShift).coerceIn(0f, 1f)
-        b = (b - warmShift * 0.9f).coerceIn(0f, 1f)
-        g = (g - gmShift).coerceIn(0f, 1f)
-        r = (r + gmShift * 0.35f).coerceIn(0f, 1f)
-        b = (b + gmShift * 0.35f).coerceIn(0f, 1f)
-
-        return Color(red = r, green = g, blue = b)
-    }
-
-    private data class BaseProfile(
+    private data class LookCurveParams(
         val contrast: Float = 0f,
-        val saturation: Float = 0f,
         val fade: Float = 0f,
         val highlightLift: Float = 0f,
         val shadowLift: Float = 0f,
-        val warmBias: Float = 0f,
-        val greenDeep: Float = 0f,
-        val greenRich: Float = 0f,
-        val cyanMood: Float = 0f,
-        val blueDeep: Float = 0f,
-        val warmMuted: Float = 0f,
-        val slateShadowTint: Float = 0f,
-        val clarityPop: Float = 0f,
-        val monochrome: Boolean = false,
-        val sepia: Boolean = false,
+        val coolShadowTint: Float = 0f,
     )
 
-    private fun rgbToHsv(r: Float, g: Float, b: Float, out: FloatArray) {
-        val max = maxOf(r, g, b)
-        val min = minOf(r, g, b)
-        val delta = max - min
-        val h = when {
-            delta <= 1e-6f -> 0f
-            max == r -> ((g - b) / delta).let { if (it < 0f) it + 6f else it } * 60f
-            max == g -> (((b - r) / delta) + 2f) * 60f
-            else -> (((r - g) / delta) + 4f) * 60f
-        }
-        val s = if (max <= 1e-6f) 0f else delta / max
-        out[0] = (h % 360f + 360f) % 360f
-        out[1] = s.coerceIn(0f, 1f)
-        out[2] = max.coerceIn(0f, 1f)
+    private fun curveParamsFor(baseLook: CreativeLookBase): LookCurveParams = when (baseLook) {
+        CreativeLookBase.ST -> LookCurveParams()
+        CreativeLookBase.PT -> LookCurveParams(contrast = -0.10f, highlightLift = 0.04f, shadowLift = 0.04f)
+        CreativeLookBase.NT -> LookCurveParams(contrast = -0.18f, shadowLift = 0.03f)
+        CreativeLookBase.VV -> LookCurveParams(contrast = 0.14f)
+        CreativeLookBase.VV2 -> LookCurveParams(contrast = 0.10f, highlightLift = 0.04f)
+        CreativeLookBase.FL -> LookCurveParams(contrast = 0.20f, fade = 0.06f)
+        CreativeLookBase.IN -> LookCurveParams(contrast = 0.06f, fade = 0.12f, coolShadowTint = 0.05f)
+        CreativeLookBase.SH -> LookCurveParams(contrast = -0.20f, highlightLift = 0.08f, shadowLift = 0.12f)
+        CreativeLookBase.BW -> LookCurveParams(contrast = 0.16f)
+        CreativeLookBase.SE -> LookCurveParams(contrast = 0.06f)
     }
 
-    private fun hsvToRgb(h: Float, s: Float, v: Float): FloatArray {
-        val c = v * s
-        val hPrime = ((h % 360f + 360f) % 360f) / 60f
-        val x = c * (1f - abs(hPrime % 2f - 1f))
-        val m = v - c
-        val (rp, gp, bp) = when {
-            hPrime < 1f -> Triple(c, x, 0f)
-            hPrime < 2f -> Triple(x, c, 0f)
-            hPrime < 3f -> Triple(0f, c, x)
-            hPrime < 4f -> Triple(0f, x, c)
-            hPrime < 5f -> Triple(x, 0f, c)
-            else -> Triple(c, 0f, x)
-        }
-        return floatArrayOf(
-            (rp + m).coerceIn(0f, 1f),
-            (gp + m).coerceIn(0f, 1f),
-            (bp + m).coerceIn(0f, 1f),
+    fun simulateSwatch(spec: PaletteSwatchSpec, preset: CreativeLookPreset): Color {
+        val linIn = floatArrayOf(
+            SonyColorMath.srgbToLinear(spec.baseColor.red),
+            SonyColorMath.srgbToLinear(spec.baseColor.green),
+            SonyColorMath.srgbToLinear(spec.baseColor.blue),
         )
+        val wbLin = SonyColorMath.applyWhiteBalanceLinear(
+            rgb = linIn,
+            wbMode = preset.effectiveWbMode,
+            kelvin = preset.whiteBalanceKelvin,
+            abShift = preset.wbShiftAmberBlue,
+            gmShift = preset.wbShiftGreenMagenta,
+        )
+
+        val lch = SonyColorMath.oklabToOklch(
+            SonyColorMath.linearRgbToOklab(
+                wbLin[0].coerceIn(0f, 1f),
+                wbLin[1].coerceIn(0f, 1f),
+                wbLin[2].coerceIn(0f, 1f),
+            ),
+        )
+        val styledLch = SonyColorMath.applyBaseLookOklch(lch, preset.baseLook)
+
+        val satScale = (1f + (preset.saturation / 9f) * 0.55f).coerceIn(0f, 1.85f)
+        if (preset.baseLook != CreativeLookBase.BW && preset.baseLook != CreativeLookBase.SE) {
+            styledLch[1] = (styledLch[1] * satScale).coerceIn(0f, 0.45f)
+        }
+
+        val lab = SonyColorMath.oklchToOklab(styledLch[0], styledLch[1], styledLch[2])
+        val linStyled = SonyColorMath.oklabToLinearRgb(lab[0], lab[1], lab[2])
+
+        val lookCurve = curveParamsFor(preset.baseLook)
+        val yIn = SonyColorMath.linearLuma(linStyled[0], linStyled[1], linStyled[2]).coerceIn(0f, 1f)
+        val yOutSrgb = SonyColorMath.evaluateLookToneCurve(
+            linearY = yIn,
+            preset = preset,
+            baseContrast = lookCurve.contrast,
+            baseFade = lookCurve.fade,
+            highlightLift = lookCurve.highlightLift,
+            shadowLift = lookCurve.shadowLift,
+        )
+
+        var r = SonyColorMath.linearToSrgb(linStyled[0])
+        var g = SonyColorMath.linearToSrgb(linStyled[1])
+        var b = SonyColorMath.linearToSrgb(linStyled[2])
+        val baseSrgbY = SonyColorMath.linearToSrgb(yIn).coerceAtLeast(1e-3f)
+        if (yIn < 0.002f) {
+            r = yOutSrgb
+            g = yOutSrgb
+            b = yOutSrgb
+        } else {
+            val ratio = (yOutSrgb / baseSrgbY).coerceIn(0f, 6f)
+            val floorBlend = lookCurve.fade + (preset.fade / 9f) * 0.20f
+            r = (floorBlend * 0.5f + r * ratio * (1f - floorBlend * 0.5f)).coerceIn(0f, 1f)
+            g = (floorBlend * 0.5f + g * ratio * (1f - floorBlend * 0.5f)).coerceIn(0f, 1f)
+            b = (floorBlend * 0.5f + b * ratio * (1f - floorBlend * 0.5f)).coerceIn(0f, 1f)
+        }
+
+        if (lookCurve.coolShadowTint > 0f && spec.role == SwatchRole.SHADOW) {
+            b = (b + lookCurve.coolShadowTint).coerceIn(0f, 1f)
+            g = (g + lookCurve.coolShadowTint * 0.35f).coerceIn(0f, 1f)
+        }
+        return Color(red = r, green = g, blue = b)
+    }
+
+    fun simulateProfileSwatch(spec: PaletteSwatchSpec, preset: PictureProfilePreset): Color {
+        val params = if (preset.customizeParameters) {
+            preset.parameters.clamped()
+        } else {
+            PictureProfileParameters.defaultsForSlot(preset.slot)
+        }
+
+        val linIn = floatArrayOf(
+            SonyColorMath.srgbToLinear(spec.baseColor.red),
+            SonyColorMath.srgbToLinear(spec.baseColor.green),
+            SonyColorMath.srgbToLinear(spec.baseColor.blue),
+        )
+        val wbLin = SonyColorMath.applyWhiteBalanceLinear(
+            rgb = linIn,
+            wbMode = preset.wbMode,
+            kelvin = preset.whiteBalanceKelvin,
+            abShift = preset.wbShiftAmberBlue,
+            gmShift = preset.wbShiftGreenMagenta,
+        )
+
+        val lch = SonyColorMath.oklabToOklch(
+            SonyColorMath.linearRgbToOklab(
+                wbLin[0].coerceIn(0f, 1f),
+                wbLin[1].coerceIn(0f, 1f),
+                wbLin[2].coerceIn(0f, 1f),
+            ),
+        )
+        val modeLch = SonyColorMath.applyColorModeOklch(lch, params.colorMode)
+        if (params.colorMode != PictureProfileColorMode.BW) {
+            val satFactor = ((params.saturation + 32f) / 32f).let { raw ->
+                if (raw <= 1f) raw else 1f + (raw - 1f) * 0.85f
+            }.coerceIn(0f, 1.85f)
+            modeLch[1] = (modeLch[1] * satFactor).coerceIn(0f, 0.45f)
+            modeLch[2] = (modeLch[2] + (params.colorPhase / 7f) * 14f + 360f) % 360f
+        }
+        val depthLch = SonyColorMath.applyColorDepth6Axis(modeLch, params)
+        val lab = SonyColorMath.oklchToOklab(depthLch[0], depthLch[1], depthLch[2])
+        val linColored = SonyColorMath.oklabToLinearRgb(lab[0], lab[1], lab[2])
+
+        val yIn = SonyColorMath.linearLuma(linColored[0], linColored[1], linColored[2]).coerceIn(0f, 1f)
+        val yOut = SonyColorMath.evaluateProfileToneCurve(yIn, params)
+        val linOutY = SonyColorMath.srgbToLinear(yOut)
+
+        // Blend ratio in linear space while keeping lifted log/pedestal black floors clean
+        val ratio = if (yIn > 1e-4f) (linOutY / yIn).coerceIn(0f, 12f) else 0f
+        val liftRgb = floatArrayOf(
+            (linColored[0] * ratio).coerceIn(0f, 1f),
+            (linColored[1] * ratio).coerceIn(0f, 1f),
+            (linColored[2] * ratio).coerceIn(0f, 1f),
+        )
+        val outY = SonyColorMath.linearLuma(liftRgb[0], liftRgb[1], liftRgb[2])
+        val floorDelta = (linOutY - outY).coerceAtLeast(0f)
+
+        return Color(
+            red = SonyColorMath.linearToSrgb((liftRgb[0] + floorDelta).coerceIn(0f, 1f)),
+            green = SonyColorMath.linearToSrgb((liftRgb[1] + floorDelta).coerceIn(0f, 1f)),
+            blue = SonyColorMath.linearToSrgb((liftRgb[2] + floorDelta).coerceIn(0f, 1f)),
+        )
+    }
+
+    fun sampleLookCurve(preset: CreativeLookPreset, steps: Int = 33): ImmutableList<Float> {
+        val lookCurve = curveParamsFor(preset.baseLook)
+        return List(steps) { idx ->
+            val xSrgb = idx.toFloat() / (steps - 1).coerceAtLeast(1)
+            SonyColorMath.evaluateLookToneCurve(
+                linearY = SonyColorMath.srgbToLinear(xSrgb),
+                preset = preset,
+                baseContrast = lookCurve.contrast,
+                baseFade = lookCurve.fade,
+                highlightLift = lookCurve.highlightLift,
+                shadowLift = lookCurve.shadowLift,
+            )
+        }.toImmutableList()
+    }
+
+    fun sampleProfileCurve(preset: PictureProfilePreset, steps: Int = 33): ImmutableList<Float> {
+        val params = if (preset.customizeParameters) {
+            preset.parameters.clamped()
+        } else {
+            PictureProfileParameters.defaultsForSlot(preset.slot)
+        }
+        return List(steps) { idx ->
+            val xSrgb = idx.toFloat() / (steps - 1).coerceAtLeast(1)
+            SonyColorMath.evaluateProfileToneCurve(
+                linearY = SonyColorMath.srgbToLinear(xSrgb),
+                params = params,
+            )
+        }.toImmutableList()
     }
 }
 
 /**
- * Dual-row color comparison strip showing immutable Standard (ST) reference colors stacked
- * directly above the styled look's simulated colors.
+ * Dual-row color comparison strip for Creative Looks showing Standard (ST) reference swatches
+ * above simulated look swatches, with a live mini tone-curve graph in studio editor mode.
  */
 @Composable
 fun LookPaletteComparisonStrip(
@@ -267,12 +266,100 @@ fun LookPaletteComparisonStrip(
     compact: Boolean = true,
 ) {
     val swatches = SonyLookColorSimulator.referenceSwatches
+    val referenceColors = remember(swatches) { swatches.map { it.baseColor }.toImmutableList() }
     val styledColors = remember(preset) {
         swatches.map { SonyLookColorSimulator.simulateSwatch(it, preset) }.toImmutableList()
     }
-    val swatchHeight = if (compact) 14.dp else 22.dp
+    val curvePoints = remember(preset, compact) {
+        if (compact) null else SonyLookColorSimulator.sampleLookCurve(preset)
+    }
+    val summary = remember(preset, compact) {
+        if (compact) {
+            null
+        } else {
+            val wbTag = PictureProfilePreset.formatWhiteBalanceSummary(
+                wbMode = preset.effectiveWbMode,
+                kelvin = preset.whiteBalanceKelvin,
+                abShift = preset.wbShiftAmberBlue,
+                gmShift = preset.wbShiftGreenMagenta,
+            )
+            "Con ${CreativeLookPreset.formatSigned(preset.contrast)}  HL ${CreativeLookPreset.formatSigned(preset.highlights)}  Sh ${CreativeLookPreset.formatSigned(preset.shadows)}  Fade ${CreativeLookPreset.formatSigned(preset.fade)}  Sat ${CreativeLookPreset.formatSigned(preset.saturation)}  |  $wbTag"
+        }
+    }
 
-    val labelWidth = if (compact) 42.dp else 68.dp
+    ColorPaletteComparisonStrip(
+        referenceLabel = if (compact) "ST" else "STD",
+        activeLabel = preset.baseLook.code,
+        referenceColors = referenceColors,
+        styledColors = styledColors,
+        curvePoints = curvePoints,
+        summaryText = summary,
+        compact = compact,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Dual-row color comparison strip for Picture Profiles showing Standard reference swatches
+ * above simulated PP swatches (Gamma, Knee, Black Gamma, Color Mode, Saturation, Phase, Color Depth, WB).
+ */
+@Composable
+fun PictureProfilePaletteComparisonStrip(
+    preset: PictureProfilePreset,
+    modifier: Modifier = Modifier,
+    compact: Boolean = true,
+) {
+    val swatches = SonyLookColorSimulator.referenceSwatches
+    val referenceColors = remember(swatches) { swatches.map { it.baseColor }.toImmutableList() }
+    val styledColors = remember(preset) {
+        swatches.map { SonyLookColorSimulator.simulateProfileSwatch(it, preset) }.toImmutableList()
+    }
+    val curvePoints = remember(preset, compact) {
+        if (compact) null else SonyLookColorSimulator.sampleProfileCurve(preset)
+    }
+    val summary = remember(preset, compact) {
+        if (compact) {
+            null
+        } else {
+            val p = if (preset.customizeParameters) preset.parameters else PictureProfileParameters.defaultsForSlot(preset.slot)
+            val kneeTag = if (p.kneeMode == PictureProfileKneeMode.AUTO) {
+                "Auto"
+            } else {
+                PictureProfileParameters.formatKneePoint(p.kneeManualPoint)
+            }
+            "${p.gamma.label}  ${p.colorMode.label}  Blk ${CreativeLookPreset.formatSigned(p.blackLevel)}  Sat ${CreativeLookPreset.formatSigned(p.saturation)}  Knee $kneeTag"
+        }
+    }
+
+    ColorPaletteComparisonStrip(
+        referenceLabel = if (compact) "REF" else "STD",
+        activeLabel = preset.slot.code,
+        referenceColors = referenceColors,
+        styledColors = styledColors,
+        curvePoints = curvePoints,
+        summaryText = summary,
+        compact = compact,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ColorPaletteComparisonStrip(
+    referenceLabel: String,
+    activeLabel: String,
+    referenceColors: ImmutableList<Color>,
+    styledColors: ImmutableList<Color>,
+    curvePoints: ImmutableList<Float>?,
+    summaryText: String?,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val swatches = SonyLookColorSimulator.referenceSwatches
+    val swatchHeight = if (compact) 13.dp else 20.dp
+    val barGap = if (compact) 3.dp else 4.dp
+    val curveSize = swatchHeight * 2 + barGap
+    val labelWidth = 32.dp
+    val showCurve = !compact && curvePoints != null
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -281,87 +368,162 @@ fun LookPaletteComparisonStrip(
         if (!compact) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Spacer(modifier = Modifier.width(labelWidth))
-                swatches.forEach { spec ->
-                    Box(
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Spacer(modifier = Modifier.width(labelWidth))
+                    Row(
                         modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        swatches.forEach { spec ->
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = spec.label,
+                                    fontSize = 8.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = SonyAlphaPalette.TextMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showCurve) {
+                    Box(modifier = Modifier.width(curveSize), contentAlignment = Alignment.Center) {
                         Text(
-                            text = spec.label,
-                            fontSize = 9.sp,
+                            text = "Tone",
+                            fontSize = 8.sp,
                             fontFamily = JetBrainsMonoFamily,
                             color = SonyAlphaPalette.TextMuted,
                             maxLines = 1,
+                            softWrap = false,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                         )
                     }
                 }
             }
         }
-
-        // Row 1: Standard (ST Reference)
-        val referenceColors = remember(swatches) { swatches.map { it.baseColor }.toImmutableList() }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = if (compact) "ST" else "STANDARD",
-                modifier = Modifier.width(labelWidth),
-                fontSize = 10.sp,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.Medium,
-                color = SonyAlphaPalette.TextMuted,
-                maxLines = 1,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-            )
-            SwatchBarCanvas(
-                colors = referenceColors,
-                modifier = Modifier.weight(1f).height(swatchHeight),
-            )
-        }
-
-        // Row 2: Styled Palette (Live Look Simulation)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = preset.baseLook.code,
-                modifier = Modifier.width(labelWidth),
-                fontSize = if (compact) 10.sp else 11.sp,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.Bold,
-                color = SonyAlphaPalette.AlphaOrange,
-                maxLines = 1,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-            )
-            SwatchBarCanvas(
-                colors = styledColors,
-                modifier = Modifier.weight(1f).height(swatchHeight),
-            )
-        }
-
-        if (!compact) {
-            val abTag = CreativeLookPreset.formatAbShift(preset.wbShiftAmberBlue, zeroLabel = "A0")
-            val gmTag = CreativeLookPreset.formatGmShift(preset.wbShiftGreenMagenta, zeroLabel = "G0")
-            val wbTag = when (val wb = preset.effectiveWbMode) {
-                WhiteBalanceMode.KEEP_CAMERA -> "WB Keep"
-                WhiteBalanceMode.KELVIN -> "${preset.whiteBalanceKelvin}K $abTag $gmTag"
-                else -> "${wb.shortLabel} $abTag $gmTag"
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(barGap),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = referenceLabel,
+                        modifier = Modifier.width(labelWidth),
+                        fontSize = 9.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium,
+                        color = SonyAlphaPalette.TextMuted,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    )
+                    SwatchBarCanvas(
+                        colors = referenceColors,
+                        modifier = Modifier.weight(1f).height(swatchHeight),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = activeLabel,
+                        modifier = Modifier.width(labelWidth),
+                        fontSize = 9.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = SonyAlphaPalette.AlphaOrange,
+                        maxLines = 1,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    )
+                    SwatchBarCanvas(
+                        colors = styledColors,
+                        modifier = Modifier.weight(1f).height(swatchHeight),
+                    )
+                }
             }
+            if (!compact && curvePoints != null) {
+                ToneCurveMiniGraph(
+                    curvePoints = curvePoints,
+                    modifier = Modifier.size(curveSize),
+                )
+            }
+        }
+        if (!compact && !summaryText.isNullOrBlank()) {
             Text(
-                text = "Contrast ${CreativeLookPreset.formatSigned(preset.contrast)}  Highlights ${CreativeLookPreset.formatSigned(preset.highlights)}  Shadows ${CreativeLookPreset.formatSigned(preset.shadows)}  Fade +${preset.fade}  Sat ${CreativeLookPreset.formatSigned(preset.saturation)}  Clarity +${preset.clarity}  |  $wbTag",
+                text = summaryText,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetBrainsMonoFamily,
                 color = SonyAlphaPalette.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun ToneCurveMiniGraph(
+    curvePoints: ImmutableList<Float>,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .background(SonyAlphaPalette.ObsidianBg)
+            .border(1.dp, SonyAlphaPalette.HairlineBorder)
+            .clipToBounds(),
+    ) {
+        val strokeWidthPx = 1.75.dp.toPx()
+        val pad = 1.dp.toPx() + strokeWidthPx * 0.5f
+        val plotLeft = pad
+        val plotTop = pad
+        val plotW = (size.width - pad * 2f).coerceAtLeast(1f)
+        val plotH = (size.height - pad * 2f).coerceAtLeast(1f)
+        val gridColor = SonyAlphaPalette.SubtleDivider
+        // Subtle 25/50/75% grid + identity diagonal
+        listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
+            val gx = plotLeft + plotW * frac
+            val gy = plotTop + plotH * frac
+            drawLine(gridColor, Offset(gx, plotTop), Offset(gx, plotTop + plotH), strokeWidth = 1f)
+            drawLine(gridColor, Offset(plotLeft, gy), Offset(plotLeft + plotW, gy), strokeWidth = 1f)
+        }
+        drawLine(
+            color = SonyAlphaPalette.TextMuted.copy(alpha = 0.35f),
+            start = Offset(plotLeft, plotTop + plotH),
+            end = Offset(plotLeft + plotW, plotTop),
+            strokeWidth = 1f,
+        )
+        if (curvePoints.size < 2) return@Canvas
+        val path = Path()
+        val lastIdx = (curvePoints.size - 1).coerceAtLeast(1)
+        curvePoints.forEachIndexed { idx, y ->
+            val px = plotLeft + plotW * (idx.toFloat() / lastIdx)
+            val py = plotTop + plotH * (1f - y.coerceIn(0f, 1f))
+            if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        drawPath(
+            path = path,
+            color = SonyAlphaPalette.AlphaOrange,
+            style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
     }
 }
 

@@ -178,6 +178,6 @@ data class CreativeLookBackupBundle(
     val pictureProfiles: List<PictureProfilePreset> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
     }
 }

@@ -1,7 +1,5 @@
 package com.sonycompanion.app.looks
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -24,9 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
 import com.sonycompanion.app.AlphaDivider
 import com.sonycompanion.app.AlphaInputField
@@ -35,14 +30,10 @@ import com.sonycompanion.app.AlphaSectionLabel
 import com.sonycompanion.app.AlphaSlider
 import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
-import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LookPaletteComparisonStrip
-import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
-import com.sonycompanion.core.model.PictureProfilePreset
-import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 import kotlin.math.roundToInt
 
@@ -52,7 +43,7 @@ import kotlin.math.roundToInt
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WhiteBalanceEditorSection(
+internal fun WhiteBalanceEditorSection(
     wbMode: WhiteBalanceMode,
     wbKelvin: Int,
     wbAb: Double,
@@ -240,140 +231,6 @@ fun CreativeLookEditorDialog(
             AlphaSlider("Sharpness", sharpness, 0..9) { sharpness = it }
             AlphaSlider("Sharpness Range", sharpnessRange, 1..5) { sharpnessRange = it }
             AlphaSlider("Clarity", clarity, 0..9) { clarity = it }
-
-            AlphaDivider()
-
-            WhiteBalanceEditorSection(
-                wbMode = wbMode,
-                wbKelvin = wbKelvin,
-                wbAb = wbAb,
-                wbGm = wbGm,
-                onWbModeChange = { wbMode = it },
-                onKelvinChange = { wbKelvin = it },
-                onAbChange = { wbAb = it },
-                onGmChange = { wbGm = it },
-            )
-
-            AlphaInputField(
-                label = "NOTES",
-                value = notes,
-                onValueChange = { notes = it },
-                singleLine = false,
-            )
-        }
-    }
-}
-
-/**
- * Picture Profile preset editor reusing [AlphaModal] and [WhiteBalanceEditorSection].
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun PictureProfileEditorDialog(
-    initial: PictureProfilePreset,
-    onDismiss: () -> Unit,
-    onSave: (PictureProfilePreset) -> Unit,
-    onSaveAndApply: (PictureProfilePreset) -> Unit,
-) {
-    var name by rememberSaveable(initial.id) { mutableStateOf(initial.name) }
-    var slot by rememberSaveable(initial.id) { mutableStateOf(initial.slot) }
-    var wbMode by rememberSaveable(initial.id) { mutableStateOf(initial.wbMode) }
-    var wbKelvin by rememberSaveable(initial.id) { mutableIntStateOf(initial.whiteBalanceKelvin) }
-    var wbAb by rememberSaveable(initial.id) { mutableDoubleStateOf(initial.wbShiftAmberBlue) }
-    var wbGm by rememberSaveable(initial.id) { mutableDoubleStateOf(initial.wbShiftGreenMagenta) }
-    var notes by rememberSaveable(initial.id) { mutableStateOf(initial.notes) }
-
-    val liveProfile = initial.copy(
-        name = name.ifBlank { "Untitled Profile" },
-        slot = slot,
-        wbMode = wbMode,
-        whiteBalanceKelvin = wbKelvin,
-        wbShiftAmberBlue = wbAb,
-        wbShiftGreenMagenta = wbGm,
-        notes = notes,
-    ).clamped()
-
-    AlphaModal(
-        title = "Picture Profile Studio",
-        onDismiss = onDismiss,
-        dismissOnClickOutside = false,
-        modifier = Modifier.fillMaxHeight(0.84f),
-        headerExtra = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "${slot.code} — ${slot.label}",
-                    fontSize = 13.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SonyAlphaPalette.TextPrimary,
-                )
-                Text(
-                    text = slot.defaultSummary,
-                    fontSize = 11.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-            }
-        },
-        footer = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Cancel", onClick = onDismiss)
-                Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(text = "Save", onClick = { onSave(liveProfile) })
-                Spacer(modifier = Modifier.width(8.dp))
-                AlphaButton(text = "Save & Apply", primary = true, onClick = { onSaveAndApply(liveProfile) })
-            }
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AlphaInputField(
-                label = "PRESET NAME",
-                value = name,
-                onValueChange = { name = it },
-            )
-
-            AlphaSectionLabel("Target Picture Profile Slot (0xD23F)")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PictureProfileSlot.entries.forEach { candidate ->
-                    AlphaTabUnderline(
-                        label = candidate.code,
-                        selected = slot == candidate,
-                        onClick = { slot = candidate },
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SonyAlphaPalette.PanelElevated)
-                    .border(1.dp, SonyAlphaPalette.HairlineBorder)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                AlphaSectionLabel("Camera Notes")
-                Text(
-                    text = "• Requires non-Auto mode (P/A/S/M, Movie, or S&Q), stopped recording, and Log Shooting / HLG Still turned Off.",
-                    fontSize = 11.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-                Text(
-                    text = "• Per-slot recipe parameters (Gamma, Black Level, Knee, Color Depth, Detail) require verified 0x9209 codes from Settings → Advanced Diagnostics → Dump 0x9209.",
-                    fontSize = 11.sp,
-                    color = SonyAlphaPalette.TextMuted,
-                )
-            }
 
             AlphaDivider()
 

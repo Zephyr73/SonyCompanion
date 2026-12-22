@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -292,6 +293,7 @@ fun AlphaSegmentedToggle(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     Row(
         modifier = modifier
@@ -304,13 +306,16 @@ fun AlphaSegmentedToggle(
                 modifier = Modifier
                     .background(if (active) SonyAlphaPalette.AlphaOrange else Color.Transparent)
                     .clickable { onSelect(idx) }
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                    .padding(
+                        horizontal = if (compact) 9.dp else 11.dp,
+                        vertical = if (compact) 5.dp else 6.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     fontFamily = InterFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = if (compact) 10.sp else 11.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     letterSpacing = 0.4.sp,
                     color = if (active) Color.White else SonyAlphaPalette.TextMuted,
@@ -383,11 +388,13 @@ fun AlphaSlider(
     modifier: Modifier = Modifier,
     stepSize: Int = 1,
     showStepButtons: Boolean = false,
+    enabled: Boolean = true,
     valueFormatter: ((Int) -> String)? = null,
     onValueChange: (Int) -> Unit,
 ) {
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentValue by rememberUpdatedState(value)
+    val currentEnabled by rememberUpdatedState(enabled)
     val haptic = LocalHapticFeedback.current
     val span = (range.last - range.first).coerceAtLeast(1)
     val fraction = ((value - range.first).toFloat() / span.toFloat()).coerceIn(0f, 1f)
@@ -395,6 +402,7 @@ fun AlphaSlider(
         ?: if (range.first < 0 && value > 0) "+$value" else value.toString()
 
     fun updateFromX(x: Float, widthPx: Int) {
+        if (!currentEnabled) return
         val width = widthPx.toFloat().coerceAtLeast(1f)
         val frac = (x / width).coerceIn(0f, 1f)
         val raw = range.first + (frac * span)
@@ -407,7 +415,9 @@ fun AlphaSlider(
     }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.4f),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
@@ -434,7 +444,7 @@ fun AlphaSlider(
                     icon = Icons.Default.Remove,
                     contentDescription = "Decrease $label",
                     bordered = true,
-                    enabled = value > range.first,
+                    enabled = enabled && value > range.first,
                     onClick = {
                         val next = (currentValue - stepSize).coerceIn(range.first, range.last)
                         if (next != currentValue) {
@@ -450,10 +460,12 @@ fun AlphaSlider(
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .pointerInput(range, stepSize) {
+                    .pointerInput(range, stepSize, enabled) {
+                        if (!enabled) return@pointerInput
                         detectTapGestures { offset -> updateFromX(offset.x, size.width) }
                     }
-                    .pointerInput(range, stepSize) {
+                    .pointerInput(range, stepSize, enabled) {
+                        if (!enabled) return@pointerInput
                         detectHorizontalDragGestures(
                             onDragStart = {},
                             onDragEnd = {},
@@ -496,7 +508,7 @@ fun AlphaSlider(
                     icon = Icons.Default.Add,
                     contentDescription = "Increase $label",
                     bordered = true,
-                    enabled = value < range.last,
+                    enabled = enabled && value < range.last,
                     onClick = {
                         val next = (currentValue + stepSize).coerceIn(range.first, range.last)
                         if (next != currentValue) {

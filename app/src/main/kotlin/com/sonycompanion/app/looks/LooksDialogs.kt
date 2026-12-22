@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +15,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -20,10 +26,13 @@ import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
 import com.sonycompanion.app.AlphaModal
 import com.sonycompanion.app.AlphaSectionLabel
+import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.SonyAlphaPalette
+import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.ptp.PictureProfileBlocker
+import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 
 internal enum class LookConnectionWarning {
     WIFI_NOT_CONNECTED,
@@ -156,11 +165,20 @@ internal fun PresetDeleteConfirmModal(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PictureProfileBlockerModal(
     blocker: PictureProfileBlocker,
     onDismiss: () -> Unit,
+    canRetry: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    onDisablePpAndRetry: (() -> Unit)? = null,
+    onDisableHlgAndRetry: (() -> Unit)? = null,
+    onPickFallbackSlot: ((PictureProfileSlot) -> Unit)? = null,
 ) {
+    val fallbackSlots = blocker.supportedSlots.filter { it != PictureProfileSlot.OFF }
+    var showDetails by remember(blocker) { mutableStateOf(false) }
+
     AlphaModal(
         title = blocker.title,
         onDismiss = onDismiss,
@@ -168,8 +186,46 @@ internal fun PictureProfileBlockerModal(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                AlphaButton(text = "Got It", primary = true, onClick = onDismiss)
+                when {
+                    blocker.code == PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE &&
+                        blocker.canDisablePictureProfile &&
+                        onDisablePpAndRetry != null -> {
+                        AlphaTextLink(text = "Cancel", onClick = onDismiss)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        AlphaButton(
+                            text = "Turn Off PP & Apply",
+                            primary = true,
+                            onClick = onDisablePpAndRetry,
+                        )
+                    }
+                    blocker.code == PictureProfileBlockerCode.HLG_STILL_ACTIVE &&
+                        blocker.canDisableHlgStill &&
+                        onDisableHlgAndRetry != null -> {
+                        AlphaTextLink(text = "Cancel", onClick = onDismiss)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        AlphaButton(
+                            text = "Turn Off HLG & Apply",
+                            primary = true,
+                            onClick = onDisableHlgAndRetry,
+                        )
+                    }
+                    canRetry &&
+                        onRetry != null &&
+                        blocker.code != PictureProfileBlockerCode.SLOT_NOT_AVAILABLE -> {
+                        AlphaTextLink(text = "Close", onClick = onDismiss)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        AlphaButton(
+                            text = "Retry",
+                            primary = true,
+                            onClick = onRetry,
+                        )
+                    }
+                    else -> {
+                        AlphaButton(text = "Got It", primary = true, onClick = onDismiss)
+                    }
+                }
             }
         },
     ) {
@@ -199,13 +255,46 @@ internal fun PictureProfileBlockerModal(
                     color = SonyAlphaPalette.TextPrimary,
                 )
             }
+            if (blocker.code == PictureProfileBlockerCode.SLOT_NOT_AVAILABLE &&
+                fallbackSlots.isNotEmpty() &&
+                onPickFallbackSlot != null
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SonyAlphaPalette.PanelDark)
+                        .border(1.dp, SonyAlphaPalette.HairlineBorder)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AlphaSectionLabel("Choose Another Slot")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        fallbackSlots.forEach { fallback ->
+                            AlphaTabUnderline(
+                                label = fallback.code,
+                                selected = false,
+                                onClick = { onPickFallbackSlot(fallback) },
+                            )
+                        }
+                    }
+                }
+            }
             if (blocker.rawDetail.isNotBlank()) {
-                Text(
-                    text = blocker.rawDetail,
-                    fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.TextMuted,
+                AlphaTextLink(
+                    text = if (showDetails) "Hide details" else "Technical details",
+                    onClick = { showDetails = !showDetails },
                 )
+                if (showDetails) {
+                    Text(
+                        text = blocker.rawDetail,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = SonyAlphaPalette.TextMuted,
+                    )
+                }
             }
         }
     }

@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
         PictureProfilePresetEntity::class,
         PairedCameraEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class SonyCompanionDatabase : RoomDatabase() {
@@ -115,13 +115,27 @@ abstract class SonyCompanionDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `picture_profile_presets` ADD COLUMN `customizeParameters` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `picture_profile_presets` ADD COLUMN `parametersJson` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `picture_profile_presets` ADD COLUMN `userLutIndex` INTEGER",
+                )
+            }
+        }
+
         fun build(context: Context): SonyCompanionDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SonyCompanionDatabase::class.java,
                 "sony_companion.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }
@@ -150,11 +164,55 @@ object PresetBackupCodec {
     }
 
     fun decode(rawJson: String): Result<CreativeLookBackupBundle> = runCatching {
-        val decoded = json.decodeFromString<CreativeLookBackupBundle>(rawJson)
+        val cleaned = rawJson.trimStart('\uFEFF').trim()
+        val decoded = try {
+            json.decodeFromString<CreativeLookBackupBundle>(cleaned)
+        } catch (original: Exception) {
+            val leading = extractLeadingJsonObject(cleaned)
+            if (leading != null && leading.length < cleaned.length) {
+                json.decodeFromString<CreativeLookBackupBundle>(leading)
+            } else {
+                throw original
+            }
+        }
         decoded.copy(
             presets = decoded.presets.map { it.clamped() },
             pictureProfiles = decoded.pictureProfiles.map { it.clamped() },
         )
+    }
+
+    /**
+     * Extracts the first balanced top-level JSON object so backups previously corrupted
+     * by non-truncating SAF overwrites (trailing stale bytes after the closing `}`) can still be recovered.
+     */
+    private fun extractLeadingJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else if (ch == '"') {
+                inString = true
+            } else if (ch == '{') {
+                depth++
+            } else if (ch == '}') {
+                depth--
+                if (depth == 0) {
+                    return text.substring(start, i + 1)
+                }
+            }
+        }
+        return null
     }
 }
 

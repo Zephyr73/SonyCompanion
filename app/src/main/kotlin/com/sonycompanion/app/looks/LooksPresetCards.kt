@@ -38,9 +38,12 @@ import com.sonycompanion.app.AlphaTabUnderline
 import com.sonycompanion.app.AlphaTextLink
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LookPaletteComparisonStrip
+import com.sonycompanion.app.PictureProfilePaletteComparisonStrip
 import com.sonycompanion.app.SonyAlphaPalette
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
+import com.sonycompanion.core.model.PictureProfileKneeMode
+import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
 
@@ -145,8 +148,8 @@ internal fun PresetCardShell(
                 )
             }
             .clickable(onClick = onClick)
-            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -339,6 +342,9 @@ internal fun PictureProfilePresetRow(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val isCustom = profile.customizeParameters &&
+        profile.slot != PictureProfileSlot.OFF &&
+        !profile.slot.isLutSlot
     val wbSpec = remember(profile) {
         PictureProfilePreset.formatWhiteBalanceSummary(
             wbMode = profile.wbMode,
@@ -347,10 +353,30 @@ internal fun PictureProfilePresetRow(
             gmShift = profile.wbShiftGreenMagenta,
         )
     }
-    val modeReq = when {
+    val middleLabel = if (isCustom) "GAMMA / COLOR" else "MODE REQ"
+    val middleValue = when {
+        isCustom -> "${profile.parameters.gamma.label} / ${profile.parameters.colorMode.label}"
+        profile.slot.requiresMovieOrSnq && profile.userLutIndex != null -> "User LUT ${profile.userLutIndex}"
         profile.slot.requiresMovieOrSnq -> "Movie / S&Q"
         profile.slot == PictureProfileSlot.OFF -> "All (non-Auto)"
         else -> "P/A/S/M • Movie"
+    }
+    val paramPills = remember(profile) {
+        if (!isCustom) {
+            emptyList()
+        } else {
+            val p = profile.parameters
+            buildList {
+                if (p.blackLevel != 0) add("Black" to CreativeLookPreset.formatSigned(p.blackLevel))
+                if (p.saturation != 0) add("Sat" to CreativeLookPreset.formatSigned(p.saturation))
+                if (p.colorPhase != 0) add("Phase" to CreativeLookPreset.formatSigned(p.colorPhase))
+                if (p.detailLevel != 0) add("Detail" to CreativeLookPreset.formatSigned(p.detailLevel))
+                if (p.hasAnyColorDepth()) add("Depth" to "Custom")
+                if (p.kneeMode == PictureProfileKneeMode.MANUAL) {
+                    add("Knee" to PictureProfileParameters.formatKneePoint(p.kneeManualPoint))
+                }
+            }
+        }
     }
 
     PresetCardShell(
@@ -377,13 +403,13 @@ internal fun PictureProfilePresetRow(
                 label = "PROFILE",
                 value = "${profile.slot.code} (${profile.slot.label})",
                 highlighted = true,
-                modifier = Modifier.weight(1.1f),
+                modifier = Modifier.weight(1.0f),
             )
             PresetSpecCell(
-                label = "MODE REQ",
-                value = modeReq,
-                highlighted = false,
-                modifier = Modifier.weight(0.9f),
+                label = middleLabel,
+                value = middleValue,
+                highlighted = isCustom,
+                modifier = Modifier.weight(1.1f),
             )
             PresetSpecCell(
                 label = "WHITE BAL",
@@ -393,16 +419,55 @@ internal fun PictureProfilePresetRow(
             )
         }
 
-        Text(
-            text = profile.slot.defaultSummary,
-            fontSize = 12.sp,
-            color = SonyAlphaPalette.TextMuted,
-        )
+        if (profile.slot != PictureProfileSlot.OFF && !profile.slot.isLutSlot) {
+            PictureProfilePaletteComparisonStrip(
+                preset = profile,
+                compact = true,
+            )
+        }
+
+        if (isCustom && paramPills.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                paramPills.forEach { (param, valText) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = param,
+                            fontSize = 11.sp,
+                            color = SonyAlphaPalette.TextMuted,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        )
+                        Text(
+                            text = valText,
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = SonyAlphaPalette.TextPrimary,
+                            style = TextStyle(
+                                fontFeatureSettings = "tnum",
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = if (isCustom) "Custom recipe (default slider values)" else profile.slot.defaultSummary,
+                fontSize = 12.sp,
+                color = SonyAlphaPalette.TextMuted,
+            )
+        }
 
         val tags = buildList {
-            if (profile.slot.requiresMovieOrSnq) add("MOVIE / S&Q ONLY" to SonyAlphaPalette.BusyAmber)
-            if (profile.slot.isLogPreset) add("CHECK BODY SUPPORT" to SonyAlphaPalette.BusyAmber)
-            if (profile.slot != PictureProfileSlot.OFF) add("CREATIVE LOOK OFF" to SonyAlphaPalette.TextMuted)
+            if (profile.slot.requiresMovieOrSnq) add("MOVIE ONLY" to SonyAlphaPalette.BusyAmber)
+            if (profile.slot.isLogPreset) add("CHECK CAMERA" to SonyAlphaPalette.BusyAmber)
         }
         if (tags.isNotEmpty()) {
             FlowRow(

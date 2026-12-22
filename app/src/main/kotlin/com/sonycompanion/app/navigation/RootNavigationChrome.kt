@@ -405,9 +405,12 @@ internal fun RootOverlayDialogs(
         )
     }
 
+    val looks by vm.looks.collectAsStateWithLifecycle()
     editingProfile?.let { profile ->
         PictureProfileEditorDialog(
             initial = profile,
+            readiness = looks.cameraReadiness,
+            onCheckReadiness = { onRunEditorApply { vm.looksController.checkCameraReadiness() } },
             onDismiss = onDismissProfile,
             onSave = { updated ->
                 vm.looksController.savePictureProfile(updated)

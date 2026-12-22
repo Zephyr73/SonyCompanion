@@ -1,6 +1,10 @@
 package com.sonycompanion.core.database
 
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.PictureProfileColorMode
+import com.sonycompanion.core.model.PictureProfileGamma
+import com.sonycompanion.core.model.PictureProfileKneeMode
+import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
@@ -130,7 +134,105 @@ class PresetBackupCodecTest {
     }
 
     @Test
-    fun `public builds keep StarterPresets empty and room migrations cover versions 1 to 4`() {
+    fun `v4 backup round-trips custom PP parameters and decodes legacy v3 profiles`() {
+        val customProfile = PictureProfilePreset(
+            id = "pp-custom",
+            name = "Custom Cine",
+            slot = PictureProfileSlot.PP2,
+            customizeParameters = true,
+            parameters = PictureProfileParameters(
+                blackLevel = -5,
+                gamma = PictureProfileGamma.CINE1,
+                kneeMode = PictureProfileKneeMode.MANUAL,
+                kneeManualPoint = 8750,
+                kneeManualSlope = 2,
+                colorMode = PictureProfileColorMode.SGAMUT3,
+                saturation = 12,
+                colorDepthRed = -3,
+                detailLevel = -2,
+            ),
+            wbMode = WhiteBalanceMode.KELVIN,
+            whiteBalanceKelvin = 5600,
+        )
+        val lutProfile = PictureProfilePreset(
+            id = "pp-lut",
+            name = "LUT 1",
+            slot = PictureProfileSlot.PPLUT1,
+            userLutIndex = 4,
+        )
+        val encoded = PresetBackupCodec.encode(emptyList(), listOf(customProfile, lutProfile))
+        val decoded = PresetBackupCodec.decode(encoded).getOrThrow()
+        assertEquals(2, decoded.pictureProfiles.size)
+        val decCustom = decoded.pictureProfiles[0]
+        assertTrue(decCustom.customizeParameters)
+        assertEquals(-5, decCustom.parameters.blackLevel)
+        assertEquals(PictureProfileGamma.CINE1, decCustom.parameters.gamma)
+        assertEquals(8750, decCustom.parameters.kneeManualPoint)
+        assertEquals(PictureProfileColorMode.SGAMUT3, decCustom.parameters.colorMode)
+        assertEquals(-3, decCustom.parameters.colorDepthRed)
+        assertEquals(4, decoded.pictureProfiles[1].userLutIndex)
+
+        val v3Legacy = """
+            {
+              "schemaVersion": 3,
+              "cameraModel": "ILCE-6700",
+              "exportedAtEpochMs": 1700000000000,
+              "presets": [],
+              "pictureProfiles": [
+                { "id": "legacy-pp", "name": "Legacy PP11", "slot": "PP11" }
+              ]
+            }
+        """.trimIndent()
+        val legacyDecoded = PresetBackupCodec.decode(v3Legacy).getOrThrow()
+        assertEquals(1, legacyDecoded.pictureProfiles.size)
+        assertFalse(legacyDecoded.pictureProfiles.first().customizeParameters)
+        assertEquals(PictureProfileSlot.PP11, legacyDecoded.pictureProfiles.first().slot)
+    }
+
+    @Test
+    fun `decode recovers backup with BOM and trailing stale overwrite bytes`() {
+        val corrupted = "\uFEFF" + """
+            {
+                "schemaVersion": 3,
+                "cameraModel": "ILCE-6700",
+                "exportedAtEpochMs": 1797820412223,
+                "presets": [
+                    {
+                        "id": "p-notes",
+                        "name": "Classic Neg",
+                        "baseLook": "FL",
+                        "notes": "Contains {braces} and \"quoted\" text",
+                        "wbMode": "AWB",
+                        "includeWhiteBalance": true,
+                        "wbShiftAmberBlue": 2.0,
+                        "wbShiftGreenMagenta": 1.5
+                    }
+                ],
+                "pictureProfiles": []
+            }datedAtEpochMs": 1797647115898
+                    }
+                ]
+            }
+        """.trimIndent()
+
+        val result = PresetBackupCodec.decode(corrupted)
+        assertTrue("Expected corrupted trailing-bytes backup to recover", result.isSuccess)
+        val bundle = result.getOrThrow()
+        assertEquals(1, bundle.presets.size)
+        assertEquals("Classic Neg", bundle.presets.first().name)
+        assertEquals("Contains {braces} and \"quoted\" text", bundle.presets.first().notes)
+        assertEquals(0, bundle.pictureProfiles.size)
+    }
+
+    @Test
+    fun `decode rejects completely invalid text and unrelated JSON`() {
+        assertTrue(PresetBackupCodec.decode("not json at all").isFailure)
+        assertTrue(PresetBackupCodec.decode("""{"hello": "world"}""").isFailure)
+        assertTrue(PresetBackupCodec.decode("""{"hello": "world"} trailing""").isFailure)
+    }
+
+    @Test
+    fun `public builds keep StarterPresets empty and room migrations cover versions 1 to 5`() {
         val starters = StarterPresets.defaults()
         assertTrue("Repository/FOSS builds must keep StarterPresets empty", starters.isEmpty())
         assertEquals(1, SonyCompanionDatabase.MIGRATION_1_2.startVersion)
@@ -139,5 +241,7 @@ class PresetBackupCodecTest {
         assertEquals(3, SonyCompanionDatabase.MIGRATION_2_3.endVersion)
         assertEquals(3, SonyCompanionDatabase.MIGRATION_3_4.startVersion)
         assertEquals(4, SonyCompanionDatabase.MIGRATION_3_4.endVersion)
+        assertEquals(4, SonyCompanionDatabase.MIGRATION_4_5.startVersion)
+        assertEquals(5, SonyCompanionDatabase.MIGRATION_4_5.endVersion)
     }
 }

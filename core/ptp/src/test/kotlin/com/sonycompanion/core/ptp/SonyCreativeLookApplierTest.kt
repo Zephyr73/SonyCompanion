@@ -5,6 +5,8 @@ import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.CreativeLookSlot
 import com.sonycompanion.core.model.WhiteBalanceMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,6 +33,13 @@ class SonyCreativeLookApplierTest {
         var colorTemp: Long = initialKelvin
         var abValue: Long = initialAb
         var gmValue: Long = initialGm
+        var ppValue: Long = 0L
+        var ppEnabled: Int = PtpConstants.PROP_ENABLE_TRUE
+        var hlgValue: Long = PtpConstants.HLG_STILL_OFF
+        var hlgEnabled: Int = PtpConstants.PROP_ENABLE_DISPLAY_ONLY
+        var logShootingActive: Boolean = false
+        var exposureProgram: Long? = null
+        var recordingState: Long? = null
 
         val writes = mutableListOf<Pair<Int, Long>>()
 
@@ -38,70 +47,146 @@ class SonyCreativeLookApplierTest {
 
         override fun fetchAllExtProps(): List<SonyExtPropDesc> {
             val isKelvin = wbCode == 0x8012L
-            return listOf(
-                SonyExtPropDesc(
-                    propCode = PtpConstants.DPC_SONY_CREATIVE_LOOK,
-                    dataType = SonyExtPropParser.DTC_UINT16,
-                    getSet = 1,
-                    isEnabled = 1,
-                    currentValue = lookCode,
-                    enumCount = 11,
-                    enumValues = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 0x0101L),
-                ),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_CONTRAST, SonyExtPropParser.DTC_INT8, 1, 1, contrast, -9, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_HIGHLIGHTS, SonyExtPropParser.DTC_INT8, 1, 1, highlights, -9, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHADOWS, SonyExtPropParser.DTC_INT8, 1, 1, shadows, -9, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_FADE, SonyExtPropParser.DTC_INT8, 1, 1, fade, 0, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SATURATION, SonyExtPropParser.DTC_INT8, 1, 1, saturation, -9, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHARPNESS, SonyExtPropParser.DTC_INT8, 1, 1, sharpness, 0, 9, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE, SonyExtPropParser.DTC_INT8, 1, 1, sharpnessRange, 1, 5, 1),
-                SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_CLARITY, SonyExtPropParser.DTC_INT8, 1, 1, clarity, 0, 9, 1),
-                SonyExtPropDesc(
-                    propCode = PtpConstants.DPC_WHITE_BALANCE,
-                    dataType = SonyExtPropParser.DTC_UINT16,
-                    getSet = 1,
-                    isEnabled = 1,
-                    currentValue = wbCode,
-                    enumCount = 7,
-                    enumValues = listOf(0x0002L, 0x0004L, 0x8010L, 0x8011L, 0x0006L, 0x8001L, 0x8012L),
-                ),
-                SonyExtPropDesc(
-                    propCode = PtpConstants.DPC_SONY_COLOR_TEMP,
-                    dataType = SonyExtPropParser.DTC_UINT16,
-                    getSet = 1,
-                    isEnabled = if (isKelvin) 1 else 0,
-                    currentValue = colorTemp,
-                    minValue = 2500L,
-                    maxValue = 9900L,
-                    stepValue = 100L,
-                ),
-                SonyExtPropDesc(
-                    propCode = PtpConstants.DPC_SONY_WB_AB,
-                    dataType = SonyExtPropParser.DTC_INT8,
-                    getSet = 1,
-                    isEnabled = 1,
-                    currentValue = abValue,
-                    minValue = abRange.first,
-                    maxValue = abRange.last,
-                    stepValue = 1L,
-                ),
-                SonyExtPropDesc(
-                    propCode = PtpConstants.DPC_SONY_WB_GM,
-                    dataType = SonyExtPropParser.DTC_INT8,
-                    getSet = 1,
-                    isEnabled = 1,
-                    currentValue = gmValue,
-                    minValue = gmRange.first,
-                    maxValue = gmRange.last,
-                    stepValue = 1L,
-                ),
-            )
+            val lookEnabled = if (ppValue != 0L || hlgValue == PtpConstants.HLG_STILL_ON || logShootingActive) {
+                PtpConstants.PROP_ENABLE_FALSE
+            } else {
+                PtpConstants.PROP_ENABLE_TRUE
+            }
+            return buildList {
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_CREATIVE_LOOK,
+                        dataType = SonyExtPropParser.DTC_UINT16,
+                        getSet = 1,
+                        isEnabled = lookEnabled,
+                        currentValue = if (lookEnabled == PtpConstants.PROP_ENABLE_TRUE) lookCode else 0L,
+                        enumCount = 11,
+                        enumValues = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 0x0101L),
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_PICTURE_PROFILE,
+                        dataType = SonyExtPropParser.DTC_UINT8,
+                        getSet = 1,
+                        isEnabled = if (hlgValue == PtpConstants.HLG_STILL_ON || logShootingActive) {
+                            PtpConstants.PROP_ENABLE_FALSE
+                        } else {
+                            ppEnabled
+                        },
+                        currentValue = ppValue,
+                        enumCount = 9,
+                        enumValues = listOf(0L, 1L, 2L, 3L, 4L, 5L, 6L, 10L, 11L),
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_HLG_STILL_IMAGE,
+                        dataType = SonyExtPropParser.DTC_UINT8,
+                        getSet = 1,
+                        isEnabled = hlgEnabled,
+                        currentValue = hlgValue,
+                        enumCount = 2,
+                        enumValues = listOf(2L, 1L),
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_LOG_SHOOTING_SUB,
+                        dataType = SonyExtPropParser.DTC_UINT8,
+                        getSet = 1,
+                        isEnabled = if (logShootingActive) PtpConstants.PROP_ENABLE_TRUE else PtpConstants.PROP_ENABLE_FALSE,
+                        currentValue = if (logShootingActive) 2L else 0L,
+                    ),
+                )
+                exposureProgram?.let { prog ->
+                    add(
+                        SonyExtPropDesc(
+                            propCode = PtpConstants.DPC_SONY_EXPOSURE_PROGRAM,
+                            dataType = SonyExtPropParser.DTC_UINT32,
+                            getSet = 1,
+                            isEnabled = PtpConstants.PROP_ENABLE_DISPLAY_ONLY,
+                            currentValue = prog,
+                        ),
+                    )
+                }
+                recordingState?.let { rec ->
+                    add(
+                        SonyExtPropDesc(
+                            propCode = PtpConstants.DPC_SONY_RECORDING_STATE,
+                            dataType = SonyExtPropParser.DTC_UINT8,
+                            getSet = 0,
+                            isEnabled = PtpConstants.PROP_ENABLE_DISPLAY_ONLY,
+                            currentValue = rec,
+                            enumCount = 2,
+                            enumValues = listOf(1L, 2L),
+                        ),
+                    )
+                }
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_CONTRAST, SonyExtPropParser.DTC_INT8, 1, lookEnabled, contrast, -9, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_HIGHLIGHTS, SonyExtPropParser.DTC_INT8, 1, lookEnabled, highlights, -9, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHADOWS, SonyExtPropParser.DTC_INT8, 1, lookEnabled, shadows, -9, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_FADE, SonyExtPropParser.DTC_INT8, 1, lookEnabled, fade, 0, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SATURATION, SonyExtPropParser.DTC_INT8, 1, lookEnabled, saturation, -9, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHARPNESS, SonyExtPropParser.DTC_INT8, 1, lookEnabled, sharpness, 0, 9, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE, SonyExtPropParser.DTC_INT8, 1, lookEnabled, sharpnessRange, 1, 5, 1))
+                add(SonyExtPropDesc(PtpConstants.DPC_SONY_CREATIVE_LOOK_CLARITY, SonyExtPropParser.DTC_INT8, 1, lookEnabled, clarity, 0, 9, 1))
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_WHITE_BALANCE,
+                        dataType = SonyExtPropParser.DTC_UINT16,
+                        getSet = 1,
+                        isEnabled = 1,
+                        currentValue = wbCode,
+                        enumCount = 7,
+                        enumValues = listOf(0x0002L, 0x0004L, 0x8010L, 0x8011L, 0x0006L, 0x8001L, 0x8012L),
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_COLOR_TEMP,
+                        dataType = SonyExtPropParser.DTC_UINT16,
+                        getSet = 1,
+                        isEnabled = if (isKelvin) 1 else 0,
+                        currentValue = colorTemp,
+                        minValue = 2500L,
+                        maxValue = 9900L,
+                        stepValue = 100L,
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_WB_AB,
+                        dataType = SonyExtPropParser.DTC_INT8,
+                        getSet = 1,
+                        isEnabled = 1,
+                        currentValue = abValue,
+                        minValue = abRange.first,
+                        maxValue = abRange.last,
+                        stepValue = 1L,
+                    ),
+                )
+                add(
+                    SonyExtPropDesc(
+                        propCode = PtpConstants.DPC_SONY_WB_GM,
+                        dataType = SonyExtPropParser.DTC_INT8,
+                        getSet = 1,
+                        isEnabled = 1,
+                        currentValue = gmValue,
+                        minValue = gmRange.first,
+                        maxValue = gmRange.last,
+                        stepValue = 1L,
+                    ),
+                )
+            }
         }
 
         override fun setExtPropValue(propCode: Int, dataType: Int, value: Long): Int {
             writes.add(propCode to value)
             when (propCode) {
                 PtpConstants.DPC_SONY_CREATIVE_LOOK -> lookCode = value
+                PtpConstants.DPC_SONY_PICTURE_PROFILE -> ppValue = value
+                PtpConstants.DPC_SONY_HLG_STILL_IMAGE -> hlgValue = value
                 PtpConstants.DPC_SONY_CREATIVE_LOOK_CONTRAST -> contrast = value
                 PtpConstants.DPC_SONY_CREATIVE_LOOK_HIGHLIGHTS -> highlights = value
                 PtpConstants.DPC_SONY_CREATIVE_LOOK_SHADOWS -> shadows = value
@@ -260,5 +345,58 @@ class SonyCreativeLookApplierTest {
         assertEquals(WhiteBalanceMode.CLOUDY, imported.wbMode)
         assertEquals(2.0, imported.wbShiftAmberBlue, 1e-6)
         assertEquals(2.0, imported.wbShiftGreenMagenta, 1e-6)
+    }
+
+    @Test
+    fun `applyPreset blocks when Picture Profile is active and disablePictureProfileAndApply switches cleanly`() {
+        val transport = FakeTransport().apply { ppValue = 4L }
+        val preset = CreativeLookPreset(name = "Daily FL", baseLook = CreativeLookBase.FL, contrast = 2)
+
+        val blocked = SonyCreativeLookApplier.applyPreset(transport, preset)
+        assertNotNull(blocked.blocker)
+        assertEquals(PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE, blocked.blocker?.code)
+        assertTrue(blocked.blocker!!.canDisablePictureProfile)
+        assertEquals("PP4", blocked.blocker?.activeSlotCode)
+        assertTrue(transport.writes.isEmpty())
+
+        val fixed = SonyCreativeLookApplier.disablePictureProfileAndApply(transport, preset)
+        assertNull(fixed.blocker)
+        assertEquals(0L, transport.ppValue)
+        assertEquals(CreativeLookBase.FL.sdkCode.toLong(), transport.lookCode)
+        assertEquals(2L, transport.contrast)
+    }
+
+    @Test
+    fun `applyPreset detects HLG Still, Log Shooting, Recording, Auto, and Scene modes`() {
+        val hlg = FakeTransport().apply {
+            hlgValue = PtpConstants.HLG_STILL_ON
+            hlgEnabled = PtpConstants.PROP_ENABLE_TRUE
+        }
+        val preset = CreativeLookPreset(name = "Film", baseLook = CreativeLookBase.FL)
+        val hlgBlocked = SonyCreativeLookApplier.applyPreset(hlg, preset)
+        assertEquals(PictureProfileBlockerCode.HLG_STILL_ACTIVE, hlgBlocked.blocker?.code)
+        assertTrue(hlgBlocked.blocker!!.canDisableHlgStill)
+
+        val hlgFixed = SonyCreativeLookApplier.disableHlgStillAndApply(hlg, preset)
+        assertNull(hlgFixed.blocker)
+        assertEquals(PtpConstants.HLG_STILL_OFF, hlg.hlgValue)
+
+        val log = FakeTransport().apply { logShootingActive = true }
+        assertEquals(PictureProfileBlockerCode.LOG_SHOOTING_ACTIVE, SonyCreativeLookApplier.applyPreset(log, preset).blocker?.code)
+
+        val rec = FakeTransport().apply { recordingState = 2L }
+        assertEquals(PictureProfileBlockerCode.RECORDING_ACTIVE, SonyCreativeLookApplier.applyPreset(rec, preset).blocker?.code)
+
+        val auto = FakeTransport().apply { exposureProgram = 0x00048000L }
+        assertEquals(PictureProfileBlockerCode.AUTO_SHOOTING_MODE, SonyCreativeLookApplier.applyPreset(auto, preset).blocker?.code)
+
+        val scene = FakeTransport().apply { exposureProgram = 0x00058011L }
+        assertEquals(PictureProfileBlockerCode.SCENE_SELECTION_MODE, SonyCreativeLookApplier.applyPreset(scene, preset).blocker?.code)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `readCurrentLook throws clear error when Picture Profile is active`() {
+        val transport = FakeTransport().apply { ppValue = 11L }
+        SonyCreativeLookApplier.readCurrentLook(transport)
     }
 }

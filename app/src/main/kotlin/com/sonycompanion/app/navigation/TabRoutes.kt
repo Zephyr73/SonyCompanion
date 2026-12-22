@@ -163,7 +163,13 @@ internal fun LooksTabRoute(
         onToggleFavoriteProfile = vm.looksController::togglePictureProfileFavorite,
         onDeleteProfile = { vm.looksController.deletePictureProfile(it.id) },
         onDismissStatus = vm.looksController::clearLookStatus,
-        onDismissBlocker = vm.looksController::clearProfileBlocker,
+        onDismissBlocker = vm.looksController::clearBlocker,
+        onCheckCameraReadiness = vm.looksController::checkCameraReadiness,
+        onInvalidateReadiness = vm.looksController::invalidateCameraReadiness,
+        onRetryBlocked = vm.looksController::retryBlockedOperation,
+        onDisablePpAndRetry = vm.looksController::disablePictureProfileAndRetryLook,
+        onDisableHlgAndRetry = vm.looksController::disableHlgStillAndRetry,
+        onApplyBlockedProfileOnSlot = vm.looksController::applyBlockedProfileOnSlot,
     )
 }
 

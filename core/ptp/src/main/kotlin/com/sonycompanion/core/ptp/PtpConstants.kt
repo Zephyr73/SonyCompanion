@@ -92,6 +92,38 @@ object PtpConstants {
     const val DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE = 0xD101
     const val DPC_SONY_CREATIVE_LOOK_CLARITY = 0xD102
     const val DPC_SONY_EXPOSURE_PROGRAM = 0x500E
+    const val DPC_SONY_LOG_SELECT_LUT = 0xD03C
+    const val DPC_SONY_PP_USER_LUT = 0xD0CC
+    const val DPC_SONY_PP_BLACK_LEVEL = 0xD0E0
+    const val DPC_SONY_PP_GAMMA = 0xD0E1
+    const val DPC_SONY_PP_BLACK_GAMMA_RANGE = 0xD0E2
+    const val DPC_SONY_PP_BLACK_GAMMA_LEVEL = 0xD0E3
+    const val DPC_SONY_PP_KNEE_MODE = 0xD0E4
+    const val DPC_SONY_PP_KNEE_AUTO_MAX_POINT = 0xD0E5
+    const val DPC_SONY_PP_KNEE_AUTO_SENSITIVITY = 0xD0E6
+    const val DPC_SONY_PP_KNEE_MANUAL_POINT = 0xD0E7
+    const val DPC_SONY_PP_KNEE_MANUAL_SLOPE = 0xD0E8
+    const val DPC_SONY_PP_COLOR_MODE = 0xD0E9
+    const val DPC_SONY_PP_SATURATION = 0xD0EA
+    const val DPC_SONY_PP_COLOR_PHASE = 0xD0EB
+    const val DPC_SONY_PP_COLOR_DEPTH_RED = 0xD0EC
+    const val DPC_SONY_PP_COLOR_DEPTH_GREEN = 0xD0ED
+    const val DPC_SONY_PP_COLOR_DEPTH_BLUE = 0xD0EE
+    const val DPC_SONY_PP_COLOR_DEPTH_CYAN = 0xD0EF
+    const val DPC_SONY_PP_COLOR_DEPTH_MAGENTA = 0xD0F0
+    const val DPC_SONY_PP_COLOR_DEPTH_YELLOW = 0xD0F1
+    const val DPC_SONY_PP_DETAIL_LEVEL = 0xD0F2
+    const val DPC_SONY_PP_DETAIL_ADJUST_MODE = 0xD0F3
+    const val DPC_SONY_PP_DETAIL_VH_BALANCE = 0xD0F4
+    const val DPC_SONY_PP_DETAIL_BW_BALANCE = 0xD0F5
+    const val DPC_SONY_PP_DETAIL_LIMIT = 0xD0F6
+    const val DPC_SONY_PP_DETAIL_CRISPENING = 0xD0F7
+    const val DPC_SONY_PP_DETAIL_HI_LIGHT = 0xD0F8
+    const val DPC_SONY_PP_COPY = 0xD0F9
+    const val DPC_SONY_PP_ACTIVE_STATUS = 0xD107
+    const val DPC_SONY_CREATIVE_LOOK_ACTIVE_STATUS = 0xD108
+    const val DPC_SONY_HLG_STILL_IMAGE = 0xD15D
+    const val DPC_SONY_LOG_SHOOTING_SUB = 0xD196
     const val DPC_SONY_EXPOSURE_MODE = 0xD201
     const val DPC_SONY_F_NUMBER = 0xD20C
     const val DPC_SONY_SHUTTER_SPEED = 0xD20D
@@ -131,4 +163,8 @@ object PtpConstants {
     const val PROP_ENABLE_TRUE = 1
     const val PROP_ENABLE_DISPLAY_ONLY = 2
     const val PROP_ENABLE_SET_ONLY = 3
+
+    // Sony 0xD15D HLG Still Image values
+    const val HLG_STILL_OFF = 1L
+    const val HLG_STILL_ON = 2L
 }

@@ -8,6 +8,7 @@ import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaExifMetadata
 import com.sonycompanion.core.ptp.PictureProfileBlocker
+import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.SonyPropOption
 import com.sonycompanion.core.ptp.SonyRemoteStatus
@@ -103,8 +104,13 @@ data class CreativeLooksUiState(
     val baselineCameraLook: CreativeLookPreset? = null,
     val lastAppliedProfileId: String? = null,
     val baselineCameraProfile: PictureProfilePreset? = null,
-    val profileBlocker: PictureProfileBlocker? = null,
+    val activeBlocker: PictureProfileBlocker? = null,
+    val cameraReadiness: PictureProfileCameraReadiness? = null,
+    val pendingBlockedLook: CreativeLookPreset? = null,
+    val pendingBlockedProfile: PictureProfilePreset? = null,
     val statusText: String = "",
+    val statusIsError: Boolean = false,
+    val statusSequence: Long = 0L,
     val probeText: String = "",
 )
 

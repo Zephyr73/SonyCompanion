@@ -76,14 +76,44 @@ class SonyCompanionDatabaseMigrationTest {
             )
             """.trimIndent(),
         )
-        migrated.query("SELECT slot, wbShiftAmberBlue, wbShiftGreenMagenta FROM picture_profile_presets WHERE id = 'pp-v4'")
-            .use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("PP11", cursor.getString(0))
-                assertEquals(0.5, cursor.getDouble(1), 1e-6)
-                assertEquals(-0.25, cursor.getDouble(2), 1e-6)
-            }
         migrated.close()
+
+        val migratedV5 = helper.runMigrationsAndValidate(
+            dbName,
+            5,
+            true,
+            SonyCompanionDatabase.MIGRATION_4_5,
+        )
+        migratedV5.query(
+            "SELECT slot, customizeParameters, parametersJson, userLutIndex FROM picture_profile_presets WHERE id = 'pp-v4'",
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("PP11", cursor.getString(0))
+            assertEquals(0, cursor.getInt(1))
+            assertEquals("", cursor.getString(2))
+            assertTrue(cursor.isNull(3))
+        }
+        migratedV5.execSQL(
+            """
+            INSERT INTO picture_profile_presets (
+                id, name, slot, customizeParameters, parametersJson, userLutIndex,
+                wbMode, whiteBalanceKelvin, wbShiftAmberBlue, wbShiftGreenMagenta,
+                notes, tagsCsv, isFavorite, isStarter, updatedAtEpochMs
+            ) VALUES (
+                'pp-v5', 'Custom PP1', 'PP1', 1, '{"blackLevel":-5}', NULL,
+                'KEEP_CAMERA', 5500, 0.0, 0.0,
+                'custom', 'cine', 0, 0, 1700000000002
+            )
+            """.trimIndent(),
+        )
+        migratedV5.query(
+            "SELECT customizeParameters, parametersJson FROM picture_profile_presets WHERE id = 'pp-v5'",
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+            assertEquals("{\"blackLevel\":-5}", cursor.getString(1))
+        }
+        migratedV5.close()
     }
 
     @Test
