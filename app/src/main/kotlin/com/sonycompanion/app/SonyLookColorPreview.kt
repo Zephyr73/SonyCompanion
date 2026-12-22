@@ -42,6 +42,7 @@ import com.sonycompanion.core.model.WhiteBalanceMode
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import java.util.Collections
 
 /**
  * Curated 10-swatch ColorChecker-inspired photographic reference strip:
@@ -83,25 +84,56 @@ object SonyLookColorSimulator {
     internal val referenceColors: ImmutableList<Color> =
         referenceSwatches.map { it.baseColor }.toImmutableList()
 
-    private fun toWhiteBalancedOklch(
-        color: Color,
-        wbMode: WhiteBalanceMode,
-        kelvin: Int,
-        abShift: Double,
-        gmShift: Double,
-    ): FloatArray {
-        val linIn = floatArrayOf(
-            SonyColorMath.srgbToLinear(color.red),
-            SonyColorMath.srgbToLinear(color.green),
-            SonyColorMath.srgbToLinear(color.blue),
+    private val referenceLinearRgb: Array<FloatArray> = Array(referenceSwatches.size) { idx ->
+        val c = referenceSwatches[idx].baseColor
+        floatArrayOf(
+            SonyColorMath.srgbToLinear(c.red),
+            SonyColorMath.srgbToLinear(c.green),
+            SonyColorMath.srgbToLinear(c.blue),
         )
-        val wbLin = SonyColorMath.applyWhiteBalanceLinear(
-            rgb = linIn,
-            wbMode = wbMode,
-            kelvin = kelvin,
-            abShift = abShift,
-            gmShift = gmShift,
+    }
+
+    private data class LookVisualKey(
+        val baseLook: CreativeLookBase,
+        val contrast: Int,
+        val highlights: Int,
+        val shadows: Int,
+        val fade: Int,
+        val saturation: Int,
+        val wbMode: WhiteBalanceMode,
+        val kelvin: Int,
+        val abShift: Double,
+        val gmShift: Double,
+    )
+
+    private data class ProfileVisualKey(
+        val params: PictureProfileParameters,
+        val wbMode: WhiteBalanceMode,
+        val kelvin: Int,
+        val abShift: Double,
+        val gmShift: Double,
+    )
+
+    private const val PALETTE_CACHE_MAX = 128
+
+    private val lookPaletteCache: MutableMap<LookVisualKey, ImmutableList<Color>> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<LookVisualKey, ImmutableList<Color>>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LookVisualKey, ImmutableList<Color>>): Boolean =
+                    size > PALETTE_CACHE_MAX
+            },
         )
+
+    private val profilePaletteCache: MutableMap<ProfileVisualKey, ImmutableList<Color>> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<ProfileVisualKey, ImmutableList<Color>>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ProfileVisualKey, ImmutableList<Color>>): Boolean =
+                    size > PALETTE_CACHE_MAX
+            },
+        )
+
+    private fun toWhiteBalancedOklch(linIn: FloatArray, wbGains: FloatArray): FloatArray {
+        val wbLin = SonyColorMath.applyWhiteBalanceGains(linIn, wbGains)
         return SonyColorMath.oklabToOklch(
             SonyColorMath.linearRgbToOklab(
                 wbLin[0].coerceIn(0f, 1f),
@@ -109,6 +141,61 @@ object SonyLookColorSimulator {
                 wbLin[2].coerceIn(0f, 1f),
             ),
         )
+    }
+
+    fun simulateLookPalette(preset: CreativeLookPreset): ImmutableList<Color> {
+        val key = LookVisualKey(
+            baseLook = preset.baseLook,
+            contrast = preset.contrast,
+            highlights = preset.highlights,
+            shadows = preset.shadows,
+            fade = preset.fade,
+            saturation = preset.saturation,
+            wbMode = preset.effectiveWbMode,
+            kelvin = preset.whiteBalanceKelvin,
+            abShift = preset.wbShiftAmberBlue,
+            gmShift = preset.wbShiftGreenMagenta,
+        )
+        lookPaletteCache[key]?.let { return it }
+        val wbGains = SonyColorMath.computeWhiteBalanceGains(
+            wbMode = key.wbMode,
+            kelvin = key.kelvin,
+            abShift = key.abShift,
+            gmShift = key.gmShift,
+        )
+        val lookCurve = curveParamsFor(preset.baseLook)
+        val computed = List(referenceSwatches.size) { idx ->
+            simulateSwatchInternal(referenceSwatches[idx], referenceLinearRgb[idx], wbGains, lookCurve, preset)
+        }.toImmutableList()
+        lookPaletteCache[key] = computed
+        return computed
+    }
+
+    fun simulateProfilePalette(preset: PictureProfilePreset): ImmutableList<Color> {
+        val params = if (preset.customizeParameters) {
+            preset.parameters.clamped()
+        } else {
+            PictureProfileParameters.defaultsForSlot(preset.slot)
+        }
+        val key = ProfileVisualKey(
+            params = params,
+            wbMode = preset.wbMode,
+            kelvin = preset.whiteBalanceKelvin,
+            abShift = preset.wbShiftAmberBlue,
+            gmShift = preset.wbShiftGreenMagenta,
+        )
+        profilePaletteCache[key]?.let { return it }
+        val wbGains = SonyColorMath.computeWhiteBalanceGains(
+            wbMode = key.wbMode,
+            kelvin = key.kelvin,
+            abShift = key.abShift,
+            gmShift = key.gmShift,
+        )
+        val computed = List(referenceSwatches.size) { idx ->
+            simulateProfileSwatchInternal(referenceLinearRgb[idx], wbGains, params)
+        }.toImmutableList()
+        profilePaletteCache[key] = computed
+        return computed
     }
 
     private data class LookCurveParams(
@@ -133,13 +220,28 @@ object SonyLookColorSimulator {
     }
 
     fun simulateSwatch(spec: PaletteSwatchSpec, preset: CreativeLookPreset): Color {
-        val lch = toWhiteBalancedOklch(
-            color = spec.baseColor,
+        val linIn = floatArrayOf(
+            SonyColorMath.srgbToLinear(spec.baseColor.red),
+            SonyColorMath.srgbToLinear(spec.baseColor.green),
+            SonyColorMath.srgbToLinear(spec.baseColor.blue),
+        )
+        val wbGains = SonyColorMath.computeWhiteBalanceGains(
             wbMode = preset.effectiveWbMode,
             kelvin = preset.whiteBalanceKelvin,
             abShift = preset.wbShiftAmberBlue,
             gmShift = preset.wbShiftGreenMagenta,
         )
+        return simulateSwatchInternal(spec, linIn, wbGains, curveParamsFor(preset.baseLook), preset)
+    }
+
+    private fun simulateSwatchInternal(
+        spec: PaletteSwatchSpec,
+        linIn: FloatArray,
+        wbGains: FloatArray,
+        lookCurve: LookCurveParams,
+        preset: CreativeLookPreset,
+    ): Color {
+        val lch = toWhiteBalancedOklch(linIn, wbGains)
         val styledLch = SonyColorMath.applyBaseLookOklch(lch, preset.baseLook)
 
         val satScale = (1f + (preset.saturation / 9f) * 0.55f).coerceIn(0f, 1.85f)
@@ -150,7 +252,6 @@ object SonyLookColorSimulator {
         val lab = SonyColorMath.oklchToOklab(styledLch[0], styledLch[1], styledLch[2])
         val linStyled = SonyColorMath.oklabToLinearRgb(lab[0], lab[1], lab[2])
 
-        val lookCurve = curveParamsFor(preset.baseLook)
         val yIn = SonyColorMath.linearLuma(linStyled[0], linStyled[1], linStyled[2]).coerceIn(0f, 1f)
         val yOutSrgb = SonyColorMath.evaluateLookToneCurve(
             linearY = yIn,
@@ -190,14 +291,26 @@ object SonyLookColorSimulator {
         } else {
             PictureProfileParameters.defaultsForSlot(preset.slot)
         }
-
-        val lch = toWhiteBalancedOklch(
-            color = spec.baseColor,
+        val linIn = floatArrayOf(
+            SonyColorMath.srgbToLinear(spec.baseColor.red),
+            SonyColorMath.srgbToLinear(spec.baseColor.green),
+            SonyColorMath.srgbToLinear(spec.baseColor.blue),
+        )
+        val wbGains = SonyColorMath.computeWhiteBalanceGains(
             wbMode = preset.wbMode,
             kelvin = preset.whiteBalanceKelvin,
             abShift = preset.wbShiftAmberBlue,
             gmShift = preset.wbShiftGreenMagenta,
         )
+        return simulateProfileSwatchInternal(linIn, wbGains, params)
+    }
+
+    private fun simulateProfileSwatchInternal(
+        linIn: FloatArray,
+        wbGains: FloatArray,
+        params: PictureProfileParameters,
+    ): Color {
+        val lch = toWhiteBalancedOklch(linIn, wbGains)
         val modeLch = SonyColorMath.applyColorModeOklch(lch, params.colorMode)
         if (params.colorMode != PictureProfileColorMode.BW) {
             val satFactor = ((params.saturation + 32f) / 32f).let { raw ->
@@ -272,9 +385,8 @@ fun LookPaletteComparisonStrip(
     modifier: Modifier = Modifier,
     compact: Boolean = true,
 ) {
-    val swatches = SonyLookColorSimulator.referenceSwatches
     val styledColors = remember(preset) {
-        swatches.map { SonyLookColorSimulator.simulateSwatch(it, preset) }.toImmutableList()
+        SonyLookColorSimulator.simulateLookPalette(preset)
     }
     val curvePoints = remember(preset, compact) {
         if (compact) null else SonyLookColorSimulator.sampleLookCurve(preset)
@@ -315,9 +427,8 @@ fun PictureProfilePaletteComparisonStrip(
     modifier: Modifier = Modifier,
     compact: Boolean = true,
 ) {
-    val swatches = SonyLookColorSimulator.referenceSwatches
     val styledColors = remember(preset) {
-        swatches.map { SonyLookColorSimulator.simulateProfileSwatch(it, preset) }.toImmutableList()
+        SonyLookColorSimulator.simulateProfilePalette(preset)
     }
     val curvePoints = remember(preset, compact) {
         if (compact) null else SonyLookColorSimulator.sampleProfileCurve(preset)
@@ -520,9 +631,10 @@ private fun ToneCurveMiniGraph(
             strokeWidth = 1f,
         )
         if (curvePoints.size < 2) return@Canvas
-        curvePath.reset()
+        curvePath.rewind()
         val lastIdx = (curvePoints.size - 1).coerceAtLeast(1)
-        curvePoints.forEachIndexed { idx, y ->
+        for (idx in curvePoints.indices) {
+            val y = curvePoints[idx]
             val px = plotLeft + plotW * (idx.toFloat() / lastIdx)
             val py = plotTop + plotH * (1f - y.coerceIn(0f, 1f))
             if (idx == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
@@ -546,9 +658,9 @@ private fun SwatchBarCanvas(
         val totalGapPx = gapPx * (colors.size - 1)
         val cellWidth = (size.width - totalGapPx) / colors.size
         var x = 0f
-        colors.forEach { color ->
+        for (i in colors.indices) {
             drawRect(
-                color = color,
+                color = colors[i],
                 topLeft = Offset(x, 0f),
                 size = Size(cellWidth.coerceAtLeast(0f), size.height),
             )

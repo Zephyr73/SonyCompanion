@@ -27,6 +27,10 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Expanded Parser & QR Unit Tests**: Added `QrScannerDecoderTest` plus OOM-guard and dual-slot handle collision tests in `SonyRemoteTransferParserTest`, `PtpParsersTest`, and `AppUpdaterTest`.
 
 ### Changed
+- **Lightweight Scroll Performance Optimizations**:
+  - Precomputed reference linear-RGB swatches and hoisted White Balance gain calculations (`SonyColorMath.computeWhiteBalanceGains` / `applyWhiteBalanceGains`) with bounded 128-entry LRU caches (`SonyLookColorSimulator.simulateLookPalette` / `simulateProfilePalette`) keyed on visual parameters so scrolling cards back into view takes 0ms, and switched `ToneCurveMiniGraph` to `Path.rewind()`.
+  - Flattened `LooksScreen` lazy grid items (removing redundant wrapper `Column` + `AlphaDivider` nodes in favor of `1.dp` grid spacing over `SubtleDivider`) and added explicit `rememberLazyGridState()`.
+  - Deferred `TransferScreen` scroll-state tracking into `snapshotFlow { gridState.isScrollInProgress }` and replaced `TransferFastScrollbar`'s `BoxWithConstraints` subcomposition with `Modifier.onSizeChanged` + Layout-phase `Modifier.offset { ... }`.
 - **Codebase Hardening, Decomposition & Compose Stability**:
   - Added shared `SonyJson` (`:core:model`) and unified `CameraConnectionRequiredModal` (`app/ui/ConnectionModals.kt`), removing dead `PresetFilterBar`, `AppPermissions.hasCameraPermission`, unused `darkTheme` parameter, `PictureProfileSlot.candidateCodes`, `PPLUT_CODE_UNVERIFIED`, unused WB/BLE forwarding shims, and single-entry warning enums.
   - Broke the `SonyPictureProfileApplier` ↔ `SonyCreativeLookApplier` circular dependency by extracting `SonyCameraColorGuard` (also removing raw PTP opcodes and `Thread.sleep` from `LooksController`) and `SonyPropDumpFormatter`; deduplicated `PtpIpSession`/`UsbPtpSession` via `createEndpoint` and shared `SonySdioProtocol` helpers.

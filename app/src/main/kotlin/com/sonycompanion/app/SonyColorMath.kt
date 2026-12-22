@@ -40,6 +40,8 @@ internal object SonyColorMath {
     private const val HUE_CYAN = 195f
     private const val HUE_BLUE = 264f
     private const val HUE_MAGENTA = 328f
+    private val REF_WHITE_POINT_LINEAR: FloatArray = kelvinToLinearRgb(REF_CCT_KELVIN)
+    private val IDENTITY_GAINS: FloatArray = floatArrayOf(1f, 1f, 1f)
 
     fun srgbToLinear(c: Float): Float {
         val v = c.coerceIn(0f, 1f)
@@ -120,6 +122,63 @@ internal object SonyColorMath {
     }
 
     /**
+     * Precomputes the 3-channel linear-light White Balance gain triplet once per preset
+     * so multi-swatch palette simulation avoids repeating Planckian `ln`/`pow`/`exp` math per swatch.
+     */
+    fun computeWhiteBalanceGains(
+        wbMode: WhiteBalanceMode,
+        kelvin: Int,
+        abShift: Double,
+        gmShift: Double,
+    ): FloatArray {
+        if (wbMode == WhiteBalanceMode.KEEP_CAMERA) return IDENTITY_GAINS
+        val targetCct = when (wbMode) {
+            WhiteBalanceMode.KELVIN -> kelvin.toFloat()
+            WhiteBalanceMode.DAYLIGHT, WhiteBalanceMode.AWB -> REF_CCT_KELVIN
+            WhiteBalanceMode.CLOUDY -> 6100f
+            WhiteBalanceMode.SHADE -> 7200f
+            WhiteBalanceMode.INCANDESCENT -> 3200f
+            WhiteBalanceMode.FLUORESCENT -> 4300f
+            WhiteBalanceMode.KEEP_CAMERA -> REF_CCT_KELVIN
+        }
+
+        val targetWp = if (targetCct == REF_CCT_KELVIN) {
+            REF_WHITE_POINT_LINEAR
+        } else {
+            kelvinToLinearRgb(targetCct)
+        }
+        var gainR = REF_WHITE_POINT_LINEAR[0] / targetWp[0].coerceAtLeast(1e-3f)
+        var gainG = REF_WHITE_POINT_LINEAR[1] / targetWp[1].coerceAtLeast(1e-3f)
+        var gainB = REF_WHITE_POINT_LINEAR[2] / targetWp[2].coerceAtLeast(1e-3f)
+
+        // Normalize CCT gain by mid-gray luminance so WB doesn't shift exposure dramatically
+        val cctLuma = linearLuma(gainR, gainG, gainB).coerceAtLeast(1e-3f)
+        gainR /= cctLuma
+        gainG /= cctLuma
+        gainB /= cctLuma
+
+        // Fine A-B (+ = Amber/warm, - = Blue/cool) and G-M (- = Green, + = Magenta matching 0xD210)
+        val abK = (abShift.toFloat() / 7f) * 0.34f
+        val gmK = (gmShift.toFloat() / 7f) * 0.28f
+        if (abK != 0f || gmK != 0f) {
+            gainR *= exp(abK + gmK * 0.42f)
+            gainG *= exp(-gmK)
+            gainB *= exp(-abK + gmK * 0.42f)
+        }
+
+        return floatArrayOf(gainR, gainG, gainB)
+    }
+
+    fun applyWhiteBalanceGains(rgb: FloatArray, gains: FloatArray): FloatArray {
+        if (gains === IDENTITY_GAINS) return rgb
+        return floatArrayOf(
+            (rgb[0] * gains[0]).coerceIn(0f, 1.5f),
+            (rgb[1] * gains[1]).coerceIn(0f, 1.5f),
+            (rgb[2] * gains[2]).coerceIn(0f, 1.5f),
+        )
+    }
+
+    /**
      * Applies multiplicative linear-light White Balance gain so highlights warm/cool accurately
      * while pure black remains strictly neutral.
      */
@@ -131,40 +190,7 @@ internal object SonyColorMath {
         gmShift: Double,
     ): FloatArray {
         if (wbMode == WhiteBalanceMode.KEEP_CAMERA) return rgb
-        val targetCct = when (wbMode) {
-            WhiteBalanceMode.KELVIN -> kelvin.toFloat()
-            WhiteBalanceMode.DAYLIGHT, WhiteBalanceMode.AWB -> REF_CCT_KELVIN
-            WhiteBalanceMode.CLOUDY -> 6100f
-            WhiteBalanceMode.SHADE -> 7200f
-            WhiteBalanceMode.INCANDESCENT -> 3200f
-            WhiteBalanceMode.FLUORESCENT -> 4300f
-            WhiteBalanceMode.KEEP_CAMERA -> REF_CCT_KELVIN
-        }
-
-        val refWp = kelvinToLinearRgb(REF_CCT_KELVIN)
-        val targetWp = kelvinToLinearRgb(targetCct)
-        var gainR = (refWp[0] / targetWp[0].coerceAtLeast(1e-3f))
-        var gainG = (refWp[1] / targetWp[1].coerceAtLeast(1e-3f))
-        var gainB = (refWp[2] / targetWp[2].coerceAtLeast(1e-3f))
-
-        // Normalize CCT gain by mid-gray luminance so WB doesn't shift exposure dramatically
-        val cctLuma = linearLuma(gainR, gainG, gainB).coerceAtLeast(1e-3f)
-        gainR /= cctLuma
-        gainG /= cctLuma
-        gainB /= cctLuma
-
-        // Fine A-B (+ = Amber/warm, - = Blue/cool) and G-M (- = Green, + = Magenta matching 0xD210)
-        val abK = (abShift.toFloat() / 7f) * 0.34f
-        val gmK = (gmShift.toFloat() / 7f) * 0.28f
-        gainR *= exp(abK + gmK * 0.42f)
-        gainG *= exp(-gmK)
-        gainB *= exp(-abK + gmK * 0.42f)
-
-        return floatArrayOf(
-            (rgb[0] * gainR).coerceIn(0f, 1.5f),
-            (rgb[1] * gainG).coerceIn(0f, 1.5f),
-            (rgb[2] * gainB).coerceIn(0f, 1.5f),
-        )
+        return applyWhiteBalanceGains(rgb, computeWhiteBalanceGains(wbMode, kelvin, abShift, gmShift))
     }
 
     /**

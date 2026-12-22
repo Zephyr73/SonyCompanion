@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -232,11 +233,14 @@ fun CreativeLooksScreen(
         val isMultiColumn = LocalWindowInfo.current.containerSize.width >= with(LocalDensity.current) {
             600.dp.roundToPx()
         }
+        val gridState = rememberLazyGridState()
+        val hasDisplayedItems = if (isProfiles) displayedProfiles.isNotEmpty() else displayedLooks.isNotEmpty()
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(if (isMultiColumn) 2 else 1),
             modifier = Modifier
                 .weight(1f)
-                .background(if (isMultiColumn) SonyAlphaPalette.SubtleDivider else SonyAlphaPalette.ObsidianBg),
+                .background(if (hasDisplayedItems) SonyAlphaPalette.SubtleDivider else SonyAlphaPalette.ObsidianBg),
             verticalArrangement = Arrangement.spacedBy(1.dp),
             horizontalArrangement = Arrangement.spacedBy(1.dp),
             contentPadding = PaddingValues(bottom = 88.dp),
@@ -256,25 +260,22 @@ fun CreativeLooksScreen(
                     }
                 } else {
                     items(items = displayedProfiles, key = { it.id }, contentType = { "profile_card" }) { profile ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            PictureProfilePresetRow(
-                                profile = profile,
-                                isApplied = looksState.lastAppliedProfileId == profile.id,
-                                isBusy = looksState.isBusy,
-                                onClick = { onEditProfile(profile) },
-                                onApply = { runWithConnectionCheck { onApplyProfile(profile) } },
-                                onToggleFavorite = { onToggleFavoriteProfile(profile) },
-                                onDuplicate = { onDuplicateProfile(profile) },
-                                onDelete = {
-                                    pendingDelete = PendingDeleteTarget(
-                                        title = profile.name,
-                                        subtitle = "${profile.slot.code} • ${profile.slot.label}",
-                                        onConfirm = { onDeleteProfile(profile) },
-                                    )
-                                },
-                            )
-                            if (!isMultiColumn) AlphaDivider()
-                        }
+                        PictureProfilePresetRow(
+                            profile = profile,
+                            isApplied = looksState.lastAppliedProfileId == profile.id,
+                            isBusy = looksState.isBusy,
+                            onClick = { onEditProfile(profile) },
+                            onApply = { runWithConnectionCheck { onApplyProfile(profile) } },
+                            onToggleFavorite = { onToggleFavoriteProfile(profile) },
+                            onDuplicate = { onDuplicateProfile(profile) },
+                            onDelete = {
+                                pendingDelete = PendingDeleteTarget(
+                                    title = profile.name,
+                                    subtitle = "${profile.slot.code} • ${profile.slot.label}",
+                                    onConfirm = { onDeleteProfile(profile) },
+                                )
+                            },
+                        )
                     }
                 }
             } else {
@@ -292,25 +293,22 @@ fun CreativeLooksScreen(
                     }
                 } else {
                     items(items = displayedLooks, key = { it.id }, contentType = { "look_card" }) { preset ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            LookPresetRow(
-                                preset = preset,
-                                isApplied = looksState.lastAppliedPresetId == preset.id,
-                                isBusy = looksState.isBusy,
-                                onClick = { onEditLook(preset) },
-                                onApply = { runWithConnectionCheck { onApplyLook(preset) } },
-                                onToggleFavorite = { onToggleFavoriteLook(preset) },
-                                onDuplicate = { onDuplicateLook(preset) },
-                                onDelete = {
-                                    pendingDelete = PendingDeleteTarget(
-                                        title = preset.name,
-                                        subtitle = "${preset.baseLook.code} • ${preset.baseLook.label}",
-                                        onConfirm = { onDeleteLook(preset) },
-                                    )
-                                },
-                            )
-                            if (!isMultiColumn) AlphaDivider()
-                        }
+                        LookPresetRow(
+                            preset = preset,
+                            isApplied = looksState.lastAppliedPresetId == preset.id,
+                            isBusy = looksState.isBusy,
+                            onClick = { onEditLook(preset) },
+                            onApply = { runWithConnectionCheck { onApplyLook(preset) } },
+                            onToggleFavorite = { onToggleFavoriteLook(preset) },
+                            onDuplicate = { onDuplicateLook(preset) },
+                            onDelete = {
+                                pendingDelete = PendingDeleteTarget(
+                                    title = preset.name,
+                                    subtitle = "${preset.baseLook.code} • ${preset.baseLook.label}",
+                                    onConfirm = { onDeleteLook(preset) },
+                                )
+                            },
+                        )
                     }
                 }
             }

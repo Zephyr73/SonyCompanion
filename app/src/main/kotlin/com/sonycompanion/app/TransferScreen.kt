@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -230,10 +231,25 @@ fun TransferScreen(
             }
         }
 
-        LaunchedEffect(gridState.isScrollInProgress) {
-            if (gridState.isScrollInProgress && state.isScanning && !isDraggingScrollbar) {
-                userScrolledDuringScan = true
-            }
+        val latestIsScanning by rememberUpdatedState(state.isScanning)
+        val latestDragging by rememberUpdatedState(isDraggingScrollbar)
+
+        LaunchedEffect(gridState) {
+            snapshotFlow { gridState.isScrollInProgress }
+                .distinctUntilChanged()
+                .collect { scrolling ->
+                    if (scrolling) {
+                        if (latestIsScanning && !latestDragging) {
+                            userScrolledDuringScan = true
+                        }
+                        showScrollbarChrome = true
+                    } else if (!latestDragging && showScrollbarChrome) {
+                        delay(1400)
+                        if (!gridState.isScrollInProgress && !latestDragging) {
+                            showScrollbarChrome = false
+                        }
+                    }
+                }
         }
 
         // Keep viewport pinned to top while scanning unless user manually scrolled.
@@ -251,9 +267,9 @@ fun TransferScreen(
             }
         }
 
-        // Show scrollbar handle & Month/Year pill while dragging or scrolling, auto-hiding after idle.
-        LaunchedEffect(gridState.isScrollInProgress, isDraggingScrollbar) {
-            if (gridState.isScrollInProgress || isDraggingScrollbar) {
+        // Auto-hide scrollbar chrome after releasing manual thumb drag.
+        LaunchedEffect(isDraggingScrollbar) {
+            if (isDraggingScrollbar) {
                 showScrollbarChrome = true
             } else if (showScrollbarChrome) {
                 delay(1400)

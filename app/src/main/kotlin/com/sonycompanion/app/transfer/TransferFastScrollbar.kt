@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -26,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -36,6 +36,10 @@ import com.sonycompanion.app.SectionScrollAnchor
 import com.sonycompanion.app.SonyAlphaPalette
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private class ScrollbarTrackMetrics {
+    var trackHeightPx: Float = 1f
+}
 
 private fun labelForGridIndex(anchors: List<SectionScrollAnchor>, index: Int): String {
     if (anchors.isEmpty()) return ""
@@ -54,6 +58,10 @@ private fun labelForGridIndex(anchors: List<SectionScrollAnchor>, index: Int): S
     return anchors[best].monthYearLabel
 }
 
+/**
+ * Fast-scrubbing scrollbar overlay that defers scroll-position reads to the Layout phase
+ * (`Modifier.offset { ... }`) and avoids `BoxWithConstraints` subcomposition during scrolling.
+ */
 @Composable
 internal fun TransferFastScrollbar(
     gridState: LazyGridState,
@@ -82,20 +90,35 @@ internal fun TransferFastScrollbar(
 
     val latestDragging by rememberUpdatedState(isDraggingScrollbar)
     val latestDragFraction by rememberUpdatedState(dragFraction)
+    val latestMaxFirst by rememberUpdatedState(maxFirstIndex)
+    val latestTotal by rememberUpdatedState(totalGridItems)
+    val latestChromeVisible by rememberUpdatedState(showScrollbarChrome)
 
-    val currentFraction by remember(gridState, totalGridItems) {
-        derivedStateOf {
-            if (latestDragging) {
-                latestDragFraction
-            } else {
-                (gridState.firstVisibleItemIndex.toFloat() / maxFirstIndex.toFloat()).coerceIn(0f, 1f)
-            }
-        }
+    // Keep track height out of Compose State so Layout sizing never triggers a backwards write.
+    val trackMetrics = remember { ScrollbarTrackMetrics() }
+    val density = LocalDensity.current
+    val thumbHeightDp = 44.dp
+    val bubbleHeightDp = 32.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
+    val thumbHitPaddingPx = with(density) { 28.dp.toPx() }
+
+    fun currentScrollFraction(): Float = if (latestDragging) {
+        latestDragFraction
+    } else {
+        (gridState.firstVisibleItemIndex.toFloat() / latestMaxFirst.toFloat()).coerceIn(0f, 1f)
     }
+
+    fun currentThumbOffsetPx(): Int {
+        val usable = (trackMetrics.trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        return (currentScrollFraction() * usable).roundToInt()
+    }
+
+    // Only recomposes the date bubble when the month/year label actually changes.
     val activeMonthLabel by remember(gridState, scrollAnchors, totalGridItems) {
         derivedStateOf {
             val idx = if (latestDragging) {
-                (latestDragFraction * maxFirstIndex).roundToInt().coerceIn(0, totalGridItems - 1)
+                (latestDragFraction * latestMaxFirst).roundToInt().coerceIn(0, totalGridItems - 1)
             } else {
                 gridState.firstVisibleItemIndex.coerceIn(0, totalGridItems - 1)
             }
@@ -103,39 +126,32 @@ internal fun TransferFastScrollbar(
         }
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .padding(
                 top = 6.dp,
                 bottom = if (hasSelectionBar) 64.dp else 6.dp,
-            ),
+            )
+            .onSizeChanged { size ->
+                trackMetrics.trackHeightPx = size.height.toFloat().coerceAtLeast(1f)
+            },
     ) {
-        val density = LocalDensity.current
-        val thumbHeightDp = 44.dp
-        val bubbleHeightDp = 32.dp
-        val trackHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-        val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
-        val thumbHitPaddingPx = with(density) { 28.dp.toPx() }
-        val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-        val thumbOffsetPx = (currentFraction * usableTrackPx).roundToInt()
-        val bubbleOffsetPx = (thumbOffsetPx + (thumbHeightPx - bubbleHeightPx) / 2f)
-            .roundToInt()
-            .coerceIn(0, (trackHeightPx - bubbleHeightPx).roundToInt().coerceAtLeast(0))
-
-        val latestMaxFirst by rememberUpdatedState(maxFirstIndex)
-        val latestTotal by rememberUpdatedState(totalGridItems)
-        val latestUsableTrackPx by rememberUpdatedState(usableTrackPx)
-        val latestThumbCenterPx by rememberUpdatedState(thumbOffsetPx + thumbHeightPx / 2f)
-        val latestChromeVisible by rememberUpdatedState(showScrollbarChrome)
-
         if ((isDraggingScrollbar || showScrollbarChrome) && activeMonthLabel.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = 44.dp)
-                    .offset { IntOffset(0, bubbleOffsetPx) }
+                    .offset {
+                        val thumbY = currentThumbOffsetPx()
+                        val maxBubbleY = (trackMetrics.trackHeightPx - bubbleHeightPx)
+                            .roundToInt()
+                            .coerceAtLeast(0)
+                        val bubbleY = (thumbY + (thumbHeightPx - bubbleHeightPx) / 2f)
+                            .roundToInt()
+                            .coerceIn(0, maxBubbleY)
+                        IntOffset(0, bubbleY)
+                    }
                     .height(bubbleHeightDp)
                     .background(SonyAlphaPalette.PanelDark)
                     .border(
@@ -163,7 +179,8 @@ internal fun TransferFastScrollbar(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val nearThumb = abs(down.position.y - latestThumbCenterPx) <= (thumbHeightPx / 2f + thumbHitPaddingPx)
+                        val thumbCenterPx = currentThumbOffsetPx() + thumbHeightPx / 2f
+                        val nearThumb = abs(down.position.y - thumbCenterPx) <= (thumbHeightPx / 2f + thumbHitPaddingPx)
                         if (!nearThumb && !latestChromeVisible) {
                             return@awaitEachGesture
                         }
@@ -172,7 +189,8 @@ internal fun TransferFastScrollbar(
                         onShowChrome()
 
                         fun updateAtY(y: Float) {
-                            val f = ((y - thumbHeightPx / 2f) / latestUsableTrackPx).coerceIn(0f, 1f)
+                            val usableTrackPx = (trackMetrics.trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+                            val f = ((y - thumbHeightPx / 2f) / usableTrackPx).coerceIn(0f, 1f)
                             onDragFractionChange(f)
                             val target = (f * latestMaxFirst).roundToInt().coerceIn(0, (latestTotal - 1).coerceAtLeast(0))
                             onScrubToIndex(target)
@@ -199,7 +217,7 @@ internal fun TransferFastScrollbar(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset { IntOffset(0, thumbOffsetPx) }
+                    .offset { IntOffset(0, currentThumbOffsetPx()) }
                     .width(handleWidth)
                     .height(thumbHeightDp)
                     .background(
