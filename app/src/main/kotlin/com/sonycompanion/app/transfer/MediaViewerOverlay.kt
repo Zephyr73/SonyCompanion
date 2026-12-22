@@ -452,7 +452,7 @@ private fun MediaMetadataPanel(
         }
 
         val extraTags = listOfNotNull(
-            metadata?.exposureBias?.let { "EV $it" },
+            metadata?.exposureBias?.let { if (it.contains("EV", ignoreCase = true)) it else "EV $it" },
             metadata?.whiteBalance?.let { "WB $it" },
             metadata?.gpsCoordinates?.let { "GPS $it" },
         ).joinToString(" • ")

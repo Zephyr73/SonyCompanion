@@ -56,6 +56,8 @@ class UsbPtpSession(
 
     private val txCounter = AtomicInteger(1)
     private val sessionMutex = Mutex()
+    @Volatile
+    private var lastCloseNanos = 0L
 
     private class OpenConnection(
         val conn: UsbDeviceConnection,
@@ -63,6 +65,7 @@ class UsbPtpSession(
         val bulkIn: UsbEndpoint,
         val bulkOut: UsbEndpoint,
         val intIn: UsbEndpoint? = null,
+        val onClosed: () -> Unit = {},
     ) : AutoCloseable {
         val readBuf = ByteArray(32_768)
         @Volatile
@@ -101,10 +104,24 @@ class UsbPtpSession(
             runCatching { intThread?.interrupt() }
             runCatching { conn.releaseInterface(intf) }
             runCatching { conn.close() }
+            onClosed()
+        }
+    }
+
+    private val onClosedCallback: () -> Unit = { lastCloseNanos = System.nanoTime() }
+
+    private fun awaitReopenCooldown() {
+        val last = lastCloseNanos
+        if (last == 0L) return
+        val elapsedMs = (System.nanoTime() - last) / 1_000_000L
+        val remaining = USB_REOPEN_COOLDOWN_MS - elapsedMs
+        if (remaining > 0L) {
+            runCatching { Thread.sleep(remaining) }
         }
     }
 
     private fun openSonyUsb(device: UsbDevice): OpenConnection {
+        awaitReopenCooldown()
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         if (!usbManager.hasPermission(device)) {
             error("USB permission not granted for ${device.productName ?: device.deviceName}")
@@ -144,7 +161,7 @@ class UsbPtpSession(
             conn.close()
             error("Failed to claim USB interface")
         }
-        return OpenConnection(conn, ptpInterface, bulkIn, bulkOut, intIn)
+        return OpenConnection(conn, ptpInterface, bulkIn, bulkOut, intIn, onClosed = onClosedCallback)
     }
 
     /**
@@ -463,7 +480,17 @@ class UsbPtpSession(
     }
 
     private fun ensureSessionOpen(usb: OpenConnection) {
-        val resp = executeCommand(usb, PtpConstants.OP_OPEN_SESSION, intArrayOf(1))
+        val resp = try {
+            executeCommand(usb, PtpConstants.OP_OPEN_SESSION, intArrayOf(1))
+        } catch (firstErr: IllegalStateException) {
+            // Sony Alpha bodies occasionally fail the very first bulk OUT (-1) right after a prior interface release.
+            if (firstErr.message?.contains("USB bulk OUT failed (-1/") == true) {
+                runCatching { Thread.sleep(USB_OPEN_RETRY_MS) }
+                executeCommand(usb, PtpConstants.OP_OPEN_SESSION, intArrayOf(1))
+            } else {
+                throw firstErr
+            }
+        }
         if (resp.responseCode != PtpConstants.RESP_OK && resp.responseCode != PtpConstants.RESP_SESSION_ALREADY_OPEN) {
             error("OpenSession failed with 0x%04X".format(resp.responseCode))
         }
@@ -575,5 +602,10 @@ class UsbPtpSession(
         respHdr.int
         respHdr.short
         return respHdr.short.toInt() and 0xFFFF
+    }
+
+    companion object {
+        private const val USB_REOPEN_COOLDOWN_MS = 220L
+        private const val USB_OPEN_RETRY_MS = 180L
     }
 }

@@ -33,7 +33,8 @@ data class ApplyPictureProfileResult(
  */
 object SonyPictureProfileApplier {
 
-    private const val SLOT_SETTLE_MS = 80L
+    private const val SLOT_POLL_INTERVAL_MS = 100L
+    private const val MAX_SLOT_SETTLE_POLLS = 6
     private const val GAMMA_SETTLE_MS = 80L
     private const val MODE_SETTLE_MS = 60L
     private const val PARAM_STEP_MS = 20L
@@ -212,9 +213,22 @@ object SonyPictureProfileApplier {
                 )
             }
             counters.updated++
-            settleDelay(SLOT_SETTLE_MS)
-            props = transport.fetchAllExtProps()
-            val verified = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PICTURE_PROFILE }?.currentValue
+            val waitForSubParams = clean.customizeParameters &&
+                clean.slot != PictureProfileSlot.OFF &&
+                !clean.slot.isLutSlot
+            var verified: Long? = null
+            var polls = 0
+            while (polls < MAX_SLOT_SETTLE_POLLS) {
+                polls++
+                settleDelay(SLOT_POLL_INTERVAL_MS)
+                props = transport.fetchAllExtProps()
+                verified = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PICTURE_PROFILE }?.currentValue
+                val subReady = !waitForSubParams ||
+                    props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PP_GAMMA }?.isEnabled == PtpConstants.PROP_ENABLE_TRUE
+                if (verified == targetCode && subReady) {
+                    break
+                }
+            }
             if (verified != null && verified != targetCode) {
                 val mismatchBlocker = PictureProfileBlocker(
                     code = PictureProfileBlockerCode.VALUE_DID_NOT_APPLY,

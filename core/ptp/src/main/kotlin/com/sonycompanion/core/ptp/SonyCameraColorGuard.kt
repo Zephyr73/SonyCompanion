@@ -94,7 +94,8 @@ internal sealed interface GuardUnlockResult {
  */
 object SonyCameraColorGuard {
 
-    private const val PP_OFF_SETTLE_MS = 100L
+    private const val SETTLE_POLL_INTERVAL_MS = 100L
+    private const val MAX_SETTLE_POLLS = 6
     private const val HLG_OFF_SETTLE_MS = 120L
 
     /**
@@ -180,8 +181,19 @@ object SonyCameraColorGuard {
                     props = initialProps,
                 )
             }
-            settleDelay(PP_OFF_SETTLE_MS)
-            return GuardUnlockResult.Ready(transport.fetchAllExtProps())
+            var refreshed = initialProps
+            var polls = 0
+            while (polls < MAX_SETTLE_POLLS) {
+                polls++
+                settleDelay(SETTLE_POLL_INTERVAL_MS)
+                refreshed = transport.fetchAllExtProps()
+                val ppNow = refreshed.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PICTURE_PROFILE }?.currentValue
+                val lookNow = findCreativeLookProp(refreshed)
+                if (ppNow == 0L && (lookNow == null || lookNow.isWritable)) {
+                    return GuardUnlockResult.Ready(refreshed)
+                }
+            }
+            return GuardUnlockResult.Ready(refreshed)
         }
         return GuardUnlockResult.Ready(initialProps)
     }
@@ -213,8 +225,18 @@ object SonyCameraColorGuard {
                     props = initialProps,
                 )
             }
-            settleDelay(HLG_OFF_SETTLE_MS)
-            return GuardUnlockResult.Ready(transport.fetchAllExtProps())
+            var refreshed = initialProps
+            var polls = 0
+            while (polls < MAX_SETTLE_POLLS) {
+                polls++
+                settleDelay(SETTLE_POLL_INTERVAL_MS)
+                refreshed = transport.fetchAllExtProps()
+                val hlgNow = refreshed.firstOrNull { it.propCode == PtpConstants.DPC_SONY_HLG_STILL_IMAGE }?.currentValue
+                if (hlgNow != PtpConstants.HLG_STILL_ON) {
+                    return GuardUnlockResult.Ready(refreshed)
+                }
+            }
+            return GuardUnlockResult.Ready(refreshed)
         }
         return GuardUnlockResult.Ready(initialProps)
     }

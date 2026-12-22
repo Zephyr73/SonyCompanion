@@ -359,8 +359,9 @@ object SonyCreativeLookApplier {
 
         val creativeLook = SonyCameraColorGuard.findCreativeLookProp(props)
 
-        val customLook = props.firstOrNull {
+        val customLook = byCode[0xD0C8] ?: props.firstOrNull {
             it.propCode != creativeLook?.propCode &&
+                it.propCode !in PtpConstants.DPC_SONY_PP_BLACK_LEVEL..PtpConstants.DPC_SONY_PP_COPY &&
                 it.dataType == SonyExtPropParser.DTC_UINT16 &&
                 it.enumValues.containsAll(coreLooks) &&
                 it.enumValues.none { v -> v >= 0x0100L }

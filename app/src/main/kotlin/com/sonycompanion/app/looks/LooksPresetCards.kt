@@ -329,19 +329,19 @@ internal fun PictureProfilePresetRow(
                 label = "PROFILE",
                 value = "${profile.slot.code} (${profile.slot.label})",
                 highlighted = true,
-                modifier = Modifier.weight(1.0f),
+                modifier = Modifier.weight(1.2f),
             )
             PresetSpecCell(
                 label = middleLabel,
                 value = middleValue,
                 highlighted = isCustom,
-                modifier = Modifier.weight(1.1f),
+                modifier = Modifier.weight(1.0f),
             )
             PresetSpecCell(
                 label = "WHITE BAL",
                 value = wbSpec,
                 highlighted = false,
-                modifier = Modifier.weight(0.9f),
+                modifier = Modifier.weight(0.85f),
             )
         }
 

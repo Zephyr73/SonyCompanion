@@ -757,6 +757,45 @@ class SonyPictureProfileApplierTest {
     }
 
     @Test
+    fun `applyPreset waits across settle polls when camera reports stale PP slot briefly`() {
+        val baseTransport = FakePpTransport(ppCurrent = 0x00L)
+        var pollsAfterWrite = 0
+        val delayedTransport = object : SonyRemoteTransport {
+            override fun openSdioSession() = baseTransport.openSdioSession()
+            override fun fetchAllExtProps(): List<SonyExtPropDesc> {
+                val props = baseTransport.fetchAllExtProps()
+                if (baseTransport.writes.any { it.first == PtpConstants.DPC_SONY_PICTURE_PROFILE }) {
+                    pollsAfterWrite++
+                    if (pollsAfterWrite < 2) {
+                        // Simulate ILCE-6700 returning stale Off on the first poll after 0x2001.
+                        return props.map { d ->
+                            when (d.propCode) {
+                                PtpConstants.DPC_SONY_PICTURE_PROFILE -> d.copy(currentValue = 0x00L)
+                                PtpConstants.DPC_SONY_PP_GAMMA -> d.copy(isEnabled = PtpConstants.PROP_ENABLE_FALSE)
+                                else -> d
+                            }
+                        }
+                    }
+                }
+                return props
+            }
+            override fun setExtPropValue(propCode: Int, dataType: Int, value: Long): Int =
+                baseTransport.setExtPropValue(propCode, dataType, value)
+        }
+        val preset = PictureProfilePreset(
+            id = "pp4-delayed",
+            name = "PP4 Custom",
+            slot = PictureProfileSlot.PP4,
+            customizeParameters = true,
+            parameters = PictureProfileParameters(blackLevel = -9),
+        )
+        val result = SonyPictureProfileApplier.applyPreset(delayedTransport, preset, settleDelay = {})
+        assertNull(result.blocker)
+        assertTrue(pollsAfterWrite >= 2)
+        assertTrue(baseTransport.writes.any { it.first == PtpConstants.DPC_SONY_PP_BLACK_LEVEL && it.second == -9L })
+    }
+
+    @Test
     fun `formatFullPropDump includes 0xD23F readiness, 0x500E program, and array elements`() {
         val transport = FakePpTransport(exposureProgram = 0x00078051L, includeExtraArrayProp = true)
         val dump = SonyPictureProfileApplier.probe(transport)

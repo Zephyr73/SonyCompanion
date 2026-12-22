@@ -195,4 +195,28 @@ class SonyCameraColorGuardTest {
         assertFalse(blocker.canDisablePictureProfile)
         assertNotNull(blocker.rawDetail)
     }
+
+    @Test
+    fun `resolveMap never misidentifies 0xD0E9 PP Color Mode as CustomLook`() {
+        val props = listOf(
+            SonyExtPropDesc(
+                propCode = PtpConstants.DPC_SONY_CREATIVE_LOOK,
+                dataType = SonyExtPropParser.DTC_UINT16,
+                getSet = 1,
+                isEnabled = PtpConstants.PROP_ENABLE_FALSE,
+                currentValue = 0L,
+                enumValues = listOf(1L, 2L, 3L, 4L, 5L, 6L, 0x0101L),
+            ),
+            SonyExtPropDesc(
+                propCode = PtpConstants.DPC_SONY_PP_COLOR_MODE,
+                dataType = SonyExtPropParser.DTC_UINT16,
+                getSet = 1,
+                isEnabled = PtpConstants.PROP_ENABLE_TRUE,
+                currentValue = 3L,
+                enumValues = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L),
+            ),
+        )
+        val map = SonyCreativeLookApplier.resolveMap(props)
+        assertNull(map.customLook)
+    }
 }

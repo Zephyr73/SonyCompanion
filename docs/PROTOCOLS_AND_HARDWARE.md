@@ -99,6 +99,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
     1. `0x1004` (`GetStorageIDs`) -> `0x1007` (`GetObjectHandles` flat `0x00000000` with `0xFFFFFFFF` recursive folder fallback).
     2. `0x1008` (`GetObjectInfo`), `0x100A` (`GetThumb`), `0x101B` (`GetPartialObject` 512 KB header for EXIF), `0x1009` (`GetObject` streaming directly to `MediaStore`).
     3. **USB ZLP quirk (`UsbPtpSession.streamCommandData`):** If a PTP data container ends on an exact multiple of USB bulk packet size (`512`/`1024` bytes), a 0-byte ZLP may arrive before the trailing Response container; we retry `bulkTransfer` once if `respLen == 0`.
+    4. **USB reopen handoff cooldown (`UsbPtpSession`):** `UsbPtpSession` enforces a `220 ms` post-close cooldown (`lastCloseNanos` / `awaitReopenCooldown()`) and a single `180 ms` `OpenSession` retry to recover from transient `USB bulk OUT failed (-1/16)` stalls during rapid `Transfer → Looks → Live` session handoffs.
 - **EXIF Extraction (`MediaMetadataExtractor`)**:
   - Uses `ExifInterface` first, then falls back to custom TIFF/IFD0/ExifIFD parser (`extractTiffFallback`) when truncated 512 KB ARW headers contain `StripOffsets` pointing past 512 KB (which causes `ExifInterface` to abort).
 - **Zero-Temp MediaStore Streaming (`MediaStoreSaver`)**:
@@ -111,7 +112,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
 ### Extended Property Stream (`0x9209` / `SonyExtPropParser`)
 - `SDIO_GetAllExtDevicePropInfo` (`0x9209`) returns an 8-byte header followed by packed variable-length property descriptors.
 - **Sony Mode 3 Secondary Enum List Quirk:** For `formFlag == 2` (enum), newer Sony cameras (like the α6700) append a *second* enum list containing currently enabled options right after the primary list. `SonyExtPropParser` peeks the next `uint16`: if `< 0x0200` (since valid property codes are `0x5xxx` or `0xDxxx`), it reads the secondary list and prefers it!
-- `SonyCreativeLookApplier.resolveMap()` resolves known Sony codes (`0xD0FA`..`0xD102`, `0x5005`, `0xD20F`, `0xD21C`, `0xD210`) with a structural fallback (`findSliderBlock`) matching the contiguous 8-property Creative Look slider signature (`-9..9`, `-9..9`, `-9..9`, `0..9`, `-9..9`, `0..9`, `1..5`, `0..9`).
+- `SonyCreativeLookApplier.resolveMap()` resolves known Sony codes (`0xD0FA`..`0xD102`, `0x5005`, `0xD20F`, `0xD21C`, `0xD210`) with a structural fallback (`findSliderBlock`) matching the contiguous 8-property Creative Look slider signature (`-9..9`, `-9..9`, `-9..9`, `0..9`, `-9..9`, `0..9`, `1..5`, `0..9`). `CustomLook` explicitly prefers `0xD0C8` and excludes `0xD0E0..0xD0F9` from fallback matching so `0xD0E9` (PP Color Mode) is never misidentified when Creative Look is disabled (`en=0`).
 
 ### Property Write Sequence (`applyPreset`)
 1. Snapshot current camera properties (`captureSnapshot`) so **Undo** can restore them.
@@ -129,7 +130,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
    - `SonyCreativeLookApplier` and `SonyPictureProfileApplier` both delegate blocker detection and unlock writes to `SonyCameraColorGuard` (keeping the two appliers acyclic).
    - When **Picture Profile** (`0xD23F != 0x00`), **HLG Still Image** (`0xD15D == 2`), or **Log Shooting** (`0xD03C` / `0xD196` active) is enabled, the camera locks `0xD0FA–0xD102` (`en=0`).
    - `readCurrentLook()` explicitly refuses to import while locked (instead of saving a placeholder `ST` look).
-   - **1-tap recovery:** `disablePictureProfileAndApply()` writes `0xD23F = 0x00` → sleeps `80 ms` → re-fetches `0x9209` → applies the Creative Look; `disableHlgStillAndApply()` writes `0xD15D = 1` → sleeps `80 ms` → re-fetches → applies the Creative Look.
+   - **1-tap recovery:** `disablePictureProfileAndApply()` writes `0xD23F = 0x00` → settle-polls up to `6 × 100 ms` via `0x9209` → applies the Creative Look; `disableHlgStillAndApply()` writes `0xD15D = 1` → settle-polls up to `6 × 100 ms` via `0x9209` → applies the Creative Look.
 7. **Reset (`resetActiveLookToDefaults`)**: Sets `ST`, `Contrast..Fade..Saturation=0`, `Sharpness=3`, `SharpnessRange=3`, `Clarity=0`, `WB=AWB`, `A-B=0`, `G-M=0`.
 
 ---
@@ -187,7 +188,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
   - `0xD0F2` (`INT8`, `-7..7`): Detail Level; `0xD0F3` (`UINT8`): Detail Adjust Mode (`0x01` Auto, `0x02` Manual)
   - `0xD0F4` (`INT8`, `-2..2`): Detail V/H Balance; `0xD0F5` (`UINT8`): Detail B/W Balance (`0x01..0x05` = Type 1..5)
   - `0xD0F6` (`INT8`, `0..7`): Detail Limit; `0xD0F7` (`INT8`, `0..7`): Detail Crispening; `0xD0F8` (`INT8`, `0..4`): Detail Hi-Light Detail
-- **Dependency-ordered write sequence:** `0xD23F` slot → `80 ms` + re-fetch → (if PPLUT, write `0xD0CC`) OR (if customized `PP1–11`: `0xD0E1` Gamma → `80 ms` + re-fetch → mode selectors `0xD0E9`/`0xD0E4`/`0xD0F3`/`0xD0E2` → `60 ms` + re-fetch → remaining enabled `0xD0E0..0xD0F8` params with `20 ms` pacing) → `SonyWhiteBalanceApplier` (`0x5005` → `80 ms` → re-fetch → `0xD20F` → `0xD21C`/`0xD210`). Locked properties (e.g., `0xD0E3` in HLG) are skipped with an info note rather than failing.
+- **Dependency-ordered write sequence:** `0xD23F` slot → settle-poll up to `6 × 100 ms` via `0x9209` waiting for `0xD23F == targetCode` (and `0xD0E1` Gamma `en=1` for custom `PP1–11`, since ILCE-6700 can take > 80 ms to transition out of Creative Look and unlock `0xD0E0–0xD0F8`) → (if PPLUT, write `0xD0CC`) OR (if customized `PP1–11`: `0xD0E1` Gamma → `80 ms` + re-fetch → mode selectors `0xD0E9`/`0xD0E4`/`0xD0F3`/`0xD0E2` → `60 ms` + re-fetch → remaining enabled `0xD0E0..0xD0F8` params with `20 ms` pacing) → `SonyWhiteBalanceApplier` (`0x5005` → `80 ms` → re-fetch → `0xD20F` → `0xD21C`/`0xD210`). Locked properties (e.g., `0xD0E3` in HLG) are skipped with an info note rather than failing.
 - **Shared WB helper:** `SonyWhiteBalanceApplier` enforces the exact WB sequencing for both Creative Looks and Picture Profiles.
 
 ### Complete Researched Picture Profile Availability Matrix
@@ -204,7 +205,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
 | **`0xD23F` Locked / Read-Only** | `getSet == 0` or `isEnabled in {0, 2}` (when neither `0xD15D` nor Log Shooting is active) | Exit Playback, USB Streaming, or open menus; wait for card write flush. |
 | **Target Slot Absent** | Missing from `0xD23F.enumValues` | Report active enum list + offer 1-tap `Switch Slot & Apply` (note `PP7–9` omitted on α6700; `PPLUT1–4` require Movie/S&Q). |
 | **Write Rejected** | `0x9205` returns non-`0x2001` | Maps ISO 15740 response (`0x2019` Device Busy, `0x200F` Access Denied, `0x201C` Invalid Value, `0x201D` Invalid Parameter, `0x200A`/`0x2005` Unsupported). |
-| **Silent Ignore** | Post-write `80 ms` re-fetch mismatch | Warns that camera returned `0x2001` but stayed on the previous slot. |
+| **Silent Ignore** | Post-write `6 × 100 ms` settle-poll mismatch | Warns that camera returned `0x2001` but stayed on the previous slot. |
 
 > **Note on α6700 `0xD201` vs `0x500E`:** On ILCE-6700, `0xD201` (`enum=[0x1, 0x1F, 0x11..0x15]`) reflects D-Range Optimizer (DRO) rather than the exposure mode dial. Always prefer `0x500E` (`ExposureProgram`) for shooting-mode detection.
 
