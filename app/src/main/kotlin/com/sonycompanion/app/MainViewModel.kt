@@ -19,6 +19,7 @@ import com.sonycompanion.app.viewmodel.TransferController
 import com.sonycompanion.app.viewmodel.UpdateController
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.model.CreativeLookPreset
+import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.collections.immutable.ImmutableList
@@ -107,6 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val transfer: StateFlow<TransferUiState> = transferController.state
     val looks: StateFlow<CreativeLooksUiState> = looksController.state
     val diagnostics: StateFlow<DiagnosticsUiState> = diagnosticsController.state
+    val diagnosticEntries: StateFlow<ImmutableList<DiagEntry>> = diagnosticsController.diagnosticEntries
     val updateState: StateFlow<AppUpdateUiState> = updateController.state
     val liveView: StateFlow<LiveViewUiState> = liveViewController.state
     val liveViewFrame: StateFlow<LiveViewFrameBitmap> = liveViewController.liveViewFrame

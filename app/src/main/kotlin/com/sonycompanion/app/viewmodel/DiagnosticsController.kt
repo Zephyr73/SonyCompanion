@@ -6,15 +6,20 @@ import com.sonycompanion.app.DiagnosticsUiState
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.model.DiagChannel
+import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.SonyPictureProfileApplier
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,14 +40,13 @@ internal class DiagnosticsController(
     private val _state = MutableStateFlow(DiagnosticsUiState())
     val state: StateFlow<DiagnosticsUiState> = _state.asStateFlow()
 
+    val diagnosticEntries: StateFlow<ImmutableList<DiagEntry>> = host.diagnosticsRecorder.entries
+        .map { it.toImmutableList() }
+        .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000L), persistentListOf())
+
     private var bleScanJob: Job? = null
 
     init {
-        host.scope.launch {
-            host.diagnosticsRecorder.entries.collect { entries ->
-                _state.update { it.copy(entries = entries.toImmutableList()) }
-            }
-        }
         refreshCacheStats()
     }
 

@@ -58,6 +58,7 @@ import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 
 private enum class LookFilterMode {
@@ -111,9 +112,11 @@ fun CreativeLooksScreen(
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
 
-    val availableBases = remember(presets) { presets.map { it.baseLook }.distinct() }
+    val availableBaseCodes = remember(presets) {
+        presets.map { it.baseLook.code }.distinct().toImmutableList()
+    }
     val availableProfileGroups = remember(pictureProfiles) {
-        pictureProfiles.map { it.slot.groupLabel }.distinct()
+        pictureProfiles.map { it.slot.groupLabel }.distinct().toImmutableList()
     }
     val displayedLooks = remember(presets, filterMode, selectedBaseFilter) {
         presets.filter { preset ->
@@ -186,7 +189,7 @@ fun CreativeLooksScreen(
             activeUndoLabel = activeUndoLabel,
             filterMode = filterMode,
             totalCount = if (isProfiles) pictureProfiles.size else presets.size,
-            categoryLabels = if (isProfiles) availableProfileGroups else availableBases.map { it.code },
+            categoryLabels = if (isProfiles) availableProfileGroups else availableBaseCodes,
             selectedCategory = if (isProfiles) selectedProfileGroupFilter else selectedBaseFilter?.code,
             activeTabBlocker = activeTabBlocker,
             onSelectSection = { next ->
@@ -369,7 +372,7 @@ private fun LooksTopToolbar(
     activeUndoLabel: String?,
     filterMode: LookFilterMode,
     totalCount: Int,
-    categoryLabels: List<String>,
+    categoryLabels: ImmutableList<String>,
     selectedCategory: String?,
     activeTabBlocker: PictureProfileBlocker?,
     onSelectSection: (LooksSection) -> Unit,

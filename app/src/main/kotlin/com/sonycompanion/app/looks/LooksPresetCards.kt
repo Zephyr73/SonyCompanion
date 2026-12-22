@@ -42,6 +42,8 @@ import com.sonycompanion.core.model.PictureProfileKneeMode
 import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 
 @Composable
 internal fun PresetEmptyState(
@@ -181,7 +183,7 @@ internal fun LookPresetRow(
             if (preset.saturation != 0) add("Sat" to CreativeLookPreset.formatSigned(preset.saturation))
             if (preset.sharpness != 0 && preset.sharpness != 3) add("Sharp" to preset.sharpness.toString())
             if (preset.clarity != 0) add("Clarity" to "+${preset.clarity}")
-        }
+        }.toImmutableList()
     }
 
     val wbSpec = remember(preset) {
@@ -249,36 +251,7 @@ internal fun LookPresetRow(
                 color = SonyAlphaPalette.TextMuted,
             )
         } else {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                activeAdjustments.forEach { (param, valText) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = param,
-                            fontSize = 11.sp,
-                            color = SonyAlphaPalette.TextMuted,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        )
-                        Text(
-                            text = valText,
-                            fontSize = 11.sp,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Medium,
-                            color = SonyAlphaPalette.TextPrimary,
-                            style = TextStyle(
-                                fontFeatureSettings = "tnum",
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            ),
-                        )
-                    }
-                }
-            }
+            PresetAdjustmentsFlowRow(items = activeAdjustments)
         }
     }
 }
@@ -316,7 +289,7 @@ internal fun PictureProfilePresetRow(
     }
     val paramPills = remember(profile) {
         if (!isCustom) {
-            emptyList()
+            kotlinx.collections.immutable.persistentListOf()
         } else {
             val p = profile.parameters
             buildList {
@@ -328,7 +301,7 @@ internal fun PictureProfilePresetRow(
                 if (p.kneeMode == PictureProfileKneeMode.MANUAL) {
                     add("Knee" to PictureProfileParameters.formatKneePoint(p.kneeManualPoint))
                 }
-            }
+            }.toImmutableList()
         }
     }
 
@@ -380,36 +353,7 @@ internal fun PictureProfilePresetRow(
         }
 
         if (isCustom && paramPills.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                paramPills.forEach { (param, valText) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = param,
-                            fontSize = 11.sp,
-                            color = SonyAlphaPalette.TextMuted,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        )
-                        Text(
-                            text = valText,
-                            fontSize = 11.sp,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Medium,
-                            color = SonyAlphaPalette.TextPrimary,
-                            style = TextStyle(
-                                fontFeatureSettings = "tnum",
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            ),
-                        )
-                    }
-                }
-            }
+            PresetAdjustmentsFlowRow(items = paramPills)
         } else {
             Text(
                 text = if (isCustom) "Custom recipe (default slider values)" else profile.slot.defaultSummary,
@@ -418,9 +362,11 @@ internal fun PictureProfilePresetRow(
             )
         }
 
-        val tags = buildList {
-            if (profile.slot.requiresMovieOrSnq) add("MOVIE ONLY" to SonyAlphaPalette.BusyAmber)
-            if (profile.slot.isLogPreset) add("CHECK CAMERA" to SonyAlphaPalette.BusyAmber)
+        val tags = remember(profile.slot) {
+            buildList {
+                if (profile.slot.requiresMovieOrSnq) add("MOVIE ONLY" to SonyAlphaPalette.BusyAmber)
+                if (profile.slot.isLogPreset) add("CHECK CAMERA" to SonyAlphaPalette.BusyAmber)
+            }
         }
         if (tags.isNotEmpty()) {
             FlowRow(
@@ -430,6 +376,41 @@ internal fun PictureProfilePresetRow(
                 tags.forEach { (badge, color) ->
                     AlphaStatusBadge(text = badge, accentColor = color)
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetAdjustmentsFlowRow(items: ImmutableList<Pair<String, String>>) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items.forEach { (param, valText) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = param,
+                    fontSize = 11.sp,
+                    color = SonyAlphaPalette.TextMuted,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                )
+                Text(
+                    text = valText,
+                    fontSize = 11.sp,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Medium,
+                    color = SonyAlphaPalette.TextPrimary,
+                    style = TextStyle(
+                        fontFeatureSettings = "tnum",
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                )
             }
         }
     }

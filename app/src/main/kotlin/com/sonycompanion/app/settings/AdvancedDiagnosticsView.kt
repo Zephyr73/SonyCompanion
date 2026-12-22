@@ -107,6 +107,7 @@ internal fun AdvancedDiagnosticsView(
     bleConnection: BleConnectionState,
     connection: ConnectionUiState,
     diagnostics: DiagnosticsUiState,
+    entries: ImmutableList<DiagEntry> = kotlinx.collections.immutable.persistentListOf(),
     onBack: () -> Unit,
     onInspectUsb: () -> Unit,
     onQueryUsbPtp: () -> Unit,
@@ -163,7 +164,7 @@ internal fun AdvancedDiagnosticsView(
     }
 
     fun formatChronoEntries(filter: (DiagEntry) -> Boolean): String =
-        DiagnosticsRecorder.formatEntryList(diagnostics.entries.filter(filter))
+        DiagnosticsRecorder.formatEntryList(entries.filter(filter))
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -269,7 +270,7 @@ internal fun AdvancedDiagnosticsView(
                         )
                     }
 
-                    val bleStream = remember(diagnostics.entries) {
+                    val bleStream = remember(entries) {
                         formatChronoEntries { it.channel == DiagChannel.BLE }
                     }
                     LogOutputCard(
@@ -348,7 +349,7 @@ internal fun AdvancedDiagnosticsView(
                         AlphaButton(text = "Dump USB 0x9209", onClick = onProbePcRemote)
                         AlphaButton(text = "Probe USB SD", icon = Icons.Default.SdStorage, onClick = onProbeUsbSd)
                     }
-                    val usbCombined = remember(diagnostics.entries, diagnostics.usbLog) {
+                    val usbCombined = remember(entries, diagnostics.usbLog) {
                         listOf(formatChronoEntries { it.channel == DiagChannel.USB }, diagnostics.usbLog)
                             .filter { it.isNotBlank() }
                             .joinToString("\n\n")
@@ -382,7 +383,7 @@ internal fun AdvancedDiagnosticsView(
                         AlphaButton(text = "Probe Wi-Fi SD", icon = Icons.Default.SdStorage, onClick = onProbeWifiSd)
                         AlphaButton(text = "Clear Thumb Cache", icon = Icons.Default.DeleteOutline, onClick = onClearThumbnailCache)
                     }
-                    val ptpCombined = remember(diagnostics.entries, diagnostics.ptpLog) {
+                    val ptpCombined = remember(entries, diagnostics.ptpLog) {
                         val events = formatChronoEntries {
                             it.channel == DiagChannel.PTP_IP || it.channel == DiagChannel.MEDIA || it.channel == DiagChannel.LIVE
                         }

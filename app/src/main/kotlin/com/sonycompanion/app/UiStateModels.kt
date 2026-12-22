@@ -1,9 +1,9 @@
 package com.sonycompanion.app
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.model.CreativeLookPreset
-import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.MediaExifMetadata
@@ -47,6 +47,7 @@ data class TransferSettings(
     val sshPassword: String = "",
 )
 
+@Immutable
 data class MediaSectionUi(
     val title: String,
     val items: List<CameraMediaItem>,
@@ -63,6 +64,7 @@ data class LiveViewFrameBitmap(
     val sequenceNumber: Long = 0L,
 )
 
+@Immutable
 data class TransferUiState(
     val activeMethod: TransferMethod? = null,
     val isScanning: Boolean = false,
@@ -139,7 +141,6 @@ data class DiagnosticsUiState(
     val bleLog: String = "",
     val usbLog: String = "",
     val ptpLog: String = "",
-    val entries: ImmutableList<DiagEntry> = persistentListOf(),
     val thumbnailCacheBytes: Long = 0L,
     val statusBanner: String? = null,
 )

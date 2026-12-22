@@ -50,11 +50,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.core.ble.BleConnectionState
+import com.sonycompanion.core.model.DiagEntry
 import com.sonycompanion.core.model.runCatchingCancellable
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+private val EmptyDiagEntriesFlow: StateFlow<ImmutableList<DiagEntry>> = MutableStateFlow(persistentListOf())
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,6 +74,7 @@ fun SettingsAndDiagnosticsScreen(
     diagnostics: DiagnosticsUiState,
     bleConnection: BleConnectionState,
     updateState: AppUpdateUiState,
+    diagnosticEntriesFlow: StateFlow<ImmutableList<DiagEntry>> = EmptyDiagEntriesFlow,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onRecheckInstallPermission: () -> Unit,
@@ -181,11 +190,13 @@ fun SettingsAndDiagnosticsScreen(
         label = "settingsDiagnosticsCrossfade",
     ) { showDiag ->
         if (showDiag) {
+            val diagEntries by diagnosticEntriesFlow.collectAsStateWithLifecycle()
             AdvancedDiagnosticsView(
                 modifier = Modifier.fillMaxSize(),
                 bleConnection = bleConnection,
                 connection = connection,
                 diagnostics = diagnostics,
+                entries = diagEntries,
                 onBack = { inAdvancedDiagnostics = false },
                 onInspectUsb = onInspectUsb,
                 onQueryUsbPtp = onQueryUsbPtp,

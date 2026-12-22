@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -144,25 +145,45 @@ fun CreativeLookEditorDialog(
     var wbGm by rememberSaveable(initial.id) { mutableDoubleStateOf(initial.wbShiftGreenMagenta) }
     var notes by rememberSaveable(initial.id) { mutableStateOf(initial.notes) }
 
-    val livePreset = initial.copy(
-        name = name.ifBlank { "Untitled Look" },
-        baseLook = baseLook,
-        targetSlot = slot,
-        contrast = contrast,
-        highlights = highlights,
-        shadows = shadows,
-        fade = fade,
-        saturation = saturation,
-        sharpness = sharpness,
-        sharpnessRange = sharpnessRange,
-        clarity = clarity,
-        wbMode = wbMode,
-        includeWhiteBalance = wbMode != WhiteBalanceMode.KEEP_CAMERA,
-        whiteBalanceKelvin = wbKelvin,
-        wbShiftAmberBlue = wbAb,
-        wbShiftGreenMagenta = wbGm,
-        notes = notes,
-    ).clamped()
+    val livePreset = remember(
+        initial,
+        name,
+        baseLook,
+        slot,
+        contrast,
+        highlights,
+        shadows,
+        fade,
+        saturation,
+        sharpness,
+        sharpnessRange,
+        clarity,
+        wbMode,
+        wbKelvin,
+        wbAb,
+        wbGm,
+        notes,
+    ) {
+        initial.copy(
+            name = name.ifBlank { "Untitled Look" },
+            baseLook = baseLook,
+            targetSlot = slot,
+            contrast = contrast,
+            highlights = highlights,
+            shadows = shadows,
+            fade = fade,
+            saturation = saturation,
+            sharpness = sharpness,
+            sharpnessRange = sharpnessRange,
+            clarity = clarity,
+            wbMode = wbMode,
+            includeWhiteBalance = wbMode != WhiteBalanceMode.KEEP_CAMERA,
+            whiteBalanceKelvin = wbKelvin,
+            wbShiftAmberBlue = wbAb,
+            wbShiftGreenMagenta = wbGm,
+            notes = notes,
+        ).clamped()
+    }
 
     AlphaModal(
         title = "Creative Look Studio",

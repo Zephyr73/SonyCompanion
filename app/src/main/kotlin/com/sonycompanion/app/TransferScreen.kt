@@ -382,7 +382,7 @@ fun TransferScreen(
                             MediaThumbTile(
                                 item = item,
                                 bitmapStore = bitmapStore,
-                                selectedProvider = { item.objectHandle in state.selectedHandles },
+                                selected = item.objectHandle in state.selectedHandles,
                                 isMultiSelect = isMultiSelect,
                                 isImported = isImported,
                                 compact = state.groupBy != MediaGroupBy.DAY,
@@ -565,14 +565,13 @@ fun TransferScreen(
 private fun MediaThumbTile(
     item: CameraMediaItem,
     bitmapStore: MediaBitmapStore,
-    selectedProvider: () -> Boolean,
+    selected: Boolean,
     isMultiSelect: Boolean,
     isImported: Boolean,
     compact: Boolean,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val selected = selectedProvider()
     val thumbBitmap by produceState<ImageBitmap?>(
         initialValue = bitmapStore.peekGridThumbnail(item.objectHandle),
         key1 = item.objectHandle,

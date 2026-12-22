@@ -35,6 +35,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -59,6 +60,8 @@ import com.sonycompanion.app.ui.CameraConnectionRequiredModal
 import com.sonycompanion.app.ui.SonyIcons
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 internal enum class AppTab(val label: String) {
     CAMERA("Connect"),
@@ -403,11 +406,14 @@ internal fun RootOverlayDialogs(
         )
     }
 
-    val looks by vm.looks.collectAsStateWithLifecycle()
     editingProfile?.let { profile ->
+        val cameraReadinessFlow = remember(vm) {
+            vm.looks.map { it.cameraReadiness }.distinctUntilChanged()
+        }
+        val cameraReadiness by cameraReadinessFlow.collectAsStateWithLifecycle(initialValue = null)
         PictureProfileEditorDialog(
             initial = profile,
-            readiness = looks.cameraReadiness,
+            readiness = cameraReadiness,
             onCheckReadiness = { onRunEditorApply { vm.looksController.checkCameraReadiness() } },
             onDismiss = onDismissProfile,
             onSave = { updated ->

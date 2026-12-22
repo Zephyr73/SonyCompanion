@@ -194,6 +194,7 @@ internal fun SettingsTabRoute(vm: MainViewModel) {
         profileCount = profileCount,
         connection = connection,
         diagnostics = diagnostics,
+        diagnosticEntriesFlow = vm.diagnosticEntries,
         bleConnection = bleConnection,
         updateState = updateState,
         onCheckForUpdates = vm.updateController::checkForUpdates,
