@@ -18,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfileEditorDialog
 import com.sonycompanion.app.ui.rememberPermissionFlow
+import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfileColorMode
 import com.sonycompanion.core.model.PictureProfileGamma
@@ -282,5 +283,62 @@ class ComposeUiSmokeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("PP11").performClick()
         assertEquals(PictureProfileSlot.PP11, pickedSlot)
+    }
+
+    @Test
+    fun `CreativeLooksScreen filter dropdown filters by base look and clears back to All`() {
+        val flPreset = CreativeLookPreset(id = "look-fl", name = "Daily FL", baseLook = CreativeLookBase.FL)
+        val inPreset = CreativeLookPreset(id = "look-in", name = "Soft IN", baseLook = CreativeLookBase.IN)
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    CreativeLooksScreen(
+                        presets = persistentListOf(flPreset, inPreset),
+                        pictureProfiles = persistentListOf(),
+                        looksState = CreativeLooksUiState(activeSection = LooksSection.CREATIVE_LOOKS),
+                        connection = ConnectionUiState(),
+                        onSelectSection = {},
+                        onSelectApplyTarget = {},
+                        onNavigateToCamera = {},
+                        onRefreshUsb = {},
+                        onImportFromCamera = {},
+                        onApplyLook = {},
+                        onRevertLook = {},
+                        onResetLookDefaults = {},
+                        onEditLook = {},
+                        onDuplicateLook = {},
+                        onToggleFavoriteLook = {},
+                        onDeleteLook = {},
+                        onApplyProfile = {},
+                        onRevertProfile = {},
+                        onResetProfileOff = {},
+                        onEditProfile = {},
+                        onDuplicateProfile = {},
+                        onToggleFavoriteProfile = {},
+                        onDeleteProfile = {},
+                        onDismissStatus = {},
+                        onDismissBlocker = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Filter: All (2)").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("FL — Film (1)").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("FL (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("Daily FL").assertIsDisplayed()
+        composeRule.onNodeWithText("Soft IN").assertDoesNotExist()
+
+        composeRule.onNodeWithText("FL (1)").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("All (2)").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Filter: All (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Soft IN").assertIsDisplayed()
     }
 }

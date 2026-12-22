@@ -1,33 +1,15 @@
 package com.sonycompanion.app
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,15 +17,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.sonycompanion.app.looks.FilterOptionItem
+import com.sonycompanion.app.looks.LookFilterMode
 import com.sonycompanion.app.looks.LookPresetRow
+import com.sonycompanion.app.looks.LooksTopToolbar
 import com.sonycompanion.app.looks.PendingDeleteTarget
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfilePresetRow
@@ -55,17 +36,9 @@ import com.sonycompanion.core.model.CreativeLookBase
 import com.sonycompanion.core.model.CreativeLookPreset
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
-import com.sonycompanion.core.ptp.PictureProfileBlocker
-import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
-
-private enum class LookFilterMode {
-    ALL,
-    FAVORITES,
-}
 
 private const val STATUS_AUTO_DISMISS_OK_MS = 2_800L
 private const val STATUS_AUTO_DISMISS_ERR_MS = 5_000L
@@ -113,12 +86,32 @@ fun CreativeLooksScreen(
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
 
-    val availableBaseCodes = remember(presets) {
-        presets.map { it.baseLook.code }.distinct().toImmutableList()
+    val lookCategoryOptions = remember(presets) {
+        val counts = presets.groupingBy { it.baseLook }.eachCount()
+        CreativeLookBase.entries
+            .mapNotNull { base ->
+                counts[base]?.let { count ->
+                    FilterOptionItem(
+                        key = base.code,
+                        label = "${base.code} — ${base.label}",
+                        count = count,
+                    )
+                }
+            }
+            .toImmutableList()
     }
-    val availableProfileGroups = remember(pictureProfiles) {
-        pictureProfiles.map { it.slot.groupLabel }.distinct().toImmutableList()
+    val profileCategoryOptions = remember(pictureProfiles) {
+        pictureProfiles
+            .groupingBy { it.slot.groupLabel }
+            .eachCount()
+            .entries
+            .map { (group, count) ->
+                FilterOptionItem(key = group, label = group, count = count)
+            }
+            .toImmutableList()
     }
+    val lookFavoriteCount = remember(presets) { presets.count { it.isFavorite } }
+    val profileFavoriteCount = remember(pictureProfiles) { pictureProfiles.count { it.isFavorite } }
     val displayedLooks = remember(presets, filterMode, selectedBaseFilter) {
         presets.filter { preset ->
             val matchesFav = filterMode != LookFilterMode.FAVORITES || preset.isFavorite
@@ -187,10 +180,13 @@ fun CreativeLooksScreen(
         LooksTopToolbar(
             isProfiles = isProfiles,
             looksState = looksState,
+            targetConnected = targetConnected,
             activeUndoLabel = activeUndoLabel,
             filterMode = filterMode,
             totalCount = if (isProfiles) pictureProfiles.size else presets.size,
-            categoryLabels = if (isProfiles) availableProfileGroups else availableBaseCodes,
+            favoriteCount = if (isProfiles) profileFavoriteCount else lookFavoriteCount,
+            filteredCount = if (isProfiles) displayedProfiles.size else displayedLooks.size,
+            categoryOptions = if (isProfiles) profileCategoryOptions else lookCategoryOptions,
             selectedCategory = if (isProfiles) selectedProfileGroupFilter else selectedBaseFilter?.code,
             activeTabBlocker = activeTabBlocker,
             onSelectSection = { next ->
@@ -360,211 +356,5 @@ fun CreativeLooksScreen(
             onDisableHlgAndRetry = onDisableHlgAndRetry,
             onPickFallbackSlot = onApplyBlockedProfileOnSlot,
         )
-    }
-}
-
-@Composable
-private fun LooksTopToolbar(
-    isProfiles: Boolean,
-    looksState: CreativeLooksUiState,
-    activeUndoLabel: String?,
-    filterMode: LookFilterMode,
-    totalCount: Int,
-    categoryLabels: ImmutableList<String>,
-    selectedCategory: String?,
-    activeTabBlocker: PictureProfileBlocker?,
-    onSelectSection: (LooksSection) -> Unit,
-    onSelectTarget: (LookApplyTarget) -> Unit,
-    onSelectAll: () -> Unit,
-    onToggleFavorites: () -> Unit,
-    onSelectCategory: (String) -> Unit,
-    onImport: () -> Unit,
-    onUndo: () -> Unit,
-    onReset: () -> Unit,
-    onDismissStatus: () -> Unit,
-    onRefreshReadiness: () -> Unit,
-    onDisablePp: () -> Unit,
-    onDisableHlg: () -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth().background(SonyAlphaPalette.PanelDark)) {
-        // Row 1: Single merged line for Looks/Profiles + Wi-Fi/USB
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AlphaSegmentedToggle(
-                options = persistentListOf("LOOKS", "PROFILES"),
-                selectedIndex = if (isProfiles) 1 else 0,
-                compact = true,
-                onSelect = { idx ->
-                    onSelectSection(if (idx == 0) LooksSection.CREATIVE_LOOKS else LooksSection.PICTURE_PROFILES)
-                },
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            AlphaSegmentedToggle(
-                options = persistentListOf("WI-FI", "USB"),
-                selectedIndex = if (looksState.applyTarget == LookApplyTarget.WIFI) 0 else 1,
-                compact = true,
-                onSelect = { idx ->
-                    onSelectTarget(if (idx == 0) LookApplyTarget.WIFI else LookApplyTarget.USB)
-                },
-            )
-        }
-        AlphaDivider()
-
-        // Row 2: Slim filters on the left + compact quick actions on the right
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTabUnderline(
-                    label = "All ($totalCount)",
-                    selected = filterMode != LookFilterMode.FAVORITES && selectedCategory == null,
-                    onClick = onSelectAll,
-                )
-                AlphaTabUnderline(
-                    label = "★",
-                    selected = filterMode == LookFilterMode.FAVORITES,
-                    onClick = onToggleFavorites,
-                )
-                categoryLabels.forEach { label ->
-                    AlphaTabUnderline(
-                        label = label,
-                        selected = selectedCategory == label,
-                        onClick = { onSelectCategory(label) },
-                    )
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaTextLink(text = "Import", enabled = !looksState.isBusy, onClick = onImport)
-                if (activeUndoLabel != null) {
-                    AlphaTextLink(text = activeUndoLabel, enabled = !looksState.isBusy, accent = true, onClick = onUndo)
-                }
-                AlphaTextLink(text = if (isProfiles) "Off" else "Reset", enabled = !looksState.isBusy, onClick = onReset)
-            }
-        }
-
-        AnimatedVisibility(visible = looksState.isBusy) {
-            AlphaProgressBar()
-        }
-
-        // Compact auto-dismissing status strip
-        AnimatedVisibility(
-            visible = looksState.statusText.isNotBlank(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            val accent = if (looksState.statusIsError) SonyAlphaPalette.BusyAmber else SonyAlphaPalette.AlphaOrange
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SonyAlphaPalette.PanelElevated)
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.width(2.dp).height(28.dp).background(accent))
-                Text(
-                    text = looksState.statusText,
-                    fontSize = 11.sp,
-                    color = SonyAlphaPalette.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-                if (!looksState.isBusy) {
-                    AlphaIconButton(
-                        icon = Icons.Default.Close,
-                        contentDescription = "Dismiss status",
-                        onClick = onDismissStatus,
-                        tint = SonyAlphaPalette.TextMuted,
-                    )
-                }
-            }
-        }
-
-        // Inline blocker notice — ONLY shown when the active tab is genuinely blocked
-        AnimatedVisibility(
-            visible = activeTabBlocker != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            activeTabBlocker?.let { blocker ->
-                CompactInlineBlockerStrip(
-                    blocker = blocker,
-                    isBusy = looksState.isBusy,
-                    onDisablePp = onDisablePp,
-                    onDisableHlg = onDisableHlg,
-                    onRefresh = onRefreshReadiness,
-                )
-            }
-        }
-        AlphaDivider()
-    }
-}
-
-@Composable
-private fun CompactInlineBlockerStrip(
-    blocker: PictureProfileBlocker,
-    isBusy: Boolean,
-    onDisablePp: () -> Unit,
-    onDisableHlg: () -> Unit,
-    onRefresh: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SonyAlphaPalette.PanelElevated)
-            .border(1.dp, SonyAlphaPalette.BusyAmber.copy(alpha = 0.55f))
-            .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Text(
-                text = blocker.title,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = SonyAlphaPalette.BusyAmber,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = blocker.message,
-                fontSize = 11.sp,
-                color = SonyAlphaPalette.TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        when {
-            blocker.code == PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE &&
-                blocker.canDisablePictureProfile -> {
-                AlphaTextLink(text = "Turn Off PP", enabled = !isBusy, accent = true, onClick = onDisablePp)
-            }
-            blocker.code == PictureProfileBlockerCode.HLG_STILL_ACTIVE &&
-                blocker.canDisableHlgStill -> {
-                AlphaTextLink(text = "Turn Off HLG", enabled = !isBusy, accent = true, onClick = onDisableHlg)
-            }
-            else -> {
-                AlphaTextLink(text = "Refresh", enabled = !isBusy, onClick = onRefresh)
-            }
-        }
     }
 }
