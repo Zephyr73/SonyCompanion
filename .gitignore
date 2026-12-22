@@ -18,6 +18,9 @@
 # Android / local
 local.properties
 captures/
+dist/
+screen.png
+ui.xml
 .externalNativeBuild/
 .cxx/
 *.apk
@@ -61,3 +64,4 @@ CrCmd*/
 *.pdf
 local-creative-looks.md
 BODYDATA.DAT
+docs/A6700-FIRMWARE/

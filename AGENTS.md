@@ -125,6 +125,7 @@ Before modifying code, verify every change against these hard-won constraints:
 
 ## 6. Repository Hygiene, Changelogs & Releases
 
-- **Never commit**: proprietary Sony SDK archives/binaries (`CrSDK*`, `sony-sdk/`, `*.so`, `*.dll`), signing keystores/configs (`*.jks`, `*.keystore`, `keystore.properties`, `signing.properties`), `local.properties`, local recipe files (`local-creative-looks.md`, `*.pdf`), or personal SSIDs, passwords, MACs, serial numbers, or local file paths.
+- **Never commit**: proprietary Sony SDK archives/binaries (`CrSDK*`, `sony-sdk/`, `*.so`, `*.dll`), local firmware RE notes (`docs/A6700-FIRMWARE/`, `BODYDATA.DAT`), signing keystores/configs (`*.jks`, `*.keystore`, `keystore.properties`, `signing.properties`), `local.properties`, local recipe files (`local-creative-looks.md`, `*.pdf`), or personal SSIDs, passwords, MACs, serial numbers, or local file paths.
+- **Keep docs living & self-correcting**: Whenever new hardware/protocol findings are discovered or a previous conclusion/assumption is disproven, immediately update [`docs/PROTOCOLS_AND_HARDWARE.md`](docs/PROTOCOLS_AND_HARDWARE.md) (and any other affected `docs/*.md`, plus local gitignored research notes such as `docs/A6700-FIRMWARE/` when present) rather than leaving stale or contradicted notes behind.
 - **Always update `CHANGELOG.md`** with clear, human-readable entries grouped under `Added` / `Changed` / `Fixed`.
 - **GitHub Releases**: Every GitHub Release must have human-readable release notes matching `CHANGELOG.md` (`.github/workflows/android-apk.yml` reads matching version headers from `CHANGELOG.md` and falls back to `--generate-notes`; use `gh release edit --notes` if creating/amending manually).
