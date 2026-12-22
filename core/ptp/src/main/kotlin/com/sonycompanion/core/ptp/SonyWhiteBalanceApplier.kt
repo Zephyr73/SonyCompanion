@@ -49,7 +49,9 @@ internal object SonyWhiteBalanceApplier {
             ?: WhiteBalanceMode.KEEP_CAMERA
         val kelvin = wbProps.colorTemp?.currentValue?.toInt()?.takeIf { it in 2500..9900 } ?: 5500
         val ab = decodeFilterShift(wbProps.abFilter, CreativeLookPreset.WB_AB_STEP)
-        val gm = decodeFilterShift(wbProps.gmFilter, CreativeLookPreset.WB_GM_STEP)
+        // Sony PTP 0xD210 uses negative values for Magenta and positive for Green,
+        // opposite to the app model (+ = M, - = G).
+        val gm = -decodeFilterShift(wbProps.gmFilter, CreativeLookPreset.WB_GM_STEP)
         return WhiteBalanceSnapshot(
             mode = detectedMode,
             kelvin = kelvin,
@@ -98,10 +100,13 @@ internal object SonyWhiteBalanceApplier {
         )
         Thread.sleep(25)
 
+        // Sony PTP 0xD210 uses negative values for Magenta and positive for Green,
+        // opposite to the app model (+ = M, - = G).
+        val negatedGmShift = -gmShift
         writeIfNeeded(
             "WB G-M",
             wbProps.gmFilter,
-            wbProps.gmFilter?.let { encodeFilterShift(it, gmShift) } ?: gmShift.roundToLong(),
+            wbProps.gmFilter?.let { encodeFilterShift(it, negatedGmShift) } ?: negatedGmShift.roundToLong(),
         )
     }
 

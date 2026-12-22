@@ -354,7 +354,7 @@ class SonyPictureProfileApplierTest {
         assertEquals(0x8012L, transport.wbCode)
         assertEquals(6200L, transport.colorTemp)
         assertEquals(3L, transport.abValue)
-        assertEquals(-2L, transport.gmValue)
+        assertEquals(2L, transport.gmValue)
         assertNotNull(result.previousCameraProfile)
         assertEquals(PictureProfileSlot.OFF, result.previousCameraProfile?.slot)
         assertTrue(result.infoNotes.any { it.contains("Creative Look is fixed to [-]") })
@@ -373,7 +373,7 @@ class SonyPictureProfileApplierTest {
         assertEquals(PictureProfileSlot.PP10, imported.slot)
         assertEquals(WhiteBalanceMode.DAYLIGHT, imported.wbMode)
         assertEquals(1.0, imported.wbShiftAmberBlue, 1e-6)
-        assertEquals(-0.25, imported.wbShiftGreenMagenta, 1e-6)
+        assertEquals(0.25, imported.wbShiftGreenMagenta, 1e-6)
 
         val reset = SonyPictureProfileApplier.resetToOff(transport)
         assertNull(reset.blocker)

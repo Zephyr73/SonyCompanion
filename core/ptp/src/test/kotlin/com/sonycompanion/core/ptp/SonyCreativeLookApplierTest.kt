@@ -141,7 +141,7 @@ class SonyCreativeLookApplierTest {
         assertEquals(0x8012L, transport.wbCode)
         assertEquals(6400L, transport.colorTemp)
         assertEquals(2L, transport.abValue)
-        assertEquals(-1L, transport.gmValue)
+        assertEquals(1L, transport.gmValue)
 
         val wbWriteIdx = transport.writes.indexOfFirst { it.first == PtpConstants.DPC_WHITE_BALANCE }
         val tempWriteIdx = transport.writes.indexOfFirst { it.first == PtpConstants.DPC_SONY_COLOR_TEMP }
@@ -164,7 +164,7 @@ class SonyCreativeLookApplierTest {
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(0x0004L, transport.wbCode)
         assertEquals(1L, transport.abValue)
-        assertEquals(-2L, transport.gmValue)
+        assertEquals(2L, transport.gmValue)
         assertTrue(transport.writes.none { it.first == PtpConstants.DPC_SONY_COLOR_TEMP })
     }
 
@@ -187,7 +187,7 @@ class SonyCreativeLookApplierTest {
 
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(5L, transport.abValue)
-        assertEquals(-3L, transport.gmValue)
+        assertEquals(3L, transport.gmValue)
 
         val imported = SonyCreativeLookApplier.readCurrentLook(transport)
         assertEquals(2.5, imported.wbShiftAmberBlue, 1e-6)
@@ -201,19 +201,19 @@ class SonyCreativeLookApplierTest {
             gmRange = 0L..56L,
             initialWb = 0x8011L,
             initialAb = 13L, // B0.5
-            initialGm = 29L, // M0.25
+            initialGm = 29L, // G0.25 on wire -> -0.25 in model
         )
         transport.lookCode = CreativeLookBase.IN.sdkCode.toLong()
 
         val imported = SonyCreativeLookApplier.readCurrentLook(transport)
         assertEquals(-0.5, imported.wbShiftAmberBlue, 1e-6)
-        assertEquals(0.25, imported.wbShiftGreenMagenta, 1e-6)
+        assertEquals(-0.25, imported.wbShiftGreenMagenta, 1e-6)
 
         val updated = imported.copy(wbShiftAmberBlue = -5.5, wbShiftGreenMagenta = -1.25)
         val result = SonyCreativeLookApplier.applyPreset(transport, updated)
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(3L, transport.abValue) // 14 + (-5.5 * 2) = 3
-        assertEquals(23L, transport.gmValue) // 28 + (-1.25 * 4) = 23
+        assertEquals(33L, transport.gmValue) // 28 + (1.25 * 4) = 33
     }
 
     @Test
@@ -259,6 +259,6 @@ class SonyCreativeLookApplierTest {
         assertEquals(CreativeLookSlot.ACTIVE, imported.targetSlot)
         assertEquals(WhiteBalanceMode.CLOUDY, imported.wbMode)
         assertEquals(2.0, imported.wbShiftAmberBlue, 1e-6)
-        assertEquals(-2.0, imported.wbShiftGreenMagenta, 1e-6)
+        assertEquals(2.0, imported.wbShiftGreenMagenta, 1e-6)
     }
 }

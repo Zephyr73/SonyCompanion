@@ -50,6 +50,12 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **LiveViewController Optimistic Rollback & Pool Cleanup**: Fixed `setPropValue` rejection/error rollback so it restores only the rejected property instead of overwriting concurrent telemetry/state updates, and cleared the 3-slot `bitmapPool` when Live View stops.
 - **BLE Double-Discovery & Thumbnail Cache Churn**: Guarded `SonyBleConnector` service discovery and cancelled stale `serviceInitJob` coroutines on rediscovery/disconnect, and tracked `MediaThumbnailCache` disk size in memory to avoid `O(N log N)` directory scans on every thumbnail write.
 
+## [0.1.31] - 2026-12-21
+
+### Fixed
+- **White Balance Green–Magenta (`0xD210`) Sign Inversion**:
+  - Negated `wbShiftGreenMagenta` when encoding and decoding Sony PTP `0xD210` across `SonyWhiteBalanceApplier` (`applyWhiteBalance` and `captureSnapshot`, shared by Creative Looks and Picture Profiles), since Sony cameras use negative values for Magenta and positive values for Green while the app model uses `+ = M` and `- = G`.
+
 ## [0.1.29] - 2026-12-20
 
 ### Fixed
