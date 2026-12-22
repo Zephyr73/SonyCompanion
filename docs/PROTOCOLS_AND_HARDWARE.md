@@ -123,7 +123,14 @@ This document captures **everything learned from live hardware testing (Sony ILC
    - Sleep **`80 ms`** and **re-fetch `0x9209`** so `0xD20F` (`ColorTemp`) becomes `isEnabled = 1`.
    - If `KELVIN`, write `0xD20F` aligned to `min..max/step`.
    - Write `0xD21C` (`WB A-B`) and `0xD210` (`WB G-M`) normalized for both signed (`-7..+7`) and unsigned offset (`0..14`) camera ranges via `encodeFilterShift` / `decodeFilterShift`.
-6. **Reset (`resetActiveLookToDefaults`)**: Sets `ST`, `Contrast..Fade..Saturation=0`, `Sharpness=3`, `SharpnessRange=3`, `Clarity=0`, `WB=AWB`, `A-B=0`, `G-M=0`.
+     - **Fine-step resolution:** `wbShiftAmberBlue` uses `0.5` steps (`B7..A7`); `wbShiftGreenMagenta` uses `0.25` steps (`G7..M7`).
+     - **`0xD210` Green–Magenta sign inversion (live-verified on ILCE-6700):** Sony cameras encode **negative = Magenta (`M`)** and **positive = Green (`G`)**, while SonyCompanion's domain model uses **`+ = Magenta (M)`** and **`- = Green (G)`**. `SonyWhiteBalanceApplier` negates `wbShiftGreenMagenta` on both encode and decode (`applyWhiteBalance` and `captureSnapshot`), shared across Creative Looks and Picture Profiles.
+6. **Creative Look ↔ Picture Profile Mutual Exclusion (`SonyCreativeLookApplier`):**
+   - `SonyCreativeLookApplier` shares `evaluateSharedCameraBlockers()` and `detectHlgOrLogLock()` with `SonyPictureProfileApplier`.
+   - When **Picture Profile** (`0xD23F != 0x00`), **HLG Still Image** (`0xD15D == 2`), or **Log Shooting** (`0xD03C` / `0xD196` active) is enabled, the camera locks `0xD0FA–0xD102` (`en=0`).
+   - `readCurrentLook()` explicitly refuses to import while locked (instead of saving a placeholder `ST` look).
+   - **1-tap recovery:** `disablePictureProfileAndApply()` writes `0xD23F = 0x00` → sleeps `80 ms` → re-fetches `0x9209` → applies the Creative Look; `disableHlgStillAndApply()` writes `0xD15D = 1` → sleeps `80 ms` → re-fetches → applies the Creative Look.
+7. **Reset (`resetActiveLookToDefaults`)**: Sets `ST`, `Contrast..Fade..Saturation=0`, `Sharpness=3`, `SharpnessRange=3`, `Clarity=0`, `WB=AWB`, `A-B=0`, `G-M=0`.
 
 ---
 
@@ -133,8 +140,34 @@ This document captures **everything learned from live hardware testing (Sony ILC
 - **Slot selector (`0xD23F`, `DTC_UINT8`):**
   - `0x00` = `Off`, `0x01..0x06` = `PP1..PP6`, `0x07..0x09` = `PP7..PP9` (omitted on α6700 because S-Log3 moved to `Log Shooting Setting`), `0x0A` = `PP10` (HLG2), `0x0B` = `PP11` (S-Cinetone).
   - **`0x41..0x44` = `PPLUT1..PPLUT4`** (exposed only in Movie / S&Q mode).
-- **Movie / S&Q detection quirk (`0x500E` vs `0xD201`):**
-  - On α6700, `0xD201` stays `0x0001` (`M`) even in Movie mode, while **`0x500E`** changes (`0x00020003` Still M → `0x00078051` Movie). `evaluateAvailability` inspects **both** `0x500E` and `0xD201`.
+- **Movie / S&Q & shooting-mode detection quirk (`0x500E` vs `0xD201`):**
+  - On **ILCE-6700**, **`0xD201` is NOT Exposure Mode** — it reports **D-Range Optimizer (DRO)** (`enum=[0x1, 0x1F, 0x11..0x15]`). Older Sony bodies used `0xD201` for Exposure Mode. Always prefer **`0x500E`** (`ExposureProgram`) for shooting-mode detection and only fall back to `0xD201` when `0x500E` is absent.
+  - Live-confirmed ILCE-6700 `0x500E` values:
+    - `0x00020003` — Still (`A`/`M` manual exposure modes)
+    - `0x00048000` — Auto / Intelligent Auto
+    - `0x00058011–0x00058017` (low 16 bits `0x8010..0x801F` or `0x0007`) — Scene Selection (`SCN`)
+    - `0x00078051` — Movie (`P`/`A`/`S`/`M`)
+    - `0x00078054` — Movie Auto
+    - `0x00098059` — S&Q Auto
+  - Live-confirmed `0xD21F` (`DPC_SONY_RECORDING_STATE`) values: **`1` = idle, `2` = recording** on α6700 (legacy bodies report `0` = idle, `1` = recording).
+- **HLG Still Image (`0xD15D`) prerequisite (live-verified on ILCE-6700):**
+  - On-camera, **HLG Still Image** requires **HEIF (4:2:0 or 4:2:2)** with **no RAW** enabled (`RAW & JPEG` / `RAW & HEIF` block HLG).
+  - When enabled (`0xD15D = 2`), it locks both `0xD23F` (Picture Profile) and `0xD0FA` (Creative Look). It is remotely writable (`gs=1`), so both appliers offer 1-tap `disableHlgStillAndApply()` (`0xD15D = 1`).
+- **α6700 Factory Picture Profile Slot Defaults:**
+
+| Slot | Wire Code (`0xD23F`) | Default Gamma | Default Color Mode | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `Off` | `0x00` | — | — | Standard processing; Creative Look enabled |
+| `PP1` | `0x01` | `Movie` | `Movie` | Editable (`0xD0E0–0xD0F8` `en=1`) |
+| `PP2` | `0x02` | `Still` | `Still` | Editable |
+| `PP3` | `0x03` | `ITU709` | `Pro` | Editable |
+| `PP4` | `0x04` | `ITU709` | `ITU709 Matrix` | Editable |
+| `PP5` | `0x05` | `Cine1` | `Cinema` | Editable |
+| `PP6` | `0x06` | `Cine2` | `Cinema` | Editable |
+| `PP7–PP9` | `0x07–0x09` | `S-Log2` / `S-Log3` | `S-Gamut3(.Cine)` | **Omitted on α6700** (use `Log Shooting Setting`) |
+| `PP10` | `0x0A` | `HLG2` | `BT.2020` | HDR; Black Gamma locked (`en=2`), Color Mode HLG-only |
+| `PP11` | `0x0B` | `S-Cinetone` | `S-Cinetone` | Detail Level `-5` default |
+| `PPLUT1–4` | `0x41–0x44` | External LUT | External LUT | Movie / S&Q only; `0xD0CC` (`en=1`) picks User LUT `1–16` |
 - **User LUT selector (`0xD0CC`, `DTC_UINT16`):** `0x01..0x10` (`User1..User16`), enabled (`en=1`) only when `0xD23F` is `PPLUT1..PPLUT4`.
 - **Active status flags (read-only):** `0xD107` (`1` when PP active, `0` when Off) and `0xD108` (`1` when Creative Look active, `0` when PP active). When PP != `Off`, `0xD0FA–0xD102` (Creative Look + sliders) switch to `en=0`.
 - **Copy PP (`0xD0F9`, `DTC_UINT8`):** Enum lists every other `PP1–PP11` slot (excludes active slot and `PPLUT1–4`).
@@ -181,3 +214,26 @@ This document captures **everything learned from live hardware testing (Sony ILC
 - When `Gamma` = `HLG / HLG1 / HLG2 / HLG3`: `Black Gamma` is fixed at `0`, `Color Mode` is restricted to `BT.2020 / 709`, and `Knee Auto` is disabled.
 - When `Gamma` ∈ `{Still, Cine1, Cine2, ITU709(800%), S-Log2, S-Log3, HLG*}`: `Knee Mode = Auto` disables Knee (must use `Manual` to adjust Point/Slope). Setting `Knee Slope = +5` disables Knee.
 - When `Gamma` = `S-Log2 / S-Log3`: minimum base ISO floor rises (e.g., ISO 800 on many bodies).
+
+---
+
+## 6. Hardware Research Methodology & Common Pitfalls
+
+### Live `0x9209` Differential Probing Beats Static Firmware RE
+Encrypted Sony firmware packages (`BODYDATA.DAT`) conceal property tables and dynamic enable/disable rules. In practice, **live differential probing over USB `PC Remote`** is vastly faster, safer, and more accurate:
+1. Connect the camera over USB-C in **`PC Remote` / `Remote Shoot`** mode (or Wi-Fi PTP/IP).
+2. Capture a baseline full `0x9209` dump (`Settings → Advanced Diagnostics → Dump USB 0x9209` or `Dump Wi-Fi 0x9209`).
+3. Toggle **one** setting on the camera body (e.g., `PP1` → `PP2`, `HLG Still = On`, `Log Shooting = Flexible ISO`).
+4. Dump `0x9209` again and diff property codes, data types, `getSet`, `isEnabled` (`0`/`1`/`2`), `currentValue`, and `enumValues`.
+
+This workflow mapped all 25 Picture Profile sub-parameters (`0xD0E0–0xD0F8`), `PPLUT1–4` (`0x41–0x44`), `0xD0CC`, `0xD15D` (HLG Still), `0xD03C`/`0xD196` (Log Shooting), and the `0x500E`/`0xD201` distinction directly from real hardware.
+
+### USB Bulk Endpoint Pitfall
+- **Symptom:** *"Missing USB Bulk IN/OUT endpoints"* when applying a Creative Look or Picture Profile over USB.
+- **Cause:** The camera's USB connection mode is set to `Live Streaming`, `MSC` (Mass Storage), or `MTP` instead of `PC Remote`.
+- **Fix:** Switch the camera body to **`PC Remote` / `Remote Shoot`** mode (and turn off competing USB streaming modes).
+
+### Android 10+ SAF Overwrite Truncation Trap
+- **Symptom:** Re-exporting a shorter `.json` backup (or `.txt` log) over an existing file via Storage Access Framework leaves stale tail bytes after the closing `}`, breaking `kotlinx.serialization` with `Expected EOF after parsing`.
+- **Cause:** On Android 10+ (API 29+), `ContentResolver.openOutputStream(uri)` defaults to `"w"` **without** truncating existing content.
+- **Fix:** Always open SAF write streams with `"wt"` (write + truncate), falling back to default mode only if a provider throws `IllegalArgumentException` or `UnsupportedOperationException` (implemented in `SafTextIo.writeUtf8`). `PresetBackupCodec.decode` additionally strips UTF-8 BOMs and recovers the first balanced top-level JSON object for previously corrupted files.

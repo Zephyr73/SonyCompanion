@@ -26,23 +26,47 @@ SonyCompanion follows a utilitarian Sony Alpha camera menu aesthetic:
 - **No protocol or socket logic in Composables.** All BLE, USB, PTP/IP, SSH, Room, and update calls live in `MainViewModel` or `:core:*`.
 - **Collect with lifecycle:** Always observe `MainViewModel` `StateFlow`s with `collectAsStateWithLifecycle()`.
 - **Dialog state keys:** Key `remember(...)` inside editor/settings dialogs on `initial` / `initial.id` so reusing a dialog across items never retains stale field state.
-- **Accidental-touch protection:** Destructive actions (`Delete Preset`, `Forget Saved Camera`, `Reset Camera to ST`) require confirmation via `AlphaModal`; complex editor dialogs (`CreativeLookEditorDialog`, `WifiTransferPromptDialog`) set `dismissOnClickOutside = false`.
-- **Connection centralization:** All Wi-Fi joining/waking/QR/Shared-LAN controls live on the **Camera** tab (`CameraScreen.kt`). `Looks` and `Transfer` warn via `AlphaModal` with a **Go to Camera** button rather than duplicating Wi-Fi credential UI.
+- **Accidental-touch protection:** Destructive actions (`Delete Preset`, `Forget Saved Camera`, `Reset Camera to ST`) require confirmation via `AlphaModal`; complex editor dialogs (`CreativeLookEditorDialog`, `PictureProfileEditorDialog`, `WifiTransferPromptDialog`) set `dismissOnClickOutside = false`.
+- **Connection centralization:** All Wi-Fi joining/waking/QR/Shared-LAN controls live on the **Connect** tab (`CameraScreen.kt`). `Looks` and `Transfer` warn via `AlphaModal` with a **Go to Connect** button rather than duplicating Wi-Fi credential UI.
 
 ---
 
-## 3. Permissions & Diagnostics
+## 3. Consumer-Grade Looks UX & Blocker Presentation
+
+- **Spacious layout:** Merge `LOOKS | PROFILES` and `WI-FI | USB` onto one compact top row (`AlphaSegmentedToggle(compact = true)`), and combine filter chips with `Import / Undo / Reset` on a single slim row so more preset cards stay visible above the fold.
+- **Plain-language copy:** Primary labels, preset cards, editor headers, and blocker titles use friendly camera language — never raw hex codes (`0xD23F`, `0xD15D`, `0x500E`) in everyday UI. Raw protocol details live behind an expandable *Technical details* section inside `LooksDialogs.kt`.
+- **Zero-clutter inline notices:** Show inline blocker strips **only** when blocked (never display redundant "Camera Ready" banners), and auto-dismiss status messages (`2.8s` for confirmations, `5.0s` for errors).
+- **Actionable 1-tap resolution modals:** When the camera rejects or blocks an action, offer direct fixes right in the modal (`Turn Off PP & Apply`, `Turn Off HLG & Apply`, `Switch Slot & Apply`, and `Retry`) instead of dead-end error text.
+
+---
+
+## 4. Color Preview & Tone Curve Engine (`SonyColorMath`, `SonyLookColorPreview`)
+
+- **Linear-light + OKLCH simulation (`SonyColorMath.kt`):**
+  - Exact sRGB↔Linear transfers and Björn Ottosson OKLab/OKLCH conversions.
+  - Multiplicative Planckian Kelvin + A-B / G-M white balance in linear RGB so pure blacks stay neutral.
+  - Luminance-preserving tone curves and official Sony Picture Profile OETFs (`S-Log3`, `S-Log2`, `HLG/HLG1–3`, `Cine1–4`, `S-Cinetone`, `ITU709`, `Movie`, `Still`), plus `Knee`, `Black Gamma` (HLG-locked), `Black Level`, all 11 `Color Modes`, `Color Phase`, and cosine-weighted 6-axis `Color Depth` (R/G/B/C/M/Y).
+- **Shared 10-swatch comparison strip (`ColorPaletteComparisonStrip`):**
+  - Displays `Blk`, `Shdw`, `Skin`, `Red`, `Gold`, `Leaf`, `Teal`, `Sky`, `Mag`, `HL` for both Creative Looks and Picture Profiles (auto-hidden for `Off` and external `PPLUT1–4` slots).
+- **Studio header alignment invariant:**
+  - Keep the label header row (`Blk..HL` + `Tone`) **separate** from the swatch/graph row so the `44.dp × 44.dp` 1:1 square `ToneCurveMiniGraph` (`20.dp + 4.dp + 20.dp = 44.dp`) aligns flush with the top of the `STD`/`REF` bar and bottom of the active bar.
+  - Always apply `.clipToBounds()` and inner padding inside the `1.dp` hairline border so rounded curve strokes never bleed into the frame.
+
+---
+
+## 5. Permissions & Diagnostics
 
 - **Runtime permissions:** Request `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `ACCESS_FINE_LOCATION`, and `POST_NOTIFICATIONS` from Compose `rememberLauncherForActivityResult` launchers before scanning or starting `LocationSyncService`. Treat `POST_NOTIFICATIONS` as optional for BLE scanning/connecting so denying notifications doesn't break camera pairing.
 - **Diagnostics:** `Advanced Diagnostics` (inside Settings) separates logs into `BLE`, `USB`, `Wi-Fi / PTP`, and `All` tabs, capped cleanly in memory, with `Clear` and `Export` (SAF `CreateDocument`) actions.
 
 ---
 
-## 4. Testing & Release Checklist
+## 6. Testing & Release Checklist
 
 Before merging or tagging any change:
-1. `./gradlew testDebugUnitTest --no-daemon` passes cleanly across `:app`, `:core:database`, `:core:ble`, `:core:ptp`.
-2. `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon` reports zero errors.
-3. `./gradlew :app:assembleDebug` (and `:app:assembleRelease` when keystore is configured) compiles cleanly.
-4. Update `CHANGELOG.md` under **Added** / **Changed** / **Fixed** with plain-language descriptions.
-5. Verify GitHub Release notes match `CHANGELOG.md` (never publish empty release notes).
+1. `./gradlew :core:model:test testDebugUnitTest --no-daemon` passes cleanly across `:core:model`, `:app`, `:core:database`, `:core:ble`, `:core:ptp`.
+2. `./gradlew detekt --no-daemon` reports zero findings.
+3. `./gradlew :app:lintDebug :core:ble:lintDebug :core:ptp:lintDebug :core:database:lintDebug --no-daemon` reports zero errors.
+4. `./gradlew :app:assembleDebug` (and `:app:assembleRelease` when keystore is configured) compiles cleanly.
+5. Update `CHANGELOG.md` under **Added** / **Changed** / **Fixed** with plain-language descriptions.
+6. Verify GitHub Release notes match `CHANGELOG.md` (never publish empty release notes).

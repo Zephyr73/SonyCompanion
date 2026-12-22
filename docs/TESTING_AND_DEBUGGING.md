@@ -28,10 +28,10 @@ This guide explains how to run local unit tests, Android Lint, leak/StrictMode c
 ## 2. Testing Without Physical Sony Hardware
 
 - **`:core:model`** is a pure JVM module (`kotlin("jvm")`) with zero Android dependencies, providing `AppDispatchers` so controllers, discovery, and protocol code can accept deterministic `StandardTestDispatcher`s.
-- **`:core:database`**: Executes real SQLite schema migration tests (`SonyCompanionDatabaseMigrationTest` covering v1 → v2 and schema-validated v2 → v3 → v4 via `MigrationTestHelper` + Robolectric) alongside `PresetBackupCodecTest`.
-- **`:core:ptp`**: Test parsers, discovery (`PtpIpDiscoveryTest` via loopback `ServerSocket` + custom `SocketFactory`), `MediaSessionActor` 3-tier scheduling (`MediaSessionActorSchedulerTest`), codecs (`0xD21F`, exposure gating), Picture Profiles (`SonyPictureProfileApplierTest`), and Creative Look sequencing (`SonyCreativeLookApplierTest`, `SonyLiveViewParserTest`, `SonyRemotePropCodecTest`, `SonyRemoteTransferParserTest`, `PtpParsersTest`, `MediaMetadataExtractorTest`) using byte fixtures and `SonyRemoteTransport` / `PtpEndpoint` fakes.
+- **`:core:database`**: Executes real SQLite schema migration tests (`SonyCompanionDatabaseMigrationTest` covering v1 → v2 and schema-validated v2 → v3 → v4 → v5 via `MigrationTestHelper` + Robolectric) alongside `PresetBackupCodecTest` (v1–v4 compatibility, BOM stripping, and trailing-bytes overwrite recovery).
+- **`:core:ptp`**: Test parsers, discovery (`PtpIpDiscoveryTest` via loopback `ServerSocket` + custom `SocketFactory`), `MediaSessionActor` 3-tier scheduling (`MediaSessionActorSchedulerTest`), codecs (`0xD21F`, exposure/Scene gating), Picture Profiles (`SonyPictureProfileApplierTest`: 25 sub-parameters, dependency ordering, HLG/Log/Scene blockers, readiness checks), and Creative Look sequencing (`SonyCreativeLookApplierTest`: PP↔CL mutual exclusion, HLG/Log blockers, WB `0xD210` sign inversion, `SonyLiveViewParserTest`, `SonyRemotePropCodecTest`, `SonyRemoteTransferParserTest`, `PtpParsersTest`, `MediaMetadataExtractorTest`) using byte fixtures and `SonyRemoteTransport` / `PtpEndpoint` fakes.
 - **`:core:ble`**: Test `0x012D` manufacturer TLV decoding, `BleCredentialParser` (`CC06`/`CC07` credentials, BSSIDs, `CC09` Wi-Fi state parsing), and `89B`/`95B` GPS payload encoding (`SonyBleProtocolTest`, `SonyGpsPayloadEncoderTest`).
-- **`:app`**: Test `ComposeUiSmokeTest` (Robolectric + `createComposeRule()` covering Creative Looks / Picture Profiles toggling, disconnected warning modal, and permission flow), `TransferCatalogPipelineTest`, `CameraConnectionControllerTest`, `TransferControllerTest`, `LooksControllerTest`, `DiagnosticsRecorderTest`, `AppUpdaterTest`, `QrScannerDecoderTest`, `SonyLookColorSimulatorTest`, and `SonyQrParserTest` directly on the JVM. `AppContainer`, `AppDispatchers`, and `CameraPreferencesStore` provide clean seams for ViewModel/controller unit tests.
+- **`:app`**: Test `ComposeUiSmokeTest` (Robolectric + `createComposeRule()` covering Creative Looks / Picture Profiles toggling, disconnected warning modal, and permission flow), `TransferCatalogPipelineTest`, `CameraConnectionControllerTest`, `TransferControllerTest`, `LooksControllerTest`, `DiagnosticsRecorderTest`, `AppUpdaterTest`, `QrScannerDecoderTest`, `SonyLookColorSimulatorTest` (linear-light/OKLCH pipeline, WB, and Sony PP OETFs), and `SonyQrParserTest` directly on the JVM. `AppContainer`, `AppDispatchers`, and `CameraPreferencesStore` provide clean seams for ViewModel/controller unit tests.
 
 ---
 
@@ -57,3 +57,19 @@ Open **Settings → Advanced Diagnostics**:
   - **Copy** and **Export** support **Redact sensitive data** (enabled by default), which masks Bluetooth MAC addresses, GPS coordinates, `DIRECT-*` SSIDs, and LAN IP host octets while keeping `192.168.122.1` and `127.0.0.1` readable.
   - Exporting a single channel (`USB` or `Wi-Fi / PTP`) never leaks unrelated BLE/GPS fields.
 - **Clear Thumb Cache**: Evicts both `MediaBitmapStore` RAM caches and `cacheDir/media_thumbs`.
+
+---
+
+## 5. Live Hardware Research & Wireless ADB Debugging Tips
+
+- **Safe PNG screenshots on Windows / PowerShell:** Always write screenshots to device storage first and pull them — never pipe `adb exec-out screencap -p > screen.png` through PowerShell 5.1 redirection, which corrupts binary PNGs as UTF-16:
+  ```powershell
+  adb -s <ip>:<port> shell screencap -p /data/local/tmp/screen.png
+  adb -s <ip>:<port> pull /data/local/tmp/screen.png .\screen.png
+  ```
+- **UI hierarchy inspection:** Pair screenshots with `adb -s <ip>:<port> shell uiautomator dump /data/local/tmp/ui.xml` + `adb pull` to grab exact bounds and verify text truncation or tap targets during automated checks.
+- **Debug vs Release side-by-side package IDs:** Debug builds install as `com.sonycompanion.app.debug` while Release builds install as `com.sonycompanion.app`. When validating fixes over ADB, explicitly launch `com.sonycompanion.app.debug/com.sonycompanion.app.MainActivity` so you don't accidentally test an older release install.
+- **Mapping undocumented Sony properties on a new body:**
+  1. Connect the camera via USB-C in **`PC Remote` / `Remote Shoot`** mode (not `Live Streaming` or `MSC`, which lack bulk IN/OUT endpoints).
+  2. Export a baseline `Dump USB 0x9209` report from **Settings → Advanced Diagnostics**.
+  3. Change one camera setting at a time, export another dump, and diff property codes, types, `getSet`, `isEnabled` (`0`/`1`/`2`), and `enumValues`.

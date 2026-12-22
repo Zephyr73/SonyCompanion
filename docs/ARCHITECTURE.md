@@ -15,8 +15,8 @@ This document describes the module boundaries, state management, concurrency mod
         ┌────────┘       │       └────────┐
         ▼                ▼                ▼
   ┌───────────┐   ┌─────────────┐   ┌───────────┐
-  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v4, Daos, StarterPresets,
-  │           │   │             │   │           │  PresetBackupCodec
+  │ :core:ble │   │ :core:ptp   │   │:core:db   │  Room v5, Daos, StarterPresets,
+  │           │   │             │   │           │  PresetBackupCodec (v4)
   └─────┬─────┘   └──────┬──────┘   └─────┬─────┘
         │                │                │
         └────────────────┼────────────────┘
@@ -29,8 +29,8 @@ This document describes the module boundaries, state management, concurrency mod
 - **`:core:model`** has zero Android framework dependencies (`kotlin("jvm")`)—only `kotlinx.serialization.json`, `AppDispatchers` (with lazy `Dispatchers.Main.immediate` resolution), `runCatchingCancellable`, and domain/diagnostics models (`CameraModels`, `CreativeLookPreset`, `PictureProfilePreset`, `DiagnosticsModels`).
 - **`:core:database`** depends only on `:core:model`, Room (`2.7.1` via KSP with `exportSchema = true` into `core/database/schemas/`), and `kotlinx.serialization`.
 - **`:core:ble`** wraps Android BLE scanning (`0x012D`) and GATT operations (`8000DD00`, `8000CC00`, `BleCredentialParser`, `BleGattQueue`), emitting `StateFlow<BleConnectionState>` and structured events to `DiagnosticsSink`.
-- **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`, `PtpIpDiscovery`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, `SonyCreativeLookApplier`, and `SonyPictureProfileApplier`.
-- **`:app`** wires everything together in `AppContainer` (`SonyCompanionApp.container`, `SafTextIo`, `CameraPreferencesStore`) and `MainViewModel` (`MainViewModel.factory`), organizing UI into modular files (`AlphaComponents.kt`, `PermissionRequester.kt`, `navigation/{SonyCompanionRoot,RootNavigationChrome,TabRoutes}.kt`, `camera/ConnectionCards.kt`, `looks/`, `transfer/`, `settings/`).
+- **`:core:ptp`** owns all Wi-Fi PTP/IP (TCP `15740` + JSch SSH port `22`, `PtpIpDiscovery`), USB Host bulk PTP, `MediaSessionActor`, EXIF parsing, `MediaStoreSaver`, `SonyCreativeLookApplier`, `SonyPictureProfileApplier`, and shared `SonyWhiteBalanceApplier`.
+- **`:app`** wires everything together in `AppContainer` (`SonyCompanionApp.container`, `SafTextIo`, `CameraPreferencesStore`) and `MainViewModel` (`MainViewModel.factory`), organizing UI into modular files (`AlphaComponents.kt`, `PermissionRequester.kt`, `SonyColorMath.kt`, `SonyLookColorPreview.kt`, `navigation/{SonyCompanionRoot,RootNavigationChrome,TabRoutes}.kt`, `camera/ConnectionCards.kt`, `looks/{LooksDialogs,LooksEditorDialogs,LooksPresetCards,PictureProfileEditorDialog}.kt`, `transfer/`, `settings/`).
 
 ---
 
@@ -47,7 +47,7 @@ Reactive UI state is exposed via `MainViewModel` (`AndroidViewModel`) as `StateF
 | `liveView` | `LiveViewController` | `StateFlow<LiveViewUiState>` | Exposure/AF HUD properties, mode/dial gating, Touch AF reticle, and throttled (500ms) FPS/latency telemetry. |
 | `liveViewFrame` | `LiveViewController` | `StateFlow<LiveViewFrameBitmap>` | Isolated 30fps triple-buffered `inBitmap` stream collected only by `ViewfinderBitmapLayer`. |
 | `transfer` | `TransferController` | `StateFlow<TransferUiState>` | Active transport (`USB`/`WIFI`), off-thread `TransferCatalogPipeline` (`filteredItems`, `sections`, `scrollAnchors`), `selectedHandles`, bounded `MediaBitmapStore` previews, and `TransferSettings`. |
-| `looks` | `LooksController` | `StateFlow<CreativeLooksUiState>` | Target (`WIFI`/`USB`), `baselineCameraLook` (pre-apply Undo snapshot), `lastAppliedPresetId`, busy/status indicators. |
+| `looks` | `LooksController` | `StateFlow<CreativeLooksUiState>` | Active section (`CREATIVE_LOOKS`/`PICTURE_PROFILES`), target (`WIFI`/`USB`), `cameraReadiness`, `activeBlocker`, `pendingBlockedLook`/`pendingBlockedProfile`, pre-apply Undo baselines (`baselineCameraLook`/`baselineCameraProfile`), busy flag, and auto-dismissing status sequence (`statusText`, `statusIsError`, `statusSequence`). |
 | `diagnostics` | `DiagnosticsController` | `StateFlow<DiagnosticsUiState>` | BLE scan results, chronological `DiagnosticsRecorder` ring-buffer `entries` (500 cap), probe logs, thumbnail cache size, status banner. |
 | `updateState` | `UpdateController` | `StateFlow<AppUpdateUiState>` | Current version, latest GitHub `ReleaseInfo`, download progress, `downloadedApkPath`, `PackageInstaller` outcomes, permission & signature mismatch states. |
 
@@ -81,19 +81,23 @@ Whenever the user triggers **Creative Looks** (`Apply`, `Import`, `Undo`, `Reset
 
 ## 4. Persistence & Database
 
-### Room Database (`SonyCompanionDatabase`, v4)
+### Room Database (`SonyCompanionDatabase`, v5)
 - **`creative_look_presets` (`CreativeLookPresetEntity`)**:
   - Stores all 8 Creative Look parameters (`contrast`, `highlights`, `shadows`, `fade`, `saturation`, `sharpness`, `sharpnessRange`, `clarity`), `baseLook`, `targetSlot`, `wbMode`, legacy `includeWhiteBalance`, `whiteBalanceKelvin`, fractional `wbShiftAmberBlue` (0.5 steps, `-7.0..+7.0`), `wbShiftGreenMagenta` (0.25 steps, `-7.0..+7.0`), `notes`, `tagsCsv`, `isFavorite`, `isStarter`.
   - **`MIGRATION_1_2`** added `wbMode TEXT NOT NULL DEFAULT 'KEEP_CAMERA'` and backfilled `'KELVIN'` where `includeWhiteBalance = 1`.
   - **`MIGRATION_2_3`** rebuilds `creative_look_presets` with `REAL` columns for `wbShiftAmberBlue` and `wbShiftGreenMagenta`, preserving existing integer shift values via `CAST(... AS REAL)`.
   - **`MIGRATION_3_4`** adds `picture_profile_presets` (`PictureProfilePresetEntity`) for `PP1`–`PP11` and `PPLUT1`–`PPLUT4`.
+  - **`MIGRATION_4_5`** adds `customizeParameters INTEGER NOT NULL DEFAULT 0`, `parametersJson TEXT NOT NULL DEFAULT ''`, and `userLutIndex INTEGER` to `picture_profile_presets` (exported schema `core/database/schemas/com.sonycompanion.core.database.SonyCompanionDatabase/5.json`).
 - **`paired_cameras` (`PairedCameraEntity`)**:
-  - Retained in schema v4 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
+  - Retained in schema v5 for migration compatibility. Keep it in `@Database` unless writing an explicit Room migration.
 - **`StarterPresets`**:
   - Public and repository builds intentionally ship `emptyList()` (no pre-existing third-party presets). `LooksController.seedStarterPresetsIfNeeded()` never deletes or overwrites existing presets in Room when updating, only inserting missing starter IDs when a non-empty `defaults()` list bumps `StarterPresets.CURRENT_VERSION`.
   - Note: `SharedPreferences` (`sony_companion_prefs`) retains `starter_presets_version` so local developer builds using an external `local-creative-looks.md` note can seed presets into a personal device without shipping them in git.
-- **`PresetBackupCodec`**:
-  - Exports/imports `CreativeLookBackupBundle` (`schemaVersion = 3`, supporting both `presets` and `pictureProfiles`) with `ignoreUnknownKeys = true` and v1/v2 compatibility via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
+- **`PresetBackupCodec` (`schemaVersion = 4`)**:
+  - Exports/imports `CreativeLookBackupBundle` (`presets` + `pictureProfiles`, including full 25-parameter PP customization and `userLutIndex`) with `ignoreUnknownKeys = true` and backward compatibility for v1–v3 backups via `CreativeLookPreset.effectiveWbMode` and `.clamped()`.
+  - Strips any leading UTF-8 BOM (`\uFEFF`) and falls back to extracting the first balanced top-level JSON object (ignoring braces/quotes inside strings) to recover backups previously corrupted by non-truncating SAF overwrites.
+- **`SafTextIo.writeUtf8` (Android 10+ SAF Safety)**:
+  - Opens SAF output streams with `"wt"` (write + truncate) mode, falling back to default `openOutputStream(uri)` only when a provider rejects `"wt"`, preventing stale tail bytes when overwriting shorter files. `SettingsScreen` launches JSON imports with `application/json`, `text/plain`, and `application/octet-stream`.
 
 ### `SharedPreferences` (`sony_companion_prefs`)
 Stores connection preferences (`saved_camera_address`, `saved_camera_name`, `auto_connect_ble`, `gps_sync_enabled`, `starter_presets_version`) and `TransferSettings` (`import_format`, `include_videos`, `wifi_ssid`, `wifi_password`, `wifi_host_ip`, `use_access_authen`, `ssh_username`, `ssh_password`).
