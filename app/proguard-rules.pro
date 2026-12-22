@@ -5,17 +5,9 @@
     *** Companion;
 }
 
-# JSch SSH (Access Authen. port 22 tunneling) reflection-loaded crypto, kex, and channel classes
--keep class com.jcraft.jsch.jcraft.** { *; }
--keep class com.jcraft.jsch.jce.** { *; }
--keep class com.jcraft.jsch.DHG* { *; }
--keep class com.jcraft.jsch.DH* { *; }
--keep class com.jcraft.jsch.KeyExchange* { *; }
--keep class com.jcraft.jsch.Signature* { *; }
--keep class com.jcraft.jsch.UserAuth* { *; }
--keep class com.jcraft.jsch.ChannelSession { *; }
--keep class com.jcraft.jsch.ChannelDirectTCPIP { *; }
--keep class com.jcraft.jsch.PortWatcher { *; }
+# JSch SSH (Access Authen. port 22 tunneling) loads ciphers (including CipherNone),
+# kex, MACs, signatures, auth handlers, and channels dynamically via Class.forName.
+-keep class com.jcraft.jsch.** { *; }
 -dontwarn com.jcraft.jsch.**
 -dontwarn org.ietf.jgss.**
 -dontwarn javax.naming.**

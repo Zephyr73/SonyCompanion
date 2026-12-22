@@ -72,6 +72,7 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Live View & UI Thread Hygiene**: Isolated 30fps `liveViewFrame` bitmap collection into a dedicated `ViewfinderBitmapLayer` leaf composable so HUD controls and exposure readouts stop recomposing on frame updates; moved `SettingsScreen` JSON SAF export and `LooksController.seedStarterPresetsIfNeeded()` off the main thread; added disk I/O checks to debug `StrictMode`; enabled type-resolved Detekt (`detektMain` / `detektDebug`) in CI.
 
 ### Fixed
+- **R8 Release SSH Tunneling Fix (`app/proguard-rules.pro`)**: Restored `-keep class com.jcraft.jsch.** { *; }` so R8 release minification preserves `CipherNone` and all reflection-loaded JSch SSH cipher, KEX, and key-generation classes used by Sony Access Authentication (port `22`).
 - **Picture Profile Slot-Switch Settle Race (`SonyPictureProfileApplier`, `SonyCameraColorGuard`)**:
   - Replaced the single `80 ms` post-write check with a bounded settle-poll loop (`6 × 100 ms`) waiting for `0xD23F` (and `0xD0E1` Gamma enablement for custom PP1–11 recipes), fixing false *"Camera Did Not Switch to PP4"* errors discovered live on ILCE-6700 when transitioning from Creative Look to Picture Profile.
   - Applied the same bounded settle-poll loop when turning off Picture Profile or HLG Still Image before applying a Look/Profile.
