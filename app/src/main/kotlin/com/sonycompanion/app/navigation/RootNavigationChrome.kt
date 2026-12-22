@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,16 +130,12 @@ internal fun TopHeaderBar(
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                 )
             }
-            if (selectedTab == AppTab.CAMERA) {
-                AlphaIconButton(
-                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                    contentDescription = "App Guide",
-                    onClick = onOpenSetupGuide,
-                    tint = SonyAlphaPalette.TextMuted,
-                )
-            } else {
-                Spacer(modifier = Modifier.size(38.dp))
-            }
+            AlphaIconButton(
+                icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                contentDescription = "App Guide",
+                onClick = onOpenSetupGuide,
+                tint = SonyAlphaPalette.TextMuted,
+            )
         }
         AlphaDivider()
     }
@@ -156,6 +151,7 @@ internal fun RootMainContent(
     onOpenWifiSettings: () -> Unit,
     onEditPreset: (CreativeLookPreset) -> Unit,
     onEditProfile: (PictureProfilePreset) -> Unit,
+    onOpenSetupGuide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier) {
@@ -181,7 +177,10 @@ internal fun RootMainContent(
                     onEditPreset = onEditPreset,
                     onEditProfile = onEditProfile,
                 )
-                AppTab.SETTINGS -> SettingsTabRoute(vm = vm)
+                AppTab.SETTINGS -> SettingsTabRoute(
+                    vm = vm,
+                    onOpenSetupGuide = onOpenSetupGuide,
+                )
             }
         }
 

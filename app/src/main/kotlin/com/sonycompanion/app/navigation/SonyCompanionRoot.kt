@@ -147,6 +147,7 @@ fun SonyCompanionRoot(
                 onOpenWifiSettings = { showWifiSettings = true },
                 onEditPreset = { editingPreset = it },
                 onEditProfile = { editingProfile = it },
+                onOpenSetupGuide = { showSetupGuide = true },
             )
         }
     }

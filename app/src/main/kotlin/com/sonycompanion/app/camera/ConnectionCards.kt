@@ -427,9 +427,9 @@ internal fun WifiDirectSection(
                 val feedback = qrFeedback ?: connection.wifiStatusText.takeIf { it.isNotBlank() }
                 Text(
                     text = feedback ?: if (connection.activeWifiSsid != null) {
-                        "Active for Transfer and Creative Looks"
+                        "Active for Live View, Transfer, Looks & Profiles"
                     } else {
-                        "Connect here for Transfer and Creative Looks"
+                        "Connect here for Live View, Transfer, Looks & Profiles"
                     },
                     fontSize = 12.sp,
                     color = if (connection.activeWifiSsid != null) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,

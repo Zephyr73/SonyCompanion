@@ -89,6 +89,7 @@ fun SettingsAndDiagnosticsScreen(
     onForgetCamera: () -> Unit,
     onExportPresetsJson: suspend () -> String,
     onImportPresetsJson: (String) -> Unit,
+    onOpenSetupGuide: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -464,6 +465,44 @@ fun SettingsAndDiagnosticsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = "Open Advanced Diagnostics",
+                            tint = SonyAlphaPalette.TextMuted,
+                        )
+                    }
+                }
+                AlphaDivider()
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenSetupGuide)
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AlphaSectionLabel("Help")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "App & Camera Guide",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SonyAlphaPalette.TextPrimary,
+                            )
+                            Text(
+                                "Setup steps for BLE, Wi-Fi/SSH, Live View, Transfer & Looks",
+                                fontSize = 12.sp,
+                                color = SonyAlphaPalette.TextMuted,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open App & Camera Guide",
                             tint = SonyAlphaPalette.TextMuted,
                         )
                     }

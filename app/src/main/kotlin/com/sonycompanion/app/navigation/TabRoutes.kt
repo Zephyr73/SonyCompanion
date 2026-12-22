@@ -175,7 +175,10 @@ internal fun LooksTabRoute(
 }
 
 @Composable
-internal fun SettingsTabRoute(vm: MainViewModel) {
+internal fun SettingsTabRoute(
+    vm: MainViewModel,
+    onOpenSetupGuide: () -> Unit = {},
+) {
     val presetCountFlow = remember(vm) {
         vm.presets.map { it.size }.distinctUntilChanged()
     }
@@ -242,5 +245,6 @@ internal fun SettingsTabRoute(vm: MainViewModel) {
         onForgetCamera = vm.connectionController::forgetSavedCamera,
         onExportPresetsJson = vm.looksController::exportBackupJson,
         onImportPresetsJson = vm.looksController::importBackupJson,
+        onOpenSetupGuide = onOpenSetupGuide,
     )
 }
