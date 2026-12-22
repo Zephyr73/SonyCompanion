@@ -168,10 +168,11 @@ object SonyCreativeLookApplier {
         transport: SonyRemoteTransport,
         preset: CreativeLookPreset,
         capturePrevious: Boolean = true,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): ApplyPresetResult {
         return try {
             transport.openSdioSession()
-            applyPresetInOpenSession(transport, preset, capturePrevious)
+            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -184,6 +185,7 @@ object SonyCreativeLookApplier {
         transport: SonyRemoteTransport,
         preset: CreativeLookPreset,
         capturePrevious: Boolean = true,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): ApplyPresetResult {
         return try {
             transport.openSdioSession()
@@ -209,9 +211,9 @@ object SonyCreativeLookApplier {
                         readiness = SonyPictureProfileApplier.inspectReadiness(props),
                     )
                 }
-                Thread.sleep(PP_OFF_SETTLE_MS)
+                settleDelay(PP_OFF_SETTLE_MS)
             }
-            applyPresetInOpenSession(transport, preset, capturePrevious)
+            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -224,6 +226,7 @@ object SonyCreativeLookApplier {
         transport: SonyRemoteTransport,
         preset: CreativeLookPreset,
         capturePrevious: Boolean = true,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): ApplyPresetResult {
         return try {
             transport.openSdioSession()
@@ -253,9 +256,9 @@ object SonyCreativeLookApplier {
                         readiness = SonyPictureProfileApplier.inspectReadiness(props),
                     )
                 }
-                Thread.sleep(HLG_OFF_SETTLE_MS)
+                settleDelay(HLG_OFF_SETTLE_MS)
             }
-            applyPresetInOpenSession(transport, preset, capturePrevious)
+            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -265,6 +268,7 @@ object SonyCreativeLookApplier {
         transport: SonyRemoteTransport,
         preset: CreativeLookPreset,
         capturePrevious: Boolean,
+        settleDelay: (Long) -> Unit,
     ): ApplyPresetResult {
         val clean = preset.clamped()
         var props = transport.fetchAllExtProps()
@@ -290,33 +294,41 @@ object SonyCreativeLookApplier {
         var unchanged = 0
         val failed = mutableListOf<String>()
 
-        fun writeIfNeeded(label: String, desc: SonyExtPropDesc?, target: Long) {
+        fun writeIfNeeded(label: String, desc: SonyExtPropDesc?, target: Long): Boolean {
             if (desc == null) {
                 failed.add("$label (missing code)")
-                return
+                return false
             }
             if (desc.currentValue == target) {
                 unchanged++
-                return
+                return false
             }
             val code = transport.setExtPropValue(desc.propCode, desc.dataType, target)
             if (code == PtpConstants.RESP_OK) {
                 updated++
-            } else {
-                failed.add("$label (0x%04X -> 0x%04X)".format(desc.propCode, code))
+                return true
             }
+            failed.add("$label (0x%04X -> 0x%04X)".format(desc.propCode, code))
+            return false
         }
 
-        writeIfNeeded("Look", lookProp, targetLookCode)
-        Thread.sleep(80)
-
-        if (clean.targetSlot != CreativeLookSlot.ACTIVE && map.customLook != null) {
-            writeIfNeeded("CustomBase", map.customLook, clean.baseLook.sdkCode.toLong())
-            Thread.sleep(60)
+        val lookChanged = writeIfNeeded("Look", lookProp, targetLookCode)
+        if (lookChanged) {
+            settleDelay(80)
         }
 
-        props = transport.fetchAllExtProps()
-        map = resolveMap(props)
+        val customBaseChanged = if (clean.targetSlot != CreativeLookSlot.ACTIVE && map.customLook != null) {
+            writeIfNeeded("CustomBase", map.customLook, clean.baseLook.sdkCode.toLong()).also { wrote ->
+                if (wrote) settleDelay(60)
+            }
+        } else {
+            false
+        }
+
+        if (lookChanged || customBaseChanged) {
+            props = transport.fetchAllExtProps()
+            map = resolveMap(props)
+        }
 
         val sliderWrites = listOf(
             Triple("Contrast", map.contrast, clean.contrast.toLong()),
@@ -329,8 +341,9 @@ object SonyCreativeLookApplier {
             Triple("Clarity", map.clarity, clean.clarity.toLong()),
         )
         for ((label, desc, value) in sliderWrites) {
-            writeIfNeeded(label, desc, value)
-            Thread.sleep(25)
+            if (writeIfNeeded(label, desc, value)) {
+                settleDelay(25)
+            }
         }
 
         val wbMode = clean.effectiveWbMode
@@ -348,6 +361,7 @@ object SonyCreativeLookApplier {
                 abShift = clean.wbShiftAmberBlue,
                 gmShift = clean.wbShiftGreenMagenta,
                 writeIfNeeded = ::writeIfNeeded,
+                settleDelay = settleDelay,
             )
         }
 
@@ -400,7 +414,10 @@ object SonyCreativeLookApplier {
      * Resets the camera's currently active Creative Look adjustments to neutral defaults (ST + 0s)
      * and restores White Balance to AWB with A-B = 0, G-M = 0.
      */
-    fun resetActiveLookToDefaults(transport: SonyRemoteTransport): ApplyPresetResult {
+    fun resetActiveLookToDefaults(
+        transport: SonyRemoteTransport,
+        settleDelay: (Long) -> Unit = Thread::sleep,
+    ): ApplyPresetResult {
         val neutral = CreativeLookPreset(
             name = "Camera Default (ST)",
             baseLook = CreativeLookBase.ST,
@@ -418,7 +435,7 @@ object SonyCreativeLookApplier {
             wbShiftAmberBlue = 0.0,
             wbShiftGreenMagenta = 0.0,
         )
-        return applyPreset(transport, neutral, capturePrevious = false)
+        return applyPreset(transport, neutral, capturePrevious = false, settleDelay = settleDelay)
     }
 
     private fun captureSnapshot(map: CreativeLookPropMap): CreativeLookPreset? {

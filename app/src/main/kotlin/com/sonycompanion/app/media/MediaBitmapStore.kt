@@ -170,9 +170,9 @@ class MediaBitmapStore(
 
     companion object {
         const val CACHE_CLEARED_HANDLE = -1
+        internal const val VIEWER_MAX_SLOTS = 5
         private const val GRID_CACHE_BYTES = 24 * 1024 * 1024
         private const val GRID_MAX_EDGE_PX = 360
-        private const val VIEWER_MAX_SLOTS = 4
         private const val VIEWER_MAX_EDGE_PX = 2048
     }
 }

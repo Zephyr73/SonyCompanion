@@ -7,6 +7,7 @@ import android.hardware.usb.UsbManager
 import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
 import com.sonycompanion.app.RemotePropHudItem
+import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.SonyExtPropDesc
 import com.sonycompanion.core.ptp.SonyRemotePropCodec
@@ -271,7 +272,7 @@ internal class LiveViewController(
     suspend fun ensureSessionClosed() {
         cancelJobs()
         if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
-            runCatching { remoteSession.disconnect() }
+            runCatchingCancellable { remoteSession.disconnect() }
         }
     }
 
@@ -299,7 +300,7 @@ internal class LiveViewController(
                 )
             }
 
-            val config = runCatching {
+            val config = runCatchingCancellable {
                 host.resolveWifiPtpConfig(settings) { step ->
                     _state.update { it.copy(statusText = step) }
                 }
@@ -393,7 +394,7 @@ internal class LiveViewController(
             cancelJobs()
             host.scope.launch {
                 if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
-                    runCatching { remoteSession.disconnect() }
+                    runCatchingCancellable { remoteSession.disconnect() }
                 }
             }
         }

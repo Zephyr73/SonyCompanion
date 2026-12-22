@@ -6,6 +6,7 @@ import com.sonycompanion.app.MediaGroupBy
 import com.sonycompanion.app.TransferMethod
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.TransferUiState
+import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
@@ -152,7 +153,7 @@ internal class TransferController(
 
     fun refreshImportedFilenames() {
         host.scope.launch {
-            val names = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
+            val names = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
             _state.update { it.copy(importedFilenames = names.toImmutableSet()) }
         }
     }
@@ -229,10 +230,10 @@ internal class TransferController(
                     statusText = "Scanning SD card over USB-C…",
                 )
             }
-            val imported = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
+            val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
             _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
 
-            runCatching {
+            runCatchingCancellable {
                 mediaActor.startSession(
                     openEndpoint = { host.usbSession.openMediaEndpoint(sonyDev) },
                     onCatalogUpdate = { partial, scanned, total ->
@@ -295,10 +296,10 @@ internal class TransferController(
                     },
                 )
             }
-            val imported = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
+            val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
             _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
 
-            val config = runCatching {
+            val config = runCatchingCancellable {
                 host.resolveWifiPtpConfig(settings) { step ->
                     _state.update { it.copy(statusText = step) }
                 }
@@ -314,7 +315,7 @@ internal class TransferController(
             val resolvedHost = config.host
 
             _state.update { it.copy(statusText = "Opening PTP/IP session on $resolvedHost…") }
-            runCatching {
+            runCatchingCancellable {
                 mediaActor.startSession(
                     openEndpoint = { host.ptpIpSession.openMediaEndpoint(config) },
                     onCatalogUpdate = { partial, scanned, total ->
@@ -534,7 +535,7 @@ internal class TransferController(
                 },
             )
 
-            val refreshedImported = runCatching { MediaStoreSaver.queryImportedFilenames(host.app) }
+            val refreshedImported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }
                 .getOrDefault(_state.value.importedFilenames)
             val destLabel = when {
                 toDownload.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
@@ -599,8 +600,6 @@ internal class TransferController(
     }
 
     companion object {
-        private const val MAX_VIEWER_PREVIEW_ENTRIES = 5
-
         internal fun putBoundedPreviewVersion(
             existing: Map<Int, Int>,
             handle: Int,
@@ -609,7 +608,7 @@ internal class TransferController(
             val next = LinkedHashMap<Int, Int>(existing)
             val prev = next.remove(handle)
             next[handle] = if (prev != null) maxOf(prev, version) else version
-            while (next.size > MAX_VIEWER_PREVIEW_ENTRIES) {
+            while (next.size > MediaBitmapStore.VIEWER_MAX_SLOTS) {
                 val eldestKey = next.keys.firstOrNull() ?: break
                 next.remove(eldestKey)
             }

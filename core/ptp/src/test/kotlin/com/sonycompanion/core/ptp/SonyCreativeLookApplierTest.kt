@@ -220,17 +220,26 @@ class SonyCreativeLookApplierTest {
             wbShiftGreenMagenta = -1.0,
         )
 
-        val result = SonyCreativeLookApplier.applyPreset(transport, preset)
+        val delays = mutableListOf<Long>()
+        val result = SonyCreativeLookApplier.applyPreset(transport, preset, settleDelay = { delays.add(it) })
 
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(0x8012L, transport.wbCode)
         assertEquals(6400L, transport.colorTemp)
         assertEquals(2L, transport.abValue)
         assertEquals(1L, transport.gmValue)
+        // WB mode changed -> 80ms settle delay runs before ColorTemp/shifts.
+        assertTrue(delays.contains(80L))
 
         val wbWriteIdx = transport.writes.indexOfFirst { it.first == PtpConstants.DPC_WHITE_BALANCE }
         val tempWriteIdx = transport.writes.indexOfFirst { it.first == PtpConstants.DPC_SONY_COLOR_TEMP }
         assertTrue(wbWriteIdx in 0 until tempWriteIdx)
+
+        // Re-applying identical state triggers zero settle delays.
+        val repeatDelays = mutableListOf<Long>()
+        val repeatResult = SonyCreativeLookApplier.applyPreset(transport, preset, settleDelay = { repeatDelays.add(it) })
+        assertTrue(repeatResult.failedDetails.isEmpty())
+        assertTrue("Expected zero delays on unchanged apply, got $repeatDelays", repeatDelays.isEmpty())
     }
 
     @Test
@@ -244,7 +253,7 @@ class SonyCreativeLookApplierTest {
             wbShiftGreenMagenta = -2.0,
         )
 
-        val result = SonyCreativeLookApplier.applyPreset(transport, preset)
+        val result = SonyCreativeLookApplier.applyPreset(transport, preset, settleDelay = {})
 
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(0x0004L, transport.wbCode)
@@ -268,7 +277,7 @@ class SonyCreativeLookApplierTest {
             wbShiftGreenMagenta = -0.75,
         )
 
-        val result = SonyCreativeLookApplier.applyPreset(transport, preset)
+        val result = SonyCreativeLookApplier.applyPreset(transport, preset, settleDelay = {})
 
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(5L, transport.abValue)
@@ -295,7 +304,7 @@ class SonyCreativeLookApplierTest {
         assertEquals(-0.25, imported.wbShiftGreenMagenta, 1e-6)
 
         val updated = imported.copy(wbShiftAmberBlue = -5.5, wbShiftGreenMagenta = -1.25)
-        val result = SonyCreativeLookApplier.applyPreset(transport, updated)
+        val result = SonyCreativeLookApplier.applyPreset(transport, updated, settleDelay = {})
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(3L, transport.abValue) // 14 + (-5.5 * 2) = 3
         assertEquals(33L, transport.gmValue) // 28 + (1.25 * 4) = 33
@@ -315,7 +324,7 @@ class SonyCreativeLookApplierTest {
         transport.contrast = 5L
         transport.sharpness = 0L
 
-        val result = SonyCreativeLookApplier.resetActiveLookToDefaults(transport)
+        val result = SonyCreativeLookApplier.resetActiveLookToDefaults(transport, settleDelay = {})
 
         assertTrue(result.failedDetails.isEmpty())
         assertEquals(CreativeLookBase.ST.sdkCode.toLong(), transport.lookCode)
@@ -352,14 +361,14 @@ class SonyCreativeLookApplierTest {
         val transport = FakeTransport().apply { ppValue = 4L }
         val preset = CreativeLookPreset(name = "Daily FL", baseLook = CreativeLookBase.FL, contrast = 2)
 
-        val blocked = SonyCreativeLookApplier.applyPreset(transport, preset)
+        val blocked = SonyCreativeLookApplier.applyPreset(transport, preset, settleDelay = {})
         assertNotNull(blocked.blocker)
         assertEquals(PictureProfileBlockerCode.PICTURE_PROFILE_ACTIVE, blocked.blocker?.code)
         assertTrue(blocked.blocker!!.canDisablePictureProfile)
         assertEquals("PP4", blocked.blocker?.activeSlotCode)
         assertTrue(transport.writes.isEmpty())
 
-        val fixed = SonyCreativeLookApplier.disablePictureProfileAndApply(transport, preset)
+        val fixed = SonyCreativeLookApplier.disablePictureProfileAndApply(transport, preset, settleDelay = {})
         assertNull(fixed.blocker)
         assertEquals(0L, transport.ppValue)
         assertEquals(CreativeLookBase.FL.sdkCode.toLong(), transport.lookCode)
@@ -373,25 +382,25 @@ class SonyCreativeLookApplierTest {
             hlgEnabled = PtpConstants.PROP_ENABLE_TRUE
         }
         val preset = CreativeLookPreset(name = "Film", baseLook = CreativeLookBase.FL)
-        val hlgBlocked = SonyCreativeLookApplier.applyPreset(hlg, preset)
+        val hlgBlocked = SonyCreativeLookApplier.applyPreset(hlg, preset, settleDelay = {})
         assertEquals(PictureProfileBlockerCode.HLG_STILL_ACTIVE, hlgBlocked.blocker?.code)
         assertTrue(hlgBlocked.blocker!!.canDisableHlgStill)
 
-        val hlgFixed = SonyCreativeLookApplier.disableHlgStillAndApply(hlg, preset)
+        val hlgFixed = SonyCreativeLookApplier.disableHlgStillAndApply(hlg, preset, settleDelay = {})
         assertNull(hlgFixed.blocker)
         assertEquals(PtpConstants.HLG_STILL_OFF, hlg.hlgValue)
 
         val log = FakeTransport().apply { logShootingActive = true }
-        assertEquals(PictureProfileBlockerCode.LOG_SHOOTING_ACTIVE, SonyCreativeLookApplier.applyPreset(log, preset).blocker?.code)
+        assertEquals(PictureProfileBlockerCode.LOG_SHOOTING_ACTIVE, SonyCreativeLookApplier.applyPreset(log, preset, settleDelay = {}).blocker?.code)
 
         val rec = FakeTransport().apply { recordingState = 2L }
-        assertEquals(PictureProfileBlockerCode.RECORDING_ACTIVE, SonyCreativeLookApplier.applyPreset(rec, preset).blocker?.code)
+        assertEquals(PictureProfileBlockerCode.RECORDING_ACTIVE, SonyCreativeLookApplier.applyPreset(rec, preset, settleDelay = {}).blocker?.code)
 
         val auto = FakeTransport().apply { exposureProgram = 0x00048000L }
-        assertEquals(PictureProfileBlockerCode.AUTO_SHOOTING_MODE, SonyCreativeLookApplier.applyPreset(auto, preset).blocker?.code)
+        assertEquals(PictureProfileBlockerCode.AUTO_SHOOTING_MODE, SonyCreativeLookApplier.applyPreset(auto, preset, settleDelay = {}).blocker?.code)
 
         val scene = FakeTransport().apply { exposureProgram = 0x00058011L }
-        assertEquals(PictureProfileBlockerCode.SCENE_SELECTION_MODE, SonyCreativeLookApplier.applyPreset(scene, preset).blocker?.code)
+        assertEquals(PictureProfileBlockerCode.SCENE_SELECTION_MODE, SonyCreativeLookApplier.applyPreset(scene, preset, settleDelay = {}).blocker?.code)
     }
 
     @Test(expected = IllegalStateException::class)

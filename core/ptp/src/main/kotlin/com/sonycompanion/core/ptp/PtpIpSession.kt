@@ -307,7 +307,7 @@ class PtpIpSession internal constructor(
         sessionMutex.withLock {
             runCatchingCancellable {
                 abortActiveSession()
-                openPtpIp(config).use { ip ->
+                openPtpIpWithRetry(config).use { ip ->
                     block(ipTransport(ip))
                 }
             }

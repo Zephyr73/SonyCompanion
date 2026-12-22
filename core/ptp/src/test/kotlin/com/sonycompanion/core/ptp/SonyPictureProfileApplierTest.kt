@@ -398,6 +398,7 @@ class SonyPictureProfileApplierTest {
         val res = SonyPictureProfileApplier.applyPreset(
             a6700Idle,
             PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
+            settleDelay = {},
         )
         assertNull(res.blocker)
         assertEquals(0x0BL, a6700Idle.ppCurrent)
@@ -410,6 +411,7 @@ class SonyPictureProfileApplierTest {
         val res2 = SonyPictureProfileApplier.applyPreset(
             emptyEnumIdle,
             PictureProfilePreset(name = "S-Cinetone", slot = PictureProfileSlot.PP11),
+            settleDelay = {},
         )
         assertNull(res2.blocker)
         assertEquals(0x0BL, emptyEnumIdle.ppCurrent)
@@ -449,6 +451,7 @@ class SonyPictureProfileApplierTest {
         val result = SonyPictureProfileApplier.applyPreset(
             transport,
             PictureProfilePreset(name = "LUT 1", slot = PictureProfileSlot.PPLUT1, userLutIndex = 5),
+            settleDelay = {},
         )
         assertNull(result.blocker)
         assertTrue(result.failedDetails.isEmpty())
@@ -562,7 +565,7 @@ class SonyPictureProfileApplierTest {
             wbShiftGreenMagenta = -0.5,
         )
 
-        val result = SonyPictureProfileApplier.applyPreset(transport, profile)
+        val result = SonyPictureProfileApplier.applyPreset(transport, profile, settleDelay = {})
 
         assertNull(result.blocker)
         assertTrue(result.failedDetails.isEmpty())
@@ -616,7 +619,7 @@ class SonyPictureProfileApplierTest {
             whiteBalanceKelvin = 5600,
         )
 
-        val result = SonyPictureProfileApplier.applyPreset(transport, profile)
+        val result = SonyPictureProfileApplier.applyPreset(transport, profile, settleDelay = {})
 
         assertNull(result.blocker)
         assertTrue("Unexpected failures: ${result.failedDetails}", result.failedDetails.isEmpty())
@@ -659,7 +662,7 @@ class SonyPictureProfileApplierTest {
             parameters = hlgParams,
         )
 
-        val result = SonyPictureProfileApplier.applyPreset(transport, profile)
+        val result = SonyPictureProfileApplier.applyPreset(transport, profile, settleDelay = {})
 
         assertNull(result.blocker)
         assertTrue("Unexpected failures: ${result.failedDetails}", result.failedDetails.isEmpty())
@@ -679,7 +682,7 @@ class SonyPictureProfileApplierTest {
         assertEquals(1.0, imported.wbShiftAmberBlue, 1e-6)
         assertEquals(0.25, imported.wbShiftGreenMagenta, 1e-6)
 
-        val reset = SonyPictureProfileApplier.resetToOff(transport)
+        val reset = SonyPictureProfileApplier.resetToOff(transport, settleDelay = {})
         assertNull(reset.blocker)
         assertEquals(0x00L, transport.ppCurrent)
         assertEquals(0x0002L, transport.wbCode)
@@ -714,6 +717,7 @@ class SonyPictureProfileApplierTest {
         val hlgFixed = SonyPictureProfileApplier.disableHlgStillAndApply(
             hlgTransport,
             PictureProfilePreset(name = "PP11", slot = PictureProfileSlot.PP11),
+            settleDelay = {},
         )
         assertNull(hlgFixed.blocker)
         assertEquals(PtpConstants.HLG_STILL_OFF, hlgTransport.hlgStillValue)

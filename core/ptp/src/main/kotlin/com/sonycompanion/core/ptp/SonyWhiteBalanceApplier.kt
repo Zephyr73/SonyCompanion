@@ -67,13 +67,14 @@ internal object SonyWhiteBalanceApplier {
         kelvin: Int,
         abShift: Double,
         gmShift: Double,
-        writeIfNeeded: (label: String, desc: SonyExtPropDesc?, target: Long) -> Unit,
+        writeIfNeeded: (label: String, desc: SonyExtPropDesc?, target: Long) -> Boolean,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ) {
         if (wbMode == WhiteBalanceMode.KEEP_CAMERA) return
 
         var wbProps = initialWbProps
         val wbDesc = wbProps.whiteBalance
-        if (wbDesc == null) {
+        val wbModeWritten = if (wbDesc == null) {
             writeIfNeeded("WB Mode", null, 0L)
         } else {
             val targetWbCode = resolveWbEnumCode(wbDesc, wbMode)
@@ -81,24 +82,31 @@ internal object SonyWhiteBalanceApplier {
                 writeIfNeeded("WB Mode (${wbMode.shortLabel})", null, 0L)
             } else {
                 writeIfNeeded("WB Mode", wbDesc, targetWbCode)
-                Thread.sleep(80)
-                wbProps = resolveProps(transport.fetchAllExtProps())
             }
+        }
+        // Preserve Sony's 0x5005 ordering invariant: re-fetch 0x9209 after WB mode changes
+        // (or if ColorTemp is still locked/disabled in KELVIN mode) before writing 0xD20F/0xD21C/0xD210.
+        if (wbModeWritten || (wbMode == WhiteBalanceMode.KELVIN && wbProps.colorTemp?.isWritable != true)) {
+            settleDelay(80)
+            wbProps = resolveProps(transport.fetchAllExtProps())
         }
 
         if (wbMode == WhiteBalanceMode.KELVIN) {
             val colorTempDesc = wbProps.colorTemp
             val targetKelvin = if (colorTempDesc != null) encodeColorTemp(colorTempDesc, kelvin) else kelvin.toLong()
-            writeIfNeeded("ColorTemp", colorTempDesc, targetKelvin)
-            Thread.sleep(25)
+            if (writeIfNeeded("ColorTemp", colorTempDesc, targetKelvin)) {
+                settleDelay(25)
+            }
         }
 
-        writeIfNeeded(
-            "WB A-B",
-            wbProps.abFilter,
-            wbProps.abFilter?.let { encodeFilterShift(it, abShift) } ?: abShift.roundToLong(),
-        )
-        Thread.sleep(25)
+        if (writeIfNeeded(
+                "WB A-B",
+                wbProps.abFilter,
+                wbProps.abFilter?.let { encodeFilterShift(it, abShift) } ?: abShift.roundToLong(),
+            )
+        ) {
+            settleDelay(25)
+        }
 
         // Sony PTP 0xD210 uses negative values for Magenta and positive for Green,
         // opposite to the app model (+ = M, - = G).

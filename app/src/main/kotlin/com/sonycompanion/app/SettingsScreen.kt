@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.core.ble.BleConnectionState
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -136,7 +137,7 @@ fun SettingsAndDiagnosticsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                runCatching {
+                runCatchingCancellable {
                     val payload = onExportPresetsJson()
                     SafTextIo.writeUtf8(context, uri, payload)
                 }.onSuccess {
@@ -153,7 +154,7 @@ fun SettingsAndDiagnosticsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                runCatching {
+                runCatchingCancellable {
                     SafTextIo.readUtf8(context, uri)
                 }.onSuccess { raw ->
                     onImportPresetsJson(raw)
@@ -358,11 +359,12 @@ fun SettingsAndDiagnosticsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (presetCount > 0) {
+                                val totalBackupCount = presetCount + profileCount
+                                if (totalBackupCount > 0) {
                                     AlphaButton(
-                                        text = "Export Looks ($presetCount)",
+                                        text = "Export Backup ($totalBackupCount)",
                                         icon = Icons.Default.UploadFile,
-                                        onClick = { exportPresetsLauncher.launch("sonycompanion-looks-backup.json") },
+                                        onClick = { exportPresetsLauncher.launch("sonycompanion-presets-backup.json") },
                                     )
                                 }
                                 AlphaButton(

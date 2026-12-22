@@ -373,10 +373,11 @@ object SonyPictureProfileApplier {
         transport: SonyRemoteTransport,
         preset: PictureProfilePreset,
         capturePrevious: Boolean = true,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): ApplyPictureProfileResult {
         return try {
             transport.openSdioSession()
-            applyPresetInOpenSession(transport, preset, capturePrevious)
+            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -389,6 +390,7 @@ object SonyPictureProfileApplier {
         transport: SonyRemoteTransport,
         preset: PictureProfilePreset,
         capturePrevious: Boolean = true,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): ApplyPictureProfileResult {
         return try {
             transport.openSdioSession()
@@ -422,9 +424,9 @@ object SonyPictureProfileApplier {
                         readiness = readiness,
                     )
                 }
-                Thread.sleep(HLG_SETTLE_MS)
+                settleDelay(HLG_SETTLE_MS)
             }
-            applyPresetInOpenSession(transport, preset, capturePrevious)
+            applyPresetInOpenSession(transport, preset, capturePrevious, settleDelay)
         } finally {
             transport.closeSessionQuietly()
         }
@@ -434,6 +436,7 @@ object SonyPictureProfileApplier {
         transport: SonyRemoteTransport,
         preset: PictureProfilePreset,
         capturePrevious: Boolean,
+        settleDelay: (Long) -> Unit,
     ): ApplyPictureProfileResult {
         val clean = preset.clamped()
         var props = transport.fetchAllExtProps()
@@ -476,7 +479,7 @@ object SonyPictureProfileApplier {
                 )
             }
             counters.updated++
-            Thread.sleep(SLOT_SETTLE_MS)
+            settleDelay(SLOT_SETTLE_MS)
             props = transport.fetchAllExtProps()
             val verified = props.firstOrNull { it.propCode == PtpConstants.DPC_SONY_PICTURE_PROFILE }?.currentValue
             if (verified != null && verified != targetCode) {
@@ -508,6 +511,7 @@ object SonyPictureProfileApplier {
                 counters = counters,
                 infoNotes = infoNotes,
                 sleepMs = PARAM_STEP_MS,
+                settleDelay = settleDelay,
             )
         } else if (clean.customizeParameters && clean.slot != PictureProfileSlot.OFF) {
             props = applyRecipeParameters(
@@ -516,6 +520,7 @@ object SonyPictureProfileApplier {
                 params = clean.parameters,
                 counters = counters,
                 infoNotes = infoNotes,
+                settleDelay = settleDelay,
             )
         }
 
@@ -530,6 +535,7 @@ object SonyPictureProfileApplier {
                 writeIfNeeded = { label, desc, target ->
                     writeWbIfNeeded(transport, label, desc, target, counters)
                 },
+                settleDelay = settleDelay,
             )
         }
 
@@ -562,21 +568,22 @@ object SonyPictureProfileApplier {
         desc: SonyExtPropDesc?,
         target: Long,
         counters: ApplyCounters,
-    ) {
+    ): Boolean {
         if (desc == null) {
             counters.failed.add("$label (missing code)")
-            return
+            return false
         }
         if (desc.currentValue == target) {
             counters.unchanged++
-            return
+            return false
         }
         val code = transport.setExtPropValue(desc.propCode, desc.dataType, target)
         if (code == PtpConstants.RESP_OK) {
             counters.updated++
-        } else {
-            counters.failed.add("$label (0x%04X -> 0x%04X ${describePtpResponse(code)})".format(desc.propCode, code))
+            return true
         }
+        counters.failed.add("$label (0x%04X -> 0x%04X ${describePtpResponse(code)})".format(desc.propCode, code))
+        return false
     }
 
     private fun writeSubParam(
@@ -587,6 +594,7 @@ object SonyPictureProfileApplier {
         counters: ApplyCounters,
         infoNotes: MutableList<String>,
         sleepMs: Long = 0L,
+        settleDelay: (Long) -> Unit = Thread::sleep,
     ): Boolean {
         if (desc == null) {
             counters.failed.add("$label (missing)")
@@ -611,7 +619,7 @@ object SonyPictureProfileApplier {
         val code = transport.setExtPropValue(desc.propCode, desc.dataType, target)
         if (code == PtpConstants.RESP_OK) {
             counters.updated++
-            if (sleepMs > 0L) Thread.sleep(sleepMs)
+            if (sleepMs > 0L) settleDelay(sleepMs)
             return true
         }
         counters.failed.add("$label (0x%04X -> 0x%04X ${describePtpResponse(code)})".format(desc.propCode, code))
@@ -624,6 +632,7 @@ object SonyPictureProfileApplier {
         params: PictureProfileParameters,
         counters: ApplyCounters,
         infoNotes: MutableList<String>,
+        settleDelay: (Long) -> Unit,
     ): List<SonyExtPropDesc> {
         var props = initialProps
         var byCode = props.associateBy { it.propCode }
@@ -636,9 +645,10 @@ object SonyPictureProfileApplier {
             target = params.gamma.sdkCode.toLong(),
             counters = counters,
             infoNotes = infoNotes,
+            settleDelay = settleDelay,
         )
         if (gammaWritten) {
-            Thread.sleep(GAMMA_SETTLE_MS)
+            settleDelay(GAMMA_SETTLE_MS)
             props = transport.fetchAllExtProps()
             byCode = props.associateBy { it.propCode }
         }
@@ -652,12 +662,12 @@ object SonyPictureProfileApplier {
         )
         var anyModeWritten = false
         for ((label, propCode, target) in modeSelectors) {
-            if (writeSubParam(transport, label, byCode[propCode], target, counters, infoNotes)) {
+            if (writeSubParam(transport, label, byCode[propCode], target, counters, infoNotes, settleDelay = settleDelay)) {
                 anyModeWritten = true
             }
         }
         if (anyModeWritten) {
-            Thread.sleep(MODE_SETTLE_MS)
+            settleDelay(MODE_SETTLE_MS)
             props = transport.fetchAllExtProps()
             byCode = props.associateBy { it.propCode }
         }
@@ -686,7 +696,7 @@ object SonyPictureProfileApplier {
             Triple("Detail Hi-Light", PtpConstants.DPC_SONY_PP_DETAIL_HI_LIGHT, params.detailHiLight.toLong()),
         )
         for ((label, propCode, target) in remaining) {
-            writeSubParam(transport, label, byCode[propCode], target, counters, infoNotes, sleepMs = PARAM_STEP_MS)
+            writeSubParam(transport, label, byCode[propCode], target, counters, infoNotes, sleepMs = PARAM_STEP_MS, settleDelay = settleDelay)
         }
         return props
     }
@@ -716,7 +726,10 @@ object SonyPictureProfileApplier {
         }
     }
 
-    fun resetToOff(transport: SonyRemoteTransport): ApplyPictureProfileResult {
+    fun resetToOff(
+        transport: SonyRemoteTransport,
+        settleDelay: (Long) -> Unit = Thread::sleep,
+    ): ApplyPictureProfileResult {
         val offPreset = PictureProfilePreset(
             name = "Picture Profile Off",
             slot = PictureProfileSlot.OFF,
@@ -724,7 +737,7 @@ object SonyPictureProfileApplier {
             wbShiftAmberBlue = 0.0,
             wbShiftGreenMagenta = 0.0,
         )
-        return applyPreset(transport, offPreset, capturePrevious = false)
+        return applyPreset(transport, offPreset, capturePrevious = false, settleDelay = settleDelay)
     }
 
     fun probe(transport: SonyRemoteTransport): String {

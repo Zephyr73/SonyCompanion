@@ -15,8 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -131,18 +133,22 @@ fun SonyCompanionRoot(
         vm.diagnosticsController.clearBanner()
     }
 
-    val mainBody: @Composable (Modifier) -> Unit = { bodyModifier ->
-        RootMainContent(
-            modifier = bodyModifier,
-            vm = vm,
-            selectedTab = selectedTab,
-            isProfileSection = isProfileSection,
-            snackbarHostState = snackbarHostState,
-            onSelectTab = { selectedTab = it },
-            onOpenWifiSettings = { showWifiSettings = true },
-            onEditPreset = { editingPreset = it },
-            onEditProfile = { editingProfile = it },
-        )
+    val currentSelectedTab by rememberUpdatedState(selectedTab)
+    val currentIsProfileSection by rememberUpdatedState(isProfileSection)
+    val movableMainBody = remember(vm, snackbarHostState) {
+        movableContentOf { bodyModifier: Modifier ->
+            RootMainContent(
+                modifier = bodyModifier,
+                vm = vm,
+                selectedTab = currentSelectedTab,
+                isProfileSection = currentIsProfileSection,
+                snackbarHostState = snackbarHostState,
+                onSelectTab = { selectedTab = it },
+                onOpenWifiSettings = { showWifiSettings = true },
+                onEditPreset = { editingPreset = it },
+                onEditProfile = { editingProfile = it },
+            )
+        }
     }
 
     if (isLandscape) {
@@ -175,7 +181,7 @@ fun SonyCompanionRoot(
                         onOpenSetupGuide = { showSetupGuide = true },
                     )
                 }
-                mainBody(
+                movableMainBody(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -194,7 +200,7 @@ fun SonyCompanionRoot(
                 showEmblem = true,
                 onOpenSetupGuide = { showSetupGuide = true },
             )
-            mainBody(
+            movableMainBody(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth(),

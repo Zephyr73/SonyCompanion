@@ -13,7 +13,6 @@ import com.sonycompanion.core.model.runCatchingCancellable
 import com.sonycompanion.core.ptp.SonyPictureProfileApplier
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,7 +102,7 @@ internal class DiagnosticsController(
         appendBleLog("Scanning for Sony BLE (0x012D)…", title = "BLE Scan")
         var loggedDeviceAddresses = emptySet<String>()
         bleScanJob = host.scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 bleScanner.scanSonyCameras().collect { list ->
                     _state.update { it.copy(bleDevices = list.toImmutableList()) }
                     val newOnes = list.filter { it.address !in loggedDeviceAddresses }
@@ -119,9 +118,7 @@ internal class DiagnosticsController(
                 }
             }.onFailure { err ->
                 _state.update { it.copy(isScanningBle = false) }
-                if (err !is CancellationException) {
-                    appendBleLog("BLE scan error: ${err.message}")
-                }
+                appendBleLog("BLE scan error: ${err.message}")
             }
         }
     }
