@@ -4,6 +4,16 @@ All notable changes to **SonyCompanion** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Support on Ko-fi (`SettingsScreen`)**: Added an optional **Support on Ko-fi** row in Settings opening `https://ko-fi.com/tasrif` in the browser.
+
+### Changed
+- **Update Screen Changelog Popup (`SettingsScreen`, `ReleaseChangelogDialog`, `ReleaseNotesFormatter`)**: Replaced the inline wall of raw release notes on the **Settings → Updates** section with a **Show Changelog** button that opens a concise, user-friendly **What's New** popup highlighting main feature changes, plus **GitHub Release** and **Full Changelog** links for full technical details.
+
+### Fixed
+- **Landscape Live View Clipping (`LiveViewLandscapeLayout`, `LiveViewComponents`)**: Widened the right control rail (`152.dp → 196.dp`), made disconnected status text scrollable, removed leading-space button padding, and added overflow guards so `SHUTTER`, `AF`, `PHOTO`/`VIDEO`, and long property values (`Color Temp`) never wrap or clip in landscape.
+- **Live View Stuck Loading After Tab Switch (`LiveViewController`, `MainViewModel`)**: Guaranteed `isBusy` and `isActionBusy` clear cleanly inside `cancelJobs()` and ownership-checked `finally` blocks when leaving the Live tab during a Wi-Fi Direct join, and triggered auto-connect via `onWifiBecameAvailable()` as soon as Wi-Fi comes up.
+
 ## [0.1.58] - 2026-12-22
 
 ### Added

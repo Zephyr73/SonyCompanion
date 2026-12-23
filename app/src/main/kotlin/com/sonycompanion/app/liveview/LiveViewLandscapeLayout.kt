@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,7 +110,7 @@ internal fun LandscapeLiveViewLayout(
             }
             Column(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(104.dp)
                     .fillMaxHeight()
                     .background(SonyAlphaPalette.PanelDark)
                     .border(1.dp, SonyAlphaPalette.HairlineBorder),
@@ -182,7 +183,7 @@ internal fun LandscapeLiveViewLayout(
         // Right thumb control rail
         Column(
             modifier = Modifier
-                .width(152.dp)
+                .width(196.dp)
                 .fillMaxHeight()
                 .background(SonyAlphaPalette.PanelDark)
                 .border(1.dp, SonyAlphaPalette.HairlineBorder)
@@ -197,12 +198,18 @@ internal fun LandscapeLiveViewLayout(
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(
-                    text = state.statusText,
-                    color = SonyAlphaPalette.TextMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1f),
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = state.statusText,
+                        color = SonyAlphaPalette.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                }
                 AlphaButton(
                     text = "Wi-Fi",
                     onClick = onConnectWifi,
@@ -285,7 +292,7 @@ internal fun LandscapeLiveViewLayout(
                                 )
                                 .clickable { onSelectPropPicker(item.propCode) }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -293,6 +300,7 @@ internal fun LandscapeLiveViewLayout(
                                 color = SonyAlphaPalette.TextMuted,
                                 fontSize = 10.sp,
                                 fontFamily = JetBrainsMonoFamily,
+                                maxLines = 1,
                             )
                             Text(
                                 text = item.displayValue,
@@ -300,6 +308,10 @@ internal fun LandscapeLiveViewLayout(
                                 fontSize = 11.sp,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -308,7 +320,7 @@ internal fun LandscapeLiveViewLayout(
                 // Bottom ergonomic AF + Shutter / Rec buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AfFocusButton(

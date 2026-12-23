@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,6 +124,7 @@ internal fun ViewfinderCanvas(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(horizontal = 24.dp),
             ) {
                 CircularProgressIndicator(
                     color = SonyAlphaPalette.AlphaOrange,
@@ -133,6 +135,7 @@ internal fun ViewfinderCanvas(
                     text = state.statusText,
                     color = SonyAlphaPalette.TextMuted,
                     fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
         } else {
@@ -447,7 +450,7 @@ internal fun PrimaryActionButton(
             modifier = Modifier
                 .fillMaxSize()
                 .background(innerFill),
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isVideoMode) {
@@ -466,15 +469,18 @@ internal fun PrimaryActionButton(
             }
             Text(
                 text = when {
-                    isVideoMode && isRecording -> "  STOP"
-                    isVideoMode -> "  REC"
-                    else -> "  SHUTTER"
+                    isVideoMode && isRecording -> "STOP"
+                    isVideoMode -> "REC"
+                    else -> "SHUTTER"
                 },
                 color = if (isVideoMode && !isRecording) SonyAlphaPalette.AlertRed else Color.White,
                 fontFamily = InterFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.0.sp,
+                letterSpacing = 0.8.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -534,6 +540,8 @@ internal fun ModeTogglePill(
                 fontFamily = InterFontFamily,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 letterSpacing = 0.4.sp,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

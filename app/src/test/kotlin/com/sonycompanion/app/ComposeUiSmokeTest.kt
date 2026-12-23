@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,6 +35,8 @@ import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
+import com.sonycompanion.core.ptp.SonyRemoteStatus
+import com.sonycompanion.core.ptp.SonyPropOption
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -384,5 +387,137 @@ class ComposeUiSmokeTest {
         composeRule.onNodeWithText("Wi-Fi Readiness").assertIsDisplayed()
         composeRule.onNodeWithText("Clear SSH Keys").assertIsDisplayed()
         composeRule.onNodeWithText("Reset Sessions").assertIsDisplayed()
+    }
+
+    @Test
+    fun `SettingsAndDiagnosticsScreen hides inline raw notes and opens changelog dialog`() {
+        val release = ReleaseInfo(
+            tagName = "v0.1.58",
+            versionName = "0.1.58",
+            apkName = "SonyCompanion-v0.1.58.apk",
+            apkUrl = "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.58/SonyCompanion-v0.1.58.apk",
+            releaseUrl = "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.58",
+            releaseNotes = """
+                ### Added
+                - **Picture Profile Color Palette (`SonyColorMath`)**:
+                  - Detailed internal math notes that should stay hidden inline.
+                - **Real-SQLite Migration & Smoke Tests**: Internal test suite.
+                ### Changed
+                - **Streamlined Image Viewer (`MediaViewerOverlay`)**: Replaced bulky metadata box.
+            """.trimIndent(),
+        )
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    SettingsAndDiagnosticsScreen(
+                        presetCount = 2,
+                        profileCount = 1,
+                        connection = ConnectionUiState(),
+                        diagnostics = DiagnosticsUiState(),
+                        diagnosticsActions = DiagnosticsActions(),
+                        bleConnection = BleConnectionState(),
+                        updateState = AppUpdateUiState(
+                            currentVersion = "0.1.31",
+                            availableRelease = release,
+                            statusText = "Update available: v0.1.58",
+                        ),
+                        onCheckForUpdates = {},
+                        onDownloadUpdate = {},
+                        onRecheckInstallPermission = {},
+                        onSaveUpdateToDownloads = {},
+                        onToggleAutoConnect = {},
+                        onForgetCamera = {},
+                        onExportPresetsJson = { "" },
+                        onImportPresetsJson = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Support on Ko-fi").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Detailed internal math notes", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Show Changelog").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("What's New in v0.1.58").assertIsDisplayed()
+        composeRule.onNodeWithText("Picture Profile Color Palette").assertIsDisplayed()
+        composeRule.onNodeWithText("Streamlined Image Viewer").assertIsDisplayed()
+        composeRule.onNodeWithText("Real-SQLite Migration & Smoke Tests").assertDoesNotExist()
+        composeRule.onNodeWithText("GitHub Release").assertIsDisplayed()
+        composeRule.onNodeWithText("Full Changelog").assertIsDisplayed()
+    }
+
+    @Test
+    fun `LiveViewScreen landscape rail keeps SHUTTER, AF, and mode pills unclipped`() {
+        val aperture = RemotePropHudItem(
+            propCode = 0x5007,
+            label = "F",
+            displayValue = "F3.2",
+            isEditable = true,
+            dataType = 0x0004,
+            currentValue = 320L,
+            options = persistentListOf(SonyPropOption(280L, "F2.8"), SonyPropOption(320L, "F3.2")),
+        )
+        val iso = RemotePropHudItem(
+            propCode = 0xD21E,
+            label = "ISO",
+            displayValue = "AUTO",
+            isEditable = true,
+            dataType = 0x0006,
+            currentValue = 0xFFFFFFL,
+            options = persistentListOf(SonyPropOption(100L, "100"), SonyPropOption(0xFFFFFFL, "AUTO")),
+        )
+        val wb = RemotePropHudItem(
+            propCode = 0x5005,
+            label = "WB",
+            displayValue = "Color Temp",
+            isEditable = true,
+            dataType = 0x0004,
+            currentValue = 0x8012L,
+            options = persistentListOf(SonyPropOption(0x0002L, "AWB"), SonyPropOption(0x8012L, "Color Temp")),
+        )
+        val frameFlow = kotlinx.coroutines.flow.MutableStateFlow(LiveViewFrameBitmap())
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 800.dp, height = 380.dp)) {
+                    LiveViewScreen(
+                        state = LiveViewUiState(
+                            status = SonyRemoteStatus.STREAMING,
+                            isStreaming = true,
+                            cameraModel = "ILCE-6700",
+                            canSwitchMode = true,
+                            aperture = aperture,
+                            iso = iso,
+                            whiteBalance = wb,
+                        ),
+                        frameFlow = frameFlow,
+                        isUsbAttached = false,
+                        onConnectWifi = {},
+                        onConnectUsb = {},
+                        onDisconnect = {},
+                        onToggleGrid = {},
+                        onSelectPropPicker = {},
+                        onSetPropValue = { _, _, _ -> },
+                        onSetPhotoVideoMode = {},
+                        onTriggerShutter = {},
+                        onToggleMovieRec = {},
+                        onTapToFocus = { _, _ -> },
+                        onHalfPressFocus = {},
+                    )
+                }
+            }
+        }
+
+        val shutterNode = composeRule.onNodeWithText("SHUTTER").assertIsDisplayed()
+        composeRule.onNodeWithText("AF").assertIsDisplayed()
+        composeRule.onNodeWithText("PHOTO").assertIsDisplayed()
+        composeRule.onNodeWithText("VIDEO").assertIsDisplayed()
+        composeRule.onNodeWithText("Color Temp").assertIsDisplayed()
+
+        val bounds = shutterNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected SHUTTER button to stay unclipped within landscape rail, got $bounds", bounds.right <= 800.dp)
+        assertTrue("Expected SHUTTER text width > 40.dp, got ${bounds.right - bounds.left}", (bounds.right - bounds.left) > 40.dp)
     }
 }

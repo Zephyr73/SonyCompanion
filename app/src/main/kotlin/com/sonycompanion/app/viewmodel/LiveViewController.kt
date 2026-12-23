@@ -15,6 +15,7 @@ import com.sonycompanion.core.ptp.SonyRemoteSession
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -267,6 +268,17 @@ internal class LiveViewController(
     fun cancelJobs() {
         connectJob?.cancel()
         connectJob = null
+        _state.update { cur ->
+            val isDisconnected = cur.status == SonyRemoteStatus.DISCONNECTED
+            cur.copy(
+                isBusy = false,
+                statusText = if (isDisconnected && cur.isBusy) {
+                    STANDBY_STATUS_TEXT
+                } else {
+                    cur.statusText
+                },
+            )
+        }
     }
 
     suspend fun ensureSessionClosed() {
@@ -286,40 +298,57 @@ internal class LiveViewController(
         manuallyPausedOnTab = false
         connectJob?.cancel()
         connectJob = host.scope.launch {
-            host.closeMediaSessionAndWait()
-            val settings = host.awaitTransferSettings()
-            _state.update {
-                it.copy(
-                    isBusy = true,
-                    errorText = null,
-                    statusText = if (settings.wifiSsid.isNotBlank()) {
-                        "Joining Wi-Fi '${settings.wifiSsid}'…"
-                    } else {
-                        "Connecting to Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
-                    },
-                )
-            }
-
-            val config = runCatchingCancellable {
-                host.resolveWifiPtpConfig(settings) { step ->
-                    _state.update { it.copy(statusText = step) }
-                }
-            }.getOrElse { err ->
+            val currentJob = currentCoroutineContext()[Job]
+            try {
+                host.closeMediaSessionAndWait()
+                val settings = host.awaitTransferSettings()
                 _state.update {
                     it.copy(
-                        isBusy = false,
-                        errorText = err.message ?: "Wi-Fi connection failed.",
-                        statusText = err.message ?: "Wi-Fi connection failed.",
+                        isBusy = true,
+                        errorText = null,
+                        statusText = if (settings.wifiSsid.isNotBlank()) {
+                            "Joining Wi-Fi '${settings.wifiSsid}'…"
+                        } else {
+                            "Connecting to Sony camera on Wi-Fi (${settings.wifiHostIp.ifBlank { "auto" }})…"
+                        },
                     )
                 }
-                return@launch
-            }
 
-            val connectResult = remoteSession.connect { host.ptpIpSession.openRemoteEndpoint(config) }
-            if (connectResult.isSuccess) {
-                remoteSession.startLiveView()
+                val config = runCatchingCancellable {
+                    host.resolveWifiPtpConfig(settings) { step ->
+                        _state.update { it.copy(statusText = step) }
+                    }
+                }.getOrElse { err ->
+                    _state.update {
+                        it.copy(
+                            isBusy = false,
+                            errorText = err.message ?: "Wi-Fi connection failed.",
+                            statusText = err.message ?: "Wi-Fi connection failed.",
+                        )
+                    }
+                    return@launch
+                }
+
+                val connectResult = remoteSession.connect { host.ptpIpSession.openRemoteEndpoint(config) }
+                if (connectResult.isSuccess) {
+                    remoteSession.startLiveView()
+                }
+            } finally {
+                if (connectJob === currentJob) {
+                    connectJob = null
+                    _state.update { cur ->
+                        val isDisconnected = cur.status == SonyRemoteStatus.DISCONNECTED
+                        cur.copy(
+                            isBusy = false,
+                            statusText = if (isDisconnected && cur.isBusy && cur.errorText == null) {
+                                STANDBY_STATUS_TEXT
+                            } else {
+                                cur.statusText
+                            },
+                        )
+                    }
+                }
             }
-            _state.update { it.copy(isBusy = false) }
         }
     }
 
@@ -340,19 +369,26 @@ internal class LiveViewController(
             onReady = { sonyDev ->
                 connectJob?.cancel()
                 connectJob = host.scope.launch {
-                    host.closeMediaSessionAndWait()
-                    _state.update {
-                        it.copy(
-                            isBusy = true,
-                            errorText = null,
-                            statusText = "Opening USB-C PC Remote session…",
-                        )
+                    val currentJob = currentCoroutineContext()[Job]
+                    try {
+                        host.closeMediaSessionAndWait()
+                        _state.update {
+                            it.copy(
+                                isBusy = true,
+                                errorText = null,
+                                statusText = "Opening USB-C PC Remote session…",
+                            )
+                        }
+                        val connectResult = remoteSession.connect { host.usbSession.openRemoteEndpoint(sonyDev) }
+                        if (connectResult.isSuccess) {
+                            remoteSession.startLiveView()
+                        }
+                    } finally {
+                        if (connectJob === currentJob) {
+                            connectJob = null
+                            _state.update { it.copy(isBusy = false) }
+                        }
                     }
-                    val connectResult = remoteSession.connect { host.usbSession.openRemoteEndpoint(sonyDev) }
-                    if (connectResult.isSuccess) {
-                        remoteSession.startLiveView()
-                    }
-                    _state.update { it.copy(isBusy = false) }
                 }
             },
         )
@@ -394,6 +430,12 @@ internal class LiveViewController(
     }
 
     fun onAppForegrounded() {
+        if (isLiveTabVisible) {
+            maybeAutoConnect()
+        }
+    }
+
+    fun onWifiBecameAvailable() {
         if (isLiveTabVisible) {
             maybeAutoConnect()
         }
@@ -549,31 +591,37 @@ internal class LiveViewController(
     fun triggerShutter() {
         host.scope.launch {
             _state.update { it.copy(isActionBusy = true, errorText = null) }
-            remoteSession.triggerShutter().onFailure { err ->
-                _state.update { it.copy(errorText = err.message ?: "Shutter trigger failed") }
+            try {
+                remoteSession.triggerShutter().onFailure { err ->
+                    _state.update { it.copy(errorText = err.message ?: "Shutter trigger failed") }
+                }
+            } finally {
+                _state.update { it.copy(isActionBusy = false) }
             }
-            _state.update { it.copy(isActionBusy = false) }
         }
     }
 
     fun toggleMovieRecording() {
         host.scope.launch {
             _state.update { it.copy(isActionBusy = true, errorText = null) }
-            remoteSession.toggleMovieRecording()
-                .onSuccess { rc ->
-                    if (rc == PtpConstants.RESP_OK) {
-                        val expected = !_state.value.isRecording
-                        pendingRecExpected = expected
-                        pendingRecExpiryNs = System.nanoTime() + 2_000_000_000L
-                        _state.update { it.copy(isRecording = expected) }
-                    } else {
-                        _state.update { it.copy(errorText = "Record toggle rejected (0x%04X)".format(rc)) }
+            try {
+                remoteSession.toggleMovieRecording()
+                    .onSuccess { rc ->
+                        if (rc == PtpConstants.RESP_OK) {
+                            val expected = !_state.value.isRecording
+                            pendingRecExpected = expected
+                            pendingRecExpiryNs = System.nanoTime() + 2_000_000_000L
+                            _state.update { it.copy(isRecording = expected) }
+                        } else {
+                            _state.update { it.copy(errorText = "Record toggle rejected (0x%04X)".format(rc)) }
+                        }
                     }
-                }
-                .onFailure { err ->
-                    _state.update { it.copy(errorText = err.message ?: "Movie record toggle failed") }
-                }
-            _state.update { it.copy(isActionBusy = false) }
+                    .onFailure { err ->
+                        _state.update { it.copy(errorText = err.message ?: "Movie record toggle failed") }
+                    }
+            } finally {
+                _state.update { it.copy(isActionBusy = false) }
+            }
         }
     }
 
@@ -632,5 +680,9 @@ internal class LiveViewController(
             currentValue = cur,
             options = options.toImmutableList(),
         )
+    }
+
+    companion object {
+        internal const val STANDBY_STATUS_TEXT = "Connect over Wi-Fi or USB-C in PC Remote mode."
     }
 }

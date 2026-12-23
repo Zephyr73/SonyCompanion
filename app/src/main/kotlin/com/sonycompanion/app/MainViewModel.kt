@@ -25,6 +25,8 @@ import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -117,6 +119,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         looksController.seedStarterPresetsIfNeeded()
         transferController.refreshImportedFilenames()
+        viewModelScope.launch {
+            connection
+                .map { it.activeWifiSsid != null }
+                .distinctUntilChanged()
+                .collect { wifiReady ->
+                    if (wifiReady) {
+                        liveViewController.onWifiBecameAvailable()
+                    }
+                }
+        }
     }
 
     override fun onCleared() {
