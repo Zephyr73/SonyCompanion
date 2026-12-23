@@ -128,7 +128,7 @@ internal fun BluetoothLinkSection(
 
             if (isBleActive) {
                 AlphaButton(
-                    text = "Disconnect",
+                    text = if (bleConnection.isConnected) "Disconnect" else "Cancel",
                     onClick = onDisconnectBle,
                 )
             } else if (connection.savedCameraAddress != null) {
@@ -338,7 +338,7 @@ internal fun LocationSyncSection(
                 }
             }
             SonyToggleSwitch(
-                checked = connection.gpsSyncEnabled,
+                checked = connection.gpsSyncEnabled && hasAnyLocation,
                 onCheckedChange = { enable ->
                     if (enable && !hasAnyLocation) {
                         onRequestGpsPermission()
@@ -373,6 +373,43 @@ internal fun LocationSyncSection(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun UsbLinkSection(
+    usbCameraName: String?,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AlphaSectionLabel("USB-C Remote")
+            AlphaStatusIndicator(text = "Connected", accentColor = SonyAlphaPalette.ReadyGreen)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = usbCameraName ?: "Sony Camera",
+                fontSize = 15.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                color = SonyAlphaPalette.TextPrimary,
+            )
+            Text(
+                text = "Ready for Live View, Transfer & Looks",
+                fontSize = 12.sp,
+                fontFamily = InterFontFamily,
+                color = SonyAlphaPalette.TextMuted,
+            )
         }
     }
 }
@@ -444,6 +481,19 @@ internal fun WifiDirectSection(
                         fontSize = 12.sp,
                         fontFamily = InterFontFamily,
                         color = if (isWifiActive) SonyAlphaPalette.ReadyGreen else SonyAlphaPalette.TextMuted,
+                    )
+                }
+                val transportLabel = connection.activeWifiTransportLabel
+                if (isWifiActive && !transportLabel.isNullOrBlank()) {
+                    Text(
+                        text = transportLabel,
+                        style = SonyTelemetryStyle,
+                        fontSize = 11.sp,
+                        color = if (transportLabel.contains("SSH", ignoreCase = true)) {
+                            SonyAlphaPalette.ReadyGreen
+                        } else {
+                            SonyAlphaPalette.TextMuted
+                        },
                     )
                 }
             }

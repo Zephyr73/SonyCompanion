@@ -71,7 +71,7 @@ fun CreativeLooksScreen(
     onDeleteProfile: (PictureProfilePreset) -> Unit,
     onDismissStatus: () -> Unit,
     onDismissBlocker: () -> Unit,
-    onCheckCameraReadiness: () -> Unit = {},
+    onCheckCameraReadiness: (showReadyFeedback: Boolean) -> Unit = {},
     onInvalidateReadiness: () -> Unit = {},
     onRetryBlocked: () -> Unit = {},
     onDisablePpAndRetry: () -> Unit = {},
@@ -141,7 +141,7 @@ fun CreativeLooksScreen(
     }
     LaunchedEffect(targetConnected, looksState.applyTarget) {
         if (targetConnected && looksState.cameraReadiness == null && !looksState.isBusy) {
-            onCheckCameraReadiness()
+            onCheckCameraReadiness(false)
         }
     }
     LaunchedEffect(looksState.statusSequence, looksState.isBusy) {
@@ -221,7 +221,7 @@ fun CreativeLooksScreen(
             onUndo = { runWithConnectionCheck(if (isProfiles) onRevertProfile else onRevertLook) },
             onReset = { runWithConnectionCheck { showResetConfirm = true } },
             onDismissStatus = onDismissStatus,
-            onRefreshReadiness = { runWithConnectionCheck(onCheckCameraReadiness) },
+            onRefreshReadiness = { runWithConnectionCheck { onCheckCameraReadiness(true) } },
             onDisablePp = { runWithConnectionCheck(onDisablePpAndRetry) },
             onDisableHlg = { runWithConnectionCheck(onDisableHlgAndRetry) },
         )
@@ -230,15 +230,14 @@ fun CreativeLooksScreen(
             600.dp.roundToPx()
         }
         val gridState = rememberLazyGridState()
-        val hasDisplayedItems = if (isProfiles) displayedProfiles.isNotEmpty() else displayedLooks.isNotEmpty()
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(if (isMultiColumn) 2 else 1),
             modifier = Modifier
                 .weight(1f)
-                .background(if (hasDisplayedItems) SonyAlphaPalette.SubtleDivider else SonyAlphaPalette.ObsidianBg),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-            horizontalArrangement = Arrangement.spacedBy(1.dp),
+                .background(SonyAlphaPalette.ObsidianBg),
+            verticalArrangement = Arrangement.Top,
+            horizontalArrangement = Arrangement.Start,
             contentPadding = PaddingValues(bottom = 88.dp),
         ) {
             if (isProfiles) {
@@ -260,6 +259,7 @@ fun CreativeLooksScreen(
                             profile = profile,
                             isApplied = looksState.lastAppliedProfileId == profile.id,
                             isBusy = looksState.isBusy,
+                            showEndDivider = isMultiColumn,
                             onClick = { onEditProfile(profile) },
                             onApply = { runWithConnectionCheck { onApplyProfile(profile) } },
                             onToggleFavorite = { onToggleFavoriteProfile(profile) },
@@ -293,6 +293,7 @@ fun CreativeLooksScreen(
                             preset = preset,
                             isApplied = looksState.lastAppliedPresetId == preset.id,
                             isBusy = looksState.isBusy,
+                            showEndDivider = isMultiColumn,
                             onClick = { onEditLook(preset) },
                             onApply = { runWithConnectionCheck { onApplyLook(preset) } },
                             onToggleFavorite = { onToggleFavoriteLook(preset) },

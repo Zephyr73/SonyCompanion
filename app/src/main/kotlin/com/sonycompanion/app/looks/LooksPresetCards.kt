@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -102,21 +103,38 @@ internal fun PresetCardShell(
     onToggleFavorite: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    showEndDivider: Boolean = false,
     footerStart: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val accentStripeColor = if (isApplied) SonyAlphaPalette.AlphaOrange else SonyAlphaPalette.ObsidianBg
+    val dividerColor = SonyAlphaPalette.SubtleDivider
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (isApplied) SonyAlphaPalette.PanelDark else SonyAlphaPalette.ObsidianBg)
             .drawBehind {
+                val borderPx = 1.dp.toPx()
                 drawRect(
                     color = accentStripeColor,
                     size = Size(width = 3.dp.toPx(), height = size.height),
                 )
+                drawLine(
+                    color = dividerColor,
+                    start = Offset(0f, size.height - borderPx / 2f),
+                    end = Offset(size.width, size.height - borderPx / 2f),
+                    strokeWidth = borderPx,
+                )
+                if (showEndDivider) {
+                    drawLine(
+                        color = dividerColor,
+                        start = Offset(size.width - borderPx / 2f, 0f),
+                        end = Offset(size.width - borderPx / 2f, size.height),
+                        strokeWidth = borderPx,
+                    )
+                }
             }
             .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -229,6 +247,7 @@ internal fun LookPresetRow(
     onToggleFavorite: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    showEndDivider: Boolean = false,
 ) {
     val activeAdjustments = remember(preset) {
         buildList {
@@ -268,6 +287,7 @@ internal fun LookPresetRow(
         onToggleFavorite = onToggleFavorite,
         onDuplicate = onDuplicate,
         onDelete = onDelete,
+        showEndDivider = showEndDivider,
     ) {
         Row(
             modifier = Modifier
@@ -327,6 +347,7 @@ internal fun PictureProfilePresetRow(
     onToggleFavorite: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    showEndDivider: Boolean = false,
 ) {
     val isCustom = profile.customizeParameters &&
         profile.slot != PictureProfileSlot.OFF &&
@@ -382,6 +403,7 @@ internal fun PictureProfilePresetRow(
         onToggleFavorite = onToggleFavorite,
         onDuplicate = onDuplicate,
         onDelete = onDelete,
+        showEndDivider = showEndDivider,
         footerStart = if (tags.isNotEmpty()) {
             {
                 FlowRow(
@@ -408,7 +430,7 @@ internal fun PictureProfilePresetRow(
                 label = "PROFILE",
                 value = "${profile.slot.code} (${profile.slot.label})",
                 highlighted = true,
-                modifier = Modifier.weight(1.2f),
+                modifier = Modifier.weight(1.05f),
             )
             Box(
                 modifier = Modifier
@@ -420,7 +442,7 @@ internal fun PictureProfilePresetRow(
                 label = middleLabel,
                 value = middleValue,
                 highlighted = isCustom,
-                modifier = Modifier.weight(1.0f),
+                modifier = Modifier.weight(1.2f),
             )
             Box(
                 modifier = Modifier
@@ -514,10 +536,11 @@ private fun PresetSpecCell(
         Text(
             text = value,
             fontSize = 11.sp,
+            lineHeight = 14.sp,
             fontFamily = JetBrainsMonoFamily,
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
             color = if (highlighted) SonyAlphaPalette.TextPrimary else SonyAlphaPalette.TextPrimary.copy(alpha = 0.9f),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = TextStyle(
                 fontFeatureSettings = "tnum",

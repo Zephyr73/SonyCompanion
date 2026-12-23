@@ -88,6 +88,7 @@ fun LiveViewScreen(
                 onToggleMovieRec = onToggleMovieRec,
                 onTapToFocus = onTapToFocus,
                 onHalfPressFocus = onHalfPressFocus,
+                onOpenSetupGuide = onOpenSetupGuide,
             )
         } else {
             PortraitLiveViewLayout(

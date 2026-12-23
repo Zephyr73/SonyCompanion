@@ -216,19 +216,29 @@ internal class LooksController(
         }
     }
 
-    fun checkCameraReadiness() {
+    fun checkCameraReadiness(showReadyFeedback: Boolean = false) {
         executeRemoteTransportOp(
             usbStartMessage = "Checking camera…",
             wifiStartMessage = "Checking camera…",
             transportOp = SonyCameraColorGuard::inspectReadiness,
             onSuccess = { _, readiness ->
-                _state.update {
-                    it.copy(
-                        isBusy = false,
-                        cameraReadiness = readiness,
-                        statusText = "",
-                        statusIsError = false,
-                    )
+                _state.update { current ->
+                    val sectionBlocker = if (current.activeSection == LooksSection.PICTURE_PROFILES) {
+                        readiness.globalBlocker
+                    } else {
+                        readiness.lookBlocker
+                    }
+                    val base = current.copy(isBusy = false, cameraReadiness = readiness)
+                    if (showReadyFeedback && sectionBlocker == null) {
+                        val parts = buildList {
+                            add("Camera ready")
+                            if (readiness.modeLabel.isNotBlank()) add("Mode ${readiness.modeLabel}")
+                            readiness.activeSlot?.let { add("PP ${it.code}") }
+                        }
+                        base.withStatus(parts.joinToString(" · "))
+                    } else {
+                        base.copy(statusText = "", statusIsError = false)
+                    }
                 }
             },
         )

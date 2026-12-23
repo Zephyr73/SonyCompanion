@@ -6,13 +6,23 @@ All notable changes to **SonyCompanion** are documented in this file.
 
 ### Added
 - **Support on Ko-fi (`SettingsScreen`)**: Added an optional **Support on Ko-fi** row in Settings opening `https://ko-fi.com/tasrif` in the browser.
+- **USB-C Link Card & Actual PTP/IP Transport Indicator (`ConnectionCards`, `CameraScreen`, `PtpIpSession`, `AdvancedDiagnosticsView`)**: Connect tab now shows a dedicated **USB-C Remote** status card whenever a Sony camera is attached over USB-C, and both Connect and Diagnostics display whether the active Wi-Fi session is actually using **SSH Tunnel (Port 22 · TOFU)** or **Direct PTP/IP (Port 15740)**.
+- **Cancel Active Diagnostics Probe (`DiagnosticsController`, `AdvancedDiagnosticsView`)**: Added a **Cancel** button on the running-probe bar to abort slow probes (such as Wi-Fi host discovery) cleanly.
 
 ### Changed
 - **Update Screen Changelog Popup (`SettingsScreen`, `ReleaseChangelogDialog`, `ReleaseNotesFormatter`)**: Replaced the inline wall of raw release notes on the **Settings → Updates** section with a **Show Changelog** button that opens a concise, user-friendly **What's New** popup highlighting main feature changes, plus **GitHub Release** and **Full Changelog** links for full technical details.
+- **Camera Readiness Feedback & Diagnostics Polish (`LooksController`, `LooksScreen`, `DiagnosticsComponents`, `CameraSetupGuideDialog`, `AlphaComponents`)**: Manual **Check Camera Status** now confirms when the camera is ready (e.g., `Camera ready · Mode A · PP Off`); disabled JetBrains Mono ligatures in monospace log viewers so `===` renders literally; fixed pluralization (`1 file` / `N files`); updated Setup Guide button label (`Pair another camera`) and Wi-Fi Direct vs. Shared Wi-Fi SSH guidance; tightened `AlphaModal` header/footer padding on compact landscape heights.
 
 ### Fixed
 - **Landscape Live View Clipping (`LiveViewLandscapeLayout`, `LiveViewComponents`)**: Widened the right control rail (`152.dp → 196.dp`), made disconnected status text scrollable, removed leading-space button padding, and added overflow guards so `SHUTTER`, `AF`, `PHOTO`/`VIDEO`, and long property values (`Color Temp`) never wrap or clip in landscape.
 - **Live View Stuck Loading After Tab Switch (`LiveViewController`, `MainViewModel`)**: Guaranteed `isBusy` and `isActionBusy` clear cleanly inside `cancelJobs()` and ownership-checked `finally` blocks when leaving the Live tab during a Wi-Fi Direct join, and triggered auto-connect via `onWifiBecameAvailable()` as soon as Wi-Fi comes up.
+- **QA Hardening Sweep (16 Findings)**:
+  - Cleared stale `wifiStatusText` and `activeWifiTransportLabel` inside `releaseWifiNetwork()` so the Connect tab never shows contradictory `Idle` + `"Ready on DIRECT-…"` state after Live View disconnect.
+  - Eliminated 6 cold-startup main-thread `StrictMode` `DiskReadViolation`s by deferring `MediaThumbnailCache`, `AndroidCameraPreferencesStore`, `CameraConnectionController`, and `SonyBleConnector` disk/system lookups lazily.
+  - Validated `WifiTransferPromptDialog` so **Save / Connect** stays disabled when **Access Authen. (SSH Port 22)** is enabled with blank username or password.
+  - Fixed misleading `ssh=` log flag in `PtpIpSession.openMediaEndpoint` to report actual tunnel usage (`ip.usedSsh`) instead of the user toggle.
+  - Deduplicated and throttled `LocationSyncService` foreground notification updates (400 ms minimum interval) to prevent Android `NotificationManager` rate-limit shedding.
+  - Fixed OLED `#000000` background on `Looks` / `Profiles` grids (`Arrangement.Top` + per-card hairline dividers), Picture Profile `GAMMA / COLOR` column truncation (`maxLines = 2`), full-height left accent stripes on multi-line `StatusNoticeBox` and Looks banners, duplicate error text and inert `Grid` button on disconnected Live View (plus `?` Guide button in landscape), stale USB errors on `Transfer` after tab switch, `"Cancel"` label while BLE is linking, and `Send GPS to camera` switch state when Location permission is denied.
 
 ## [0.1.58] - 2026-12-22
 

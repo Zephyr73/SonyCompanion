@@ -133,6 +133,16 @@ internal class TransferController(
         mediaActor.shutdown()
     }
 
+    fun clearTransientError() {
+        _state.update { cur ->
+            if (!cur.isScanning && !cur.isDownloading && cur.items.isEmpty() && cur.statusText.isNotBlank()) {
+                cur.copy(statusText = "")
+            } else {
+                cur
+            }
+        }
+    }
+
     fun onUsbDetached() {
         if (host.usbProbe.findFirstSonyDevice() == null && _state.value.activeMethod == TransferMethod.USB) {
             closeSession()

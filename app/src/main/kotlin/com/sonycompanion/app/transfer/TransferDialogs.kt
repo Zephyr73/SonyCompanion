@@ -61,6 +61,7 @@ internal fun WifiTransferPromptDialog(
         },
     )
     val isAutoDiscovery = hostIp.equals("auto", ignoreCase = true) || hostIp.isBlank()
+    val sshCredentialsIncomplete = useSsh && (sshUser.trim().isEmpty() || sshPw.isEmpty())
 
     AlphaModal(
         title = "Wi-Fi & Access Settings",
@@ -77,6 +78,7 @@ internal fun WifiTransferPromptDialog(
                 AlphaButton(
                     text = confirmLabel,
                     primary = true,
+                    enabled = !sshCredentialsIncomplete,
                     onClick = {
                         onConnect(
                             initial.copy(
@@ -179,6 +181,13 @@ internal fun WifiTransferPromptDialog(
                     onValueChange = { sshPw = it },
                     isPassword = true,
                 )
+                if (sshCredentialsIncomplete) {
+                    Text(
+                        text = "Enter both Access Authen. username and password, or turn SSH off.",
+                        fontSize = 11.sp,
+                        color = SonyAlphaPalette.BusyAmber,
+                    )
+                }
             }
         }
     }

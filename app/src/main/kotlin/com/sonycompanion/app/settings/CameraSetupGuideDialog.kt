@@ -42,7 +42,7 @@ fun CameraSetupGuideDialog(
             AlphaSectionLabel("1. Connect — Bluetooth & GPS Sync")
             Text(
                 "• On your camera, enable Menu → Network → Bluetooth → Bluetooth Function = On and Location Info. Link = On.\n" +
-                    "• Open Menu → Network → Bluetooth → Pairing on the camera, then tap 'Connect' or 'Scan for another camera' on the Connect tab.\n" +
+                    "• Open Menu → Network → Bluetooth → Pairing on the camera, then tap 'Connect' or 'Pair another camera' on the Connect tab.\n" +
                     "• Leave Bluetooth On for automatic background GPS geotagging while keeping PC Remote and Wi-Fi Off to save camera battery.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
@@ -53,7 +53,7 @@ fun CameraSetupGuideDialog(
                 "• Wake via Bluetooth: After pairing, tap 'Wake via Bluetooth' on the Connect tab to wake the camera hotspot automatically. (On first use, open Menu → Network → Cnct./PC Remote once on the camera.)\n" +
                     "• QR Code: Turn PC Remote = On, display Wi-Fi Direct Info. on the camera, and tap 'Scan QR' (local CameraX + ZXing scanner — no cloud services).\n" +
                     "• Shared Wi-Fi / Hotspot: Join your phone hotspot or router from the camera, set PC Remote = On, open the Wi-Fi Settings gear icon, set Camera IP to 'auto', then tap 'Connect Wi-Fi'.\n" +
-                    "• Access Authen. (SSH): Modern Sony bodies turn this On by default. Enter the exact case-sensitive Username & Password from Menu → Network → Network Option → Access Authen. Info in the Wi-Fi Settings icon, or set Access Authen. = Off on the camera.",
+                    "• Access Authen. (SSH): BLE-woken Wi-Fi Direct stays on WPA2 + direct port 15740. Over Shared Wi-Fi / LAN PC Remote, modern Sony bodies open SSH port 22 when Access Authen. is On — enter the exact case-sensitive Username & Password from Menu → Network → Network Option → Access Authen. Info in the Wi-Fi Settings icon, or set Access Authen. = Off on the camera.",
                 fontSize = 13.sp,
                 color = SonyAlphaPalette.TextMuted,
             )

@@ -689,11 +689,14 @@ fun AlphaModal(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    val density = LocalDensity.current
+    val isCompactHeight = windowHeightPx > 0 && with(density) { windowHeightPx.toDp() < 520.dp }
     val maxDialogHeight = if (windowHeightPx > 0) {
-        with(LocalDensity.current) { (windowHeightPx * 0.88f).toDp() }
+        with(density) { (windowHeightPx * if (isCompactHeight) 0.94f else 0.88f).toDp() }
     } else {
         Dp.Unspecified
     }
+    val chromeVerticalPad = if (isCompactHeight) 6.dp else 12.dp
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -704,7 +707,7 @@ fun AlphaModal(
         Surface(
             modifier = modifier
                 .imePadding()
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth(if (isCompactHeight) 0.86f else 0.94f)
                 .heightIn(max = maxDialogHeight),
             color = SonyAlphaPalette.PanelDark,
             border = BorderStroke(1.dp, SonyAlphaPalette.HairlineBorder),
@@ -713,8 +716,8 @@ fun AlphaModal(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 16.dp, vertical = chromeVerticalPad),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -748,7 +751,7 @@ fun AlphaModal(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = if (isCompactHeight) 6.dp else 10.dp),
                 ) {
                     footer()
                 }

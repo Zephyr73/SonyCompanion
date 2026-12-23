@@ -9,7 +9,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -160,6 +162,8 @@ internal fun ViewfinderCanvas(
                 Text(
                     text = if (isConnected) {
                         "Waiting for video stream from camera."
+                    } else if (state.errorText != null) {
+                        "Connect over Wi-Fi or USB-C in PC Remote mode."
                     } else {
                         state.statusText.ifBlank { "Connect over Wi-Fi or USB-C in PC Remote mode." }
                     },
@@ -221,7 +225,9 @@ internal fun ViewfinderCanvas(
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
                 }
-                GridToggleButton(showGrid = state.showGrid, onToggleGrid = onToggleGrid)
+                if (isConnected) {
+                    GridToggleButton(showGrid = state.showGrid, onToggleGrid = onToggleGrid)
+                }
             }
         }
 
@@ -344,13 +350,14 @@ internal fun StatusNoticeBox(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .background(SonyAlphaPalette.PanelDark.copy(alpha = 0.94f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .width(2.dp)
-                .height(30.dp)
+                .fillMaxHeight()
                 .background(if (isError) SonyAlphaPalette.AlertRed else SonyAlphaPalette.HairlineBorder),
         )
         Text(

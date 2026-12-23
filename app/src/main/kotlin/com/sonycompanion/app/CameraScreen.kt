@@ -39,6 +39,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sonycompanion.app.camera.BluetoothLinkSection
 import com.sonycompanion.app.camera.LocationSyncSection
+import com.sonycompanion.app.camera.UsbLinkSection
 import com.sonycompanion.app.camera.WifiDirectSection
 import com.sonycompanion.app.ui.rememberPermissionFlow
 import com.sonycompanion.core.ble.BleConnectionState
@@ -249,7 +250,15 @@ fun CameraHomeScreen(
             AlphaDivider()
         }
 
-        // Section 3: Wi-Fi Direct & Remote (single centralized Wi-Fi hub)
+        // Section 3: USB-C Remote (shown only when a Sony USB camera is attached)
+        if (connection.isUsbCameraConnected) {
+            item(key = "usb_section", contentType = "connection_section") {
+                UsbLinkSection(usbCameraName = connection.usbCameraName)
+                AlphaDivider()
+            }
+        }
+
+        // Section 4: Wi-Fi Direct & Remote (single centralized Wi-Fi hub)
         item(key = "wifi_section", contentType = "connection_section") {
             WifiDirectSection(
                 connection = connection,

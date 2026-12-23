@@ -12,8 +12,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -405,6 +407,7 @@ internal fun LooksTopToolbar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .background(SonyAlphaPalette.PanelElevated)
                     .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -412,7 +415,7 @@ internal fun LooksTopToolbar(
                 Box(
                     modifier = Modifier
                         .width(2.dp)
-                        .height(28.dp)
+                        .fillMaxHeight()
                         .background(accent),
                 )
                 Text(

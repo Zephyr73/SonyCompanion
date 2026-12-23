@@ -109,6 +109,9 @@ fun SonyCompanionRoot(
 
     LaunchedEffect(selectedTab) {
         vm.liveViewController.setLiveTabActive(selectedTab == AppTab.LIVE)
+        if (selectedTab != AppTab.TRANSFER) {
+            vm.transferController.clearTransientError()
+        }
     }
 
     DisposableEffect(lifecycleOwner, activity) {

@@ -53,6 +53,7 @@ internal class DiagnosticsController(
         .stateIn(host.scope, SharingStarted.WhileSubscribed(5_000L), persistentListOf())
 
     private var bleScanJob: Job? = null
+    private var activeProbeJob: Job? = null
 
     init {
         refreshCacheStats()
@@ -430,6 +431,7 @@ internal class DiagnosticsController(
 
             if (includePtp) {
                 appendLine("Wi-Fi Config: host=${s.wifiHostIp}, ssid=${s.wifiSsid.ifBlank { "<blank>" }}, ssh=${s.useAccessAuthenSsh}")
+                appendLine("Last PTP Transport: ${conn.activeWifiTransportLabel ?: "-"}")
                 appendLine("SSH Known Hosts: ${diag.sshKnownHosts.size}${if (diag.sshKnownHosts.isNotEmpty()) " [${diag.sshKnownHosts.joinToString(", ")}]" else ""}")
                 val mb = diag.thumbnailCacheBytes / (1024.0 * 1024.0)
                 appendLine("Thumbnail Disk Cache: %.1f / 64.0 MB".format(Locale.US, mb))
@@ -464,6 +466,17 @@ internal class DiagnosticsController(
         return if (redactSensitive) DiagnosticsRecorder.redact(raw) else raw
     }
 
+    fun cancelActiveProbe() {
+        val label = _state.value.activeProbeLabel ?: return
+        activeProbeJob?.cancel()
+        activeProbeJob = null
+        host.ptpIpSession.abortActiveSession()
+        _state.update { it.copy(activeProbeLabel = null) }
+        val msg = "Cancelled probe: $label"
+        host.diagnosticsRecorder.record(DiagChannel.PTP_IP, DiagSeverity.WARN, "Probe", msg)
+        showStatusBanner("Cancelled $label.")
+    }
+
     private fun launchDiagnosticProbe(
         label: String,
         block: suspend () -> Unit,
@@ -472,15 +485,20 @@ internal class DiagnosticsController(
             showStatusBanner("Probe already running: ${_state.value.activeProbeLabel}")
             return
         }
-        host.scope.launch {
+        var jobRef: Job? = null
+        jobRef = host.scope.launch {
             _state.update { it.copy(activeProbeLabel = label) }
             try {
                 block()
             } finally {
-                _state.update { it.copy(activeProbeLabel = null) }
+                if (activeProbeJob === jobRef) {
+                    activeProbeJob = null
+                    _state.update { it.copy(activeProbeLabel = null) }
+                }
                 refreshCacheStats()
             }
         }
+        activeProbeJob = jobRef
     }
 
     private fun runUsbDiagnosticProbe(

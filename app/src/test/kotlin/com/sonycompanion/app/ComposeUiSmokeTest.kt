@@ -9,8 +9,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -519,5 +521,105 @@ class ComposeUiSmokeTest {
         val bounds = shutterNode.getUnclippedBoundsInRoot()
         assertTrue("Expected SHUTTER button to stay unclipped within landscape rail, got $bounds", bounds.right <= 800.dp)
         assertTrue("Expected SHUTTER text width > 40.dp, got ${bounds.right - bounds.left}", (bounds.right - bounds.left) > 40.dp)
+    }
+
+    @Test
+    fun `WifiTransferPromptDialog disables Save when SSH Auth is enabled with blank credentials`() {
+        composeRule.setContent {
+            SonyCompanionTheme {
+                com.sonycompanion.app.transfer.WifiTransferPromptDialog(
+                    initial = TransferSettings(
+                        useAccessAuthenSsh = true,
+                        sshUsername = "",
+                        sshPassword = "",
+                    ),
+                    confirmLabel = "Save",
+                    onDismiss = {},
+                    onConnect = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Enter both Access Authen. username and password, or turn SSH off.")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `CameraHomeScreen shows USB-C Remote card and Cancel while BLE linking`() {
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    CameraHomeScreen(
+                        connection = ConnectionUiState(
+                            savedCameraAddress = "AA:BB:CC:DD:EE:FF",
+                            savedCameraName = "ILCE-6700",
+                            isUsbCameraConnected = true,
+                            usbCameraName = "ILCE-6700",
+                            activeWifiSsid = "DIRECT-TEST",
+                            activeWifiTransportLabel = "Direct PTP/IP (Port 15740)",
+                        ),
+                        bleConnection = BleConnectionState(
+                            connectedAddress = "AA:BB:CC:DD:EE:FF",
+                            connectedName = "ILCE-6700",
+                            isConnected = false,
+                        ),
+                        transferSettings = TransferSettings(),
+                        isScanningBle = false,
+                        discoveredDevices = persistentListOf(),
+                        onStartBleScan = {},
+                        onStopBleScan = {},
+                        onReconnectSaved = {},
+                        onPairOrConnectDevice = {},
+                        onDisconnectBle = {},
+                        onToggleGpsSync = {},
+                        onWakeWifiViaBle = {},
+                        onConnectConfiguredWifi = {},
+                        onDisconnectWifi = {},
+                        onConnectWifiQr = {},
+                        onOpenWifiSettings = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        composeRule.onNodeWithText("USB-C REMOTE").assertIsDisplayed()
+        composeRule.onNodeWithText("Direct PTP/IP (Port 15740)").assertIsDisplayed()
+    }
+
+    @Test
+    fun `LiveViewScreen disconnected landscape hides Grid button and shows App Guide`() {
+        val frameFlow = kotlinx.coroutines.flow.MutableStateFlow(LiveViewFrameBitmap())
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 800.dp, height = 380.dp)) {
+                    LiveViewScreen(
+                        state = LiveViewUiState(
+                            status = SonyRemoteStatus.DISCONNECTED,
+                            errorText = "Connection timed out.",
+                        ),
+                        frameFlow = frameFlow,
+                        isUsbAttached = false,
+                        onConnectWifi = {},
+                        onConnectUsb = {},
+                        onDisconnect = {},
+                        onToggleGrid = {},
+                        onSelectPropPicker = {},
+                        onSetPropValue = { _, _, _ -> },
+                        onSetPhotoVideoMode = {},
+                        onTriggerShutter = {},
+                        onToggleMovieRec = {},
+                        onTapToFocus = { _, _ -> },
+                        onHalfPressFocus = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("App Guide").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Toggle Rule of Thirds Grid").assertDoesNotExist()
+        composeRule.onNodeWithText("Connection timed out.").assertIsDisplayed()
     }
 }

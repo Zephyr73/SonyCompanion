@@ -249,15 +249,28 @@ internal fun AdvancedDiagnosticsView(
                     .background(SonyAlphaPalette.PanelElevated),
             ) {
                 AlphaProgressBar()
-                Text(
-                    text = "Running probe: ${diagnostics.activeProbeLabel.orEmpty()}…",
-                    fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.AlphaOrange,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Running probe: ${diagnostics.activeProbeLabel.orEmpty()}…",
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = SonyAlphaPalette.AlphaOrange,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    AlphaTextLink(
+                        text = "Cancel",
+                        accent = true,
+                        onClick = actions.onCancelActiveProbe,
+                    )
+                }
             }
         }
         AlphaDivider()
@@ -361,16 +374,18 @@ private fun AllDiagnosticsSection(
                 add("BLE Link" to if (bleConnection.isConnected) "Connected (Bonded=${bleConnection.isBonded})" else "Disconnected")
                 add("USB Host" to if (connection.isUsbCameraConnected) (connection.usbCameraName ?: "Attached") else "Not attached")
                 add("Wi-Fi Net" to (connection.activeWifiSsid ?: "Disconnected"))
+                add("PTP Transport" to (connection.activeWifiTransportLabel ?: "Not connected"))
                 add("Sessions" to "Media=${if (hasActiveMediaSession) "OPEN" else "Idle"} · Live=$liveViewStatusLabel")
                 add("SSH Keys" to "${diagnostics.sshKnownHosts.size} pinned")
                 add("Thumb Cache" to "%.1f / 64.0 MB".format(Locale.US, cacheMb))
                 add("Ring Buffer" to "${entries.size} / ${DiagnosticsRecorder.DEFAULT_MAX_ENTRIES}")
                 if (BuildConfig.DEBUG) {
+                    val dumpCount = diagnostics.debugDumpFiles.size
                     add(
-                        "Debug Dumps" to if (diagnostics.debugDumpFiles.isEmpty()) {
-                            "None yet"
-                        } else {
-                            "${diagnostics.debugDumpFiles.size} file(s)"
+                        "Debug Dumps" to when (dumpCount) {
+                            0 -> "None yet"
+                            1 -> "1 file"
+                            else -> "$dumpCount files"
                         },
                     )
                 }
@@ -606,6 +621,7 @@ private fun WifiDiagnosticsSection(
             rows = listOf(
                 "Active Wi-Fi" to (connection.activeWifiSsid ?: "Disconnected"),
                 "Host IP Config" to transferSettings.wifiHostIp.ifBlank { "auto" },
+                "PTP Transport" to (connection.activeWifiTransportLabel ?: "Not connected"),
                 "SSH Auth" to sshMode,
                 "SSH Pinned" to if (diagnostics.sshKnownHosts.isEmpty()) {
                     "0 hosts"

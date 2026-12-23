@@ -71,6 +71,7 @@ data class DiagnosticsActions(
     val onWakeWifiViaBle: () -> Unit = {},
     val onClearSshKnownHosts: () -> Unit = {},
     val onResetActiveSessions: () -> Unit = {},
+    val onCancelActiveProbe: () -> Unit = {},
     val onBuildDiagnosticsReport: (DiagnosticsCategory, Boolean) -> String = { _, _ -> "" },
     val onClearDiagnostics: () -> Unit = {},
     val onClearThumbnailCache: () -> Unit = {},
@@ -280,6 +281,7 @@ internal fun LogOutputCard(
             text = logText.ifBlank { emptyText },
             fontSize = 11.sp,
             fontFamily = JetBrainsMonoFamily,
+            style = TextStyle(fontFeatureSettings = "\"liga\" 0, \"calt\" 0"),
             color = if (logText.isBlank()) {
                 SonyAlphaPalette.TextMuted.copy(alpha = 0.7f)
             } else {
@@ -347,6 +349,7 @@ internal fun DiagExpandableLogViewer(
                     text = log.ifBlank { placeholder },
                     fontSize = 11.sp,
                     fontFamily = JetBrainsMonoFamily,
+                    style = TextStyle(fontFeatureSettings = "\"liga\" 0, \"calt\" 0"),
                     color = if (log.isBlank()) {
                         SonyAlphaPalette.TextMuted.copy(alpha = 0.7f)
                     } else {

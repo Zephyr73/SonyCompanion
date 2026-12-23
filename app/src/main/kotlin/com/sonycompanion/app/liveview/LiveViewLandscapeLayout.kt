@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonycompanion.app.AlphaButton
+import com.sonycompanion.app.AlphaIconButton
 import com.sonycompanion.app.JetBrainsMonoFamily
 import com.sonycompanion.app.LiveViewFrameBitmap
 import com.sonycompanion.app.LiveViewUiState
@@ -64,6 +66,7 @@ internal fun LandscapeLiveViewLayout(
     onToggleMovieRec: () -> Unit,
     onTapToFocus: (normalizedX: Float, normalizedY: Float) -> Unit,
     onHalfPressFocus: () -> Unit,
+    onOpenSetupGuide: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -191,13 +194,26 @@ internal fun LandscapeLiveViewLayout(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!isConnected) {
-                Text(
-                    text = "LIVE VIEW",
-                    color = SonyAlphaPalette.AlphaOrange,
-                    fontSize = 11.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "LIVE VIEW",
+                        color = SonyAlphaPalette.AlphaOrange,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    AlphaIconButton(
+                        icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                        contentDescription = "App Guide",
+                        onClick = onOpenSetupGuide,
+                        tint = SonyAlphaPalette.TextMuted,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -205,7 +221,11 @@ internal fun LandscapeLiveViewLayout(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        text = state.statusText,
+                        text = if (state.errorText != null) {
+                            "Tap Wi-Fi or USB-C below to reconnect."
+                        } else {
+                            state.statusText
+                        },
                         color = SonyAlphaPalette.TextMuted,
                         fontSize = 11.sp,
                     )
@@ -242,10 +262,22 @@ internal fun LandscapeLiveViewLayout(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    DisconnectIconButton(
-                        onClick = onDisconnect,
-                        sizeDp = 30,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AlphaIconButton(
+                            icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = "App Guide",
+                            onClick = onOpenSetupGuide,
+                            tint = SonyAlphaPalette.TextMuted,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        DisconnectIconButton(
+                            onClick = onDisconnect,
+                            sizeDp = 30,
+                        )
+                    }
                 }
 
                 // Mode switcher (only when camera permits software Still/Movie switching)

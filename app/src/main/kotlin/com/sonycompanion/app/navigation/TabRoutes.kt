@@ -220,6 +220,7 @@ internal fun SettingsTabRoute(
             onWakeWifiViaBle = vm.connectionController::wakeAndJoinWifiViaBluetooth,
             onClearSshKnownHosts = vm.diagnosticsController::clearSshKnownHosts,
             onResetActiveSessions = vm.diagnosticsController::resetActiveCameraSessions,
+            onCancelActiveProbe = vm.diagnosticsController::cancelActiveProbe,
             onBuildDiagnosticsReport = vm.diagnosticsController::buildDiagnosticsReport,
             onClearDiagnostics = vm.diagnosticsController::clearDiagnosticsLogs,
             onClearThumbnailCache = vm.diagnosticsController::clearThumbnailCache,
