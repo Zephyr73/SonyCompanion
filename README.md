@@ -73,6 +73,6 @@ SonyCompanion is free, open-source, and has zero ads or tracking. If it helps yo
 
 ## Forking & License
 
-This project is licensed under the [Apache License 2.0](LICENSE). You are free to clone, modify, and maintain personal forks for your own camera workflow.
+This project is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE). You are free to clone, fork, and modify it for your own workflow; any distributed modifications must preserve attribution and remain licensed under GPL-3.0.
 
 *Note: AI coding assistants were used to help write and iterate on this codebase.*

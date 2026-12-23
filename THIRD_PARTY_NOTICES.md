@@ -1,6 +1,6 @@
 # Third-Party Open Source Notices
 
-**SonyCompanion** is licensed under the [Apache License 2.0](LICENSE).
+**SonyCompanion** is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).
 It incorporates the following open-source libraries, all free of proprietary Play Services or telemetry SDKs:
 
 ## Runtime Libraries
@@ -16,3 +16,7 @@ It incorporates the following open-source libraries, all free of proprietary Pla
 - **Robolectric** — MIT License (Robolectric contributors)
 - **AndroidX Test (`test:core-ktx`), Room Testing (`room-testing`), Compose UI Test (`ui-test-junit4`, `ui-test-manifest`)** — Apache License 2.0 (Google LLC / AOSP)
 - **LeakCanary** (debug builds only) — Apache License 2.0 (Square, Inc.)
+
+## Bundled Fonts
+- **Inter** — SIL Open Font License 1.1 (Rasmus Andersson)
+- **JetBrains Mono** — SIL Open Font License 1.1 (JetBrains s.r.o.)
