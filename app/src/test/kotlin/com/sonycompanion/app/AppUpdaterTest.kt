@@ -72,6 +72,44 @@ class AppUpdaterTest {
             "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.16/SonyCompanion-v0.1.16.apk.sha256",
             info.sha256Url,
         )
+        assertEquals(
+            "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.16",
+            info.releaseUrl,
+        )
+    }
+
+    @Test
+    fun `parseReleaseJson uses trusted html_url and falls back when untrusted`() {
+        val trustedJson = """
+            {
+              "tag_name": "v0.1.58",
+              "html_url": "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.58",
+              "assets": [
+                {
+                  "name": "SonyCompanion-v0.1.58.apk",
+                  "size": 1000,
+                  "browser_download_url": "https://github.com/Zephyr73/SonyCompanion/releases/download/v0.1.58/SonyCompanion-v0.1.58.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.58",
+            AppUpdater.parseReleaseJson(trustedJson, "Zephyr73/SonyCompanion").releaseUrl,
+        )
+
+        val untrustedJson = trustedJson.replace(
+            "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.58",
+            "https://evil.example.com/fake-release",
+        )
+        assertEquals(
+            "https://github.com/Zephyr73/SonyCompanion/releases/tag/v0.1.58",
+            AppUpdater.parseReleaseJson(untrustedJson, "Zephyr73/SonyCompanion").releaseUrl,
+        )
+        assertEquals(
+            "https://github.com/Zephyr73/SonyCompanion/blob/main/CHANGELOG.md",
+            AppUpdater.buildFullChangelogUrl("Zephyr73/SonyCompanion"),
+        )
     }
 
     @Test

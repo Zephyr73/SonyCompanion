@@ -31,6 +31,7 @@ import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
@@ -42,6 +43,7 @@ data class ReleaseInfo(
     val apkSizeBytes: Long = -1L,
     val releaseNotes: String = "",
     val sha256Url: String? = null,
+    val releaseUrl: String = "",
 )
 
 sealed interface ApkInstallCompatibility {
@@ -105,19 +107,24 @@ object AppUpdater {
                     error("GitHub API returned HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                parseReleaseJson(body)
+                parseReleaseJson(body, repoSlug)
             } finally {
                 conn.disconnect()
             }
         }
     }
 
-    internal fun parseReleaseJson(body: String): ReleaseInfo {
+    internal fun parseReleaseJson(
+        body: String,
+        repoSlug: String = BuildConfig.GITHUB_OWNER_REPO,
+    ): ReleaseInfo {
         val root = Json.parseToJsonElement(body).jsonObject
         val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (tag.isEmpty()) error("Release tag missing")
         val version = tag.removePrefix("v").removePrefix("V")
         val releaseNotes = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val rawHtmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val releaseUrl = rawHtmlUrl.takeIf { isTrustedGithubUrl(it) } ?: buildReleaseTagUrl(tag, repoSlug)
 
         val assets = root["assets"]?.jsonArray ?: error("No release assets found")
         var apkName: String? = null
@@ -147,7 +154,25 @@ object AppUpdater {
             apkSizeBytes = apkSize,
             releaseNotes = releaseNotes,
             sha256Url = sha256Url,
+            releaseUrl = releaseUrl,
         )
+    }
+
+    fun buildReleaseTagUrl(
+        tagName: String,
+        repoSlug: String = BuildConfig.GITHUB_OWNER_REPO,
+    ): String {
+        val encodedTag = URLEncoder.encode(tagName.trim(), Charsets.UTF_8.name())
+        return "https://github.com/$repoSlug/releases/tag/$encodedTag"
+    }
+
+    fun buildFullChangelogUrl(repoSlug: String = BuildConfig.GITHUB_OWNER_REPO): String =
+        "https://github.com/$repoSlug/blob/main/CHANGELOG.md"
+
+    fun buildOpenUrlIntent(url: String): Intent? {
+        if (!isTrustedGithubUrl(url)) return null
+        return Intent(Intent.ACTION_VIEW, url.toUri())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun isNewerVersion(remote: String, current: String): Boolean {

@@ -1,7 +1,9 @@
 package com.sonycompanion.app
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import androidx.core.net.toUri
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.sonycompanion.app.ui.rememberPermissionFlow
@@ -54,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonycompanion.app.di.SafTextIo
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.app.settings.DiagnosticsActions
+import com.sonycompanion.app.settings.ReleaseChangelogDialog
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.SonyBleScanner
 import com.sonycompanion.core.model.DiagEntry
@@ -63,6 +66,8 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+private const val KOFI_SUPPORT_URL = "https://ko-fi.com/tasrif"
 
 private val EmptyDiagEntriesFlow: StateFlow<ImmutableList<DiagEntry>> = MutableStateFlow(persistentListOf())
 
@@ -96,6 +101,7 @@ fun SettingsAndDiagnosticsScreen(
     val scope = rememberCoroutineScope()
     var inAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showForgetConfirm by rememberSaveable { mutableStateOf(false) }
+    var showReleaseChangelog by rememberSaveable { mutableStateOf(false) }
     var pendingBlePermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val bleConnectPermissions = remember {
@@ -349,19 +355,6 @@ fun SettingsAndDiagnosticsScreen(
                         AlphaProgressBar(progress = progress)
                     }
                     val release = updateState.availableRelease
-                    if (release != null && release.releaseNotes.isNotBlank()) {
-                        Text(
-                            text = release.releaseNotes,
-                            fontSize = 12.sp,
-                            fontFamily = InterFontFamily,
-                            color = SonyAlphaPalette.TextSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(SonyAlphaPalette.PanelDark)
-                                .border(1.dp, SonyAlphaPalette.SubtleDivider)
-                                .padding(10.dp),
-                        )
-                    }
                     if (!updateState.signatureMismatchHint.isNullOrBlank()) {
                         Column(
                             modifier = Modifier
@@ -415,6 +408,10 @@ fun SettingsAndDiagnosticsScreen(
                             onClick = onCheckForUpdates,
                         )
                         if (release != null) {
+                            AlphaButton(
+                                text = "Show Changelog",
+                                onClick = { showReleaseChangelog = true },
+                            )
                             val installLabel = when {
                                 updateState.isDownloading -> "Downloading…"
                                 updateState.downloadedApkPath != null -> "Install ${release.tagName}"
@@ -455,8 +452,35 @@ fun SettingsAndDiagnosticsScreen(
                     onClick = onOpenSetupGuide,
                 )
                 AlphaDivider()
+
+                SettingsNavRow(
+                    title = "Support on Ko-fi",
+                    subtitle = "Optional tip via ko-fi.com/tasrif",
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, KOFI_SUPPORT_URL.toUri())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { diagnosticsActions.onShowBanner("No browser app available to open Ko-fi.") }
+                    },
+                )
+                AlphaDivider()
             }
         }
+    }
+
+    val availableRelease = updateState.availableRelease
+    if (showReleaseChangelog && availableRelease != null) {
+        ReleaseChangelogDialog(
+            release = availableRelease,
+            onDismiss = { showReleaseChangelog = false },
+            onOpenUrl = { url ->
+                val intent = AppUpdater.buildOpenUrlIntent(url)
+                if (intent != null) {
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { diagnosticsActions.onShowBanner("No browser app available to open GitHub.") }
+                }
+            },
+        )
     }
 
     if (showForgetConfirm) {

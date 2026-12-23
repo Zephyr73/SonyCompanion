@@ -41,7 +41,7 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 | Modify Color Palette / Tone Curve | `SonyColorMath.kt`, `SonyLookColorPreview.kt` | `SonyLookColorSimulatorTest` |
 | Modify JSON Backup / SAF I/O | `SonyCompanionDatabase.kt` (`PresetBackupCodec`), `di/SafTextIo.kt`, `SettingsScreen.kt` | `PresetBackupCodecTest`, `SonyCompanionDatabaseMigrationTest` |
 | Modify Root Nav / Refresh Rate / Permissions | `MainActivity.kt`, `navigation/SonyCompanionRoot.kt`, `navigation/RootNavigationChrome.kt`, `navigation/TabRoutes.kt`, `ui/PermissionRequester.kt` | `ComposeUiSmokeTest`, `:app:lintDebug` |
-| Modify QR Scanner / In-App Updater | `qr/QrScannerDialog.kt`, `SonyQrParser.kt`, `AppUpdater.kt`, `UpdateController.kt`, `UpdateInstallReceiver.kt` | `QrScannerDecoderTest`, `SonyQrParserTest`, `AppUpdaterTest` |
+| Modify QR Scanner / In-App Updater | `qr/QrScannerDialog.kt`, `SonyQrParser.kt`, `AppUpdater.kt`, `UpdateController.kt`, `UpdateInstallReceiver.kt`, `settings/ReleaseChangelogDialog.kt`, `settings/ReleaseNotesFormatter.kt` | `QrScannerDecoderTest`, `SonyQrParserTest`, `AppUpdaterTest`, `ReleaseNotesFormatterTest` |
 | Update Diagnostics / Redaction / Probes | `DiagnosticsModels.kt`, `DiagnosticsRecorder.kt`, `DiagnosticsController.kt`, `CameraSessionHost.kt` (`SshKnownHostsStore`), `settings/AdvancedDiagnosticsView.kt`, `settings/DiagnosticsComponents.kt`, `SettingsScreen.kt` | `DiagnosticsRecorderTest`, `ComposeUiSmokeTest` |
 | Update App UI Theme / Icons / Logo | `SonyCompanionTheme.kt`, `AlphaComponents.kt`, `ui/SonyIcons.kt`, `res/drawable/ic_sony_alpha.xml`, `res/font/` | `:app:lintDebug`, `:app:assembleDebug` |
 
@@ -59,7 +59,7 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
   - `media/` — `MediaBitmapStore.kt` (off-main-thread sampled JPEG decoding + bounded RAM LRU).
   - `navigation/` — `SonyCompanionRoot.kt` (5-tab root with adaptive landscape navigation rail on `Live`), `RootNavigationChrome.kt`, `TabRoutes.kt`.
   - `qr/` — `QrScannerDialog.kt` (pure-FOSS CameraX + ZXing QR scanner).
-  - `settings/` — `AdvancedDiagnosticsView.kt`, `DiagnosticsComponents.kt`, `CameraSetupGuideDialog.kt`.
+  - `settings/` — `AdvancedDiagnosticsView.kt`, `DiagnosticsComponents.kt`, `CameraSetupGuideDialog.kt`, `ReleaseChangelogDialog.kt`, `ReleaseNotesFormatter.kt`.
   - `transfer/` — `MediaViewerOverlay.kt`, `TransferDialogs.kt`, `TransferFastScrollbar.kt`, `TransferToolbar.kt`.
   - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography), `ConnectionModals.kt` (`CameraConnectionRequiredModal`), `PermissionRequester.kt` (`rememberPermissionFlow`).
   - `AlphaComponents.kt` — Shared Sony Alpha OLED flat UI primitives.
