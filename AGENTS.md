@@ -33,7 +33,7 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
 | Task | Primary Files | Verify With |
 | :--- | :--- | :--- |
 | Add/edit Live View HUD control | `SonyRemotePropCodec.kt`, `LiveViewController.kt`, `LiveViewComponents.kt`, `LiveViewPortraitLayout.kt`, `LiveViewLandscapeLayout.kt` | `SonyRemotePropCodecTest`, `SonyRemoteSessionTest` |
-| Change Transfer grid/grouping/thumbs | `TransferCatalogPipeline.kt`, `TransferController.kt`, `MediaBitmapStore.kt`, `TransferScreen.kt`, `transfer/TransferFastScrollbar.kt` | `TransferCatalogPipelineTest`, `TransferControllerTest` |
+| Change Transfer grid/grouping/thumbs | `TransferCatalogPipeline.kt`, `TransferController.kt`, `MediaBitmapStore.kt`, `TransferScreen.kt`, `transfer/TransferToolbar.kt`, `transfer/TransferFastScrollbar.kt` | `TransferCatalogPipelineTest`, `TransferControllerTest`, `TransferToolbarTest` |
 | Modify BLE GATT / GPS / Wi-Fi wake | `SonyBleConnector.kt`, `SonyBleWifiWakeController.kt`, `SonyBleLocationChannel.kt`, `BleGattQueue.kt`, `BleCredentialParser.kt`, `SonyBleScanner.kt`, `SonyGpsPayloadEncoder.kt`, `LocationSyncService.kt` | `SonyBleProtocolTest`, `SonyGpsPayloadEncoderTest` |
 | Modify Wi-Fi PTP/IP or USB PTP | `PtpIpSession.kt`, `PtpIpDiscovery.kt`, `UsbPtpSession.kt`, `MediaSessionActor.kt`, `MediaCatalogScanner.kt`, `SonyRemoteSession.kt` | `MediaSessionActorLifecycleTest`, `MediaSessionActorSchedulerTest`, `PtpIpDiscoveryTest`, `PtpIpSessionTest` |
 | Modify Creative Looks / WB | `SonyCreativeLookApplier.kt`, `SonyWhiteBalanceApplier.kt`, `LooksController.kt`, `LooksScreen.kt`, `looks/LooksToolbar.kt` | `SonyCreativeLookApplierTest`, `LooksControllerTest`, `ComposeUiSmokeTest` |
@@ -60,7 +60,7 @@ To keep context focused, deep engineering references live under [`docs/`](docs/)
   - `navigation/` — `SonyCompanionRoot.kt` (5-tab root with adaptive landscape navigation rail on `Live`), `RootNavigationChrome.kt`, `TabRoutes.kt`.
   - `qr/` — `QrScannerDialog.kt` (pure-FOSS CameraX + ZXing QR scanner).
   - `settings/` — `AdvancedDiagnosticsView.kt`, `DiagnosticsComponents.kt`, `CameraSetupGuideDialog.kt`.
-  - `transfer/` — `MediaViewerOverlay.kt`, `TransferDialogs.kt`, `TransferFastScrollbar.kt`.
+  - `transfer/` — `MediaViewerOverlay.kt`, `TransferDialogs.kt`, `TransferFastScrollbar.kt`, `TransferToolbar.kt`.
   - `ui/` — `SonyIcons.kt` (custom 24dp camera-native vector iconography), `ConnectionModals.kt` (`CameraConnectionRequiredModal`), `PermissionRequester.kt` (`rememberPermissionFlow`).
   - `AlphaComponents.kt` — Shared Sony Alpha OLED flat UI primitives.
   - `SonyColorMath.kt` / `SonyLookColorPreview.kt` — Linear-light + OKLCH color simulation, 10-swatch strips, and aligned tone curve graph.

@@ -1,0 +1,36 @@
+name: Feature Request
+description: Suggest a new feature or workflow improvement for SonyCompanion.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: camera_models
+    attributes:
+      label: Target Camera Model(s)
+      placeholder: e.g., ILCE-6700, all Alpha bodies
+    validations:
+      required: false
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary / Problem Solved
+      description: What workflow problem are you trying to solve?
+      placeholder: Describe the feature and why it would be useful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_behavior
+    attributes:
+      label: Proposed Behavior
+      description: How should this work in the app (tab, controls, camera behavior)?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: scope_check
+    attributes:
+      label: Project Scope Check
+      options:
+        - label: This feature fits SonyCompanion's local-first, zero-cloud, pure-FOSS philosophy (no accounts, Play Services, Firebase, or telemetry).
+          required: true

@@ -1,0 +1,82 @@
+name: Bug Report
+description: Report a bug, crash, or camera compatibility issue in SonyCompanion.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please include your camera details and connection mode so we can reproduce accurately.
+        If attaching logs, keep **Redact sensitive data** enabled in **Settings → Advanced Diagnostics → Export**.
+
+  - type: input
+    id: camera_model
+    attributes:
+      label: Camera Model
+      placeholder: e.g., ILCE-6700 (α6700), ZV-E10, A7 IV
+    validations:
+      required: true
+
+  - type: input
+    id: camera_firmware
+    attributes:
+      label: Camera Firmware Version
+      placeholder: e.g., 1.03, 2.00
+    validations:
+      required: false
+
+  - type: input
+    id: android_device
+    attributes:
+      label: Phone Model & Android Version
+      placeholder: e.g., Pixel 8 / Android 15 (API 35)
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: SonyCompanion Version
+      placeholder: e.g., v0.1.58 (Release or Debug)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection_method
+    attributes:
+      label: Connection Method
+      options:
+        - Bluetooth / GPS
+        - Wi-Fi Direct (Camera Hotspot)
+        - Shared Wi-Fi / Phone Hotspot
+        - USB-C OTG
+        - Offline / UI Only
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Connect via ...
+        2. Open ...
+        3. Tap ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      placeholder: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Diagnostic Logs (Optional)
+      description: Paste relevant lines from **Settings → Advanced Diagnostics → Export** (with **Redact sensitive data** enabled).
+      render: text
+    validations:
+      required: false

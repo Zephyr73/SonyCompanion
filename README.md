@@ -16,7 +16,8 @@ An open-source, zero-cloud Android companion app for Sony Alpha, ZV, Cinema Line
 - **Creative Looks & Picture Profiles Studio**: Store, edit, favorite, filter, preview (10-swatch ColorChecker-inspired **linear-light + OKLCH** simulator with live tone-curve graph), import/export v4 JSON backups, and apply both **Creative Looks** (`FL`, `IN`, `SH`, `VV`, `VV2`, `PT`, `NT`, `ST`, `BW`, `SE`, custom slots) and **Picture Profiles** (`PP1`–`PP11`, `PPLUT1`–`PPLUT4`, 25 customizable sub-parameters, User LUT `1–16`) plus full White Balance modes (`AWB`, presets, `Kelvin`, `0.5`-step `A-B` / `0.25`-step `G-M` shifts). Includes live camera readiness checks, actionable blocker modals, and one-tap `Undo` / `Reset`.
 - **Pure-FOSS QR Scanning & Auto-Discovery**: Scan Sony `W01:` / `WIFI:` QR codes locally using **CameraX + ZXing** (zero Google Play Services, Firebase, or telemetry SDKs) or auto-discover the camera on Shared Wi-Fi / phone hotspots.
 - **Developer Advanced Diagnostics**: Channel-scoped telemetry (`All`, `BLE`, `USB`, `Wi-Fi / PTP`), Build/Device/Runtime overview, in-place BLE scanning & bonded device inspection, Wi-Fi host discovery, USB/Wi-Fi readiness & `0x9209` property dumps, SSH TOFU `known_hosts` management, severity/search event filtering, and privacy-redacted report exports.
-- **Verified In-App Updates**: Check GitHub Releases in **Settings → App & Updates**, verify `.apk.sha256` checksums and signing certificates, and install via Android `PackageInstaller`.
+- **Verified In-App Updates**: Check GitHub Releases in **Settings → App & Tools**, verify `.apk.sha256` checksums and signing certificates, and install via Android `PackageInstaller`.
+- **In-App Help & Camera Guide**: Tap **`?`** in the top bar of any tab (or open **Settings → App & Camera Guide**) for a step-by-step setup and workflow walkthrough.
 
 > **Note on Creative Look Recipes:** SonyCompanion intentionally ships with an empty preset list and does not bundle any third-party Creative Look or film-simulation recipes. If you are looking for ready-made Sony film simulation recipes, please visit and support **Vereș Deni-Alex** on his website: [veresdenialex.com](https://www.veresdenialex.com/) ([Sony Film Simulation Blog](https://www.veresdenialex.com/sony-film-simulation-blog) · [Forum](https://www.veresdenialex.com/sony-film-simulations-forum)), and add or import your own presets in the **Looks** tab.
 
@@ -62,6 +63,8 @@ This repository ships comprehensive documentation so contributors, forkers, and 
 - [`docs/UI_AND_CONVENTIONS.md`](docs/UI_AND_CONVENTIONS.md) — Sony Alpha OLED theme, Compose conventions, and verification checklist
 - [`docs/TESTING_AND_DEBUGGING.md`](docs/TESTING_AND_DEBUGGING.md) — JVM/Robolectric/Compose UI tests, JaCoCo coverage, LeakCanary/StrictMode, and Advanced Diagnostics guide
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history and detailed unreleased changes
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching workflow, verification commands, and contributor rules
+- [`SECURITY.md`](SECURITY.md) — Supported versions, private vulnerability reporting, and security design
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — Open-source library attributions
 
 ## Forking & License
