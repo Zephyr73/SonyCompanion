@@ -67,6 +67,10 @@ This repository ships comprehensive documentation so contributors, forkers, and 
 - [`SECURITY.md`](SECURITY.md) — Supported versions, private vulnerability reporting, and security design
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — Open-source library attributions
 
+## Support
+
+SonyCompanion is free, open-source, and has zero ads or tracking. If it helps your camera workflow, you can support ongoing development on [Ko-fi](https://ko-fi.com/tasrif).
+
 ## Forking & License
 
 This project is licensed under the [Apache License 2.0](LICENSE). You are free to clone, modify, and maintain personal forks for your own camera workflow.
