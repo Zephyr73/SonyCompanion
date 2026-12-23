@@ -4,9 +4,9 @@ An open-source, zero-cloud Android companion app for Sony Alpha, ZV, Cinema Line
 
 ## Screenshots
 
-| Connect | Transfer | Looks | Settings |
-| :---: | :---: | :---: | :---: |
-| ![Connect](docs/screenshots/camera.jpg) | ![Transfer](docs/screenshots/transfer.png) | ![Looks](docs/screenshots/looks.png) | ![Settings](docs/screenshots/settings.png) |
+| Connect | Live | Transfer | Looks | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| ![Connect](docs/screenshots/camera.png) | ![Live](docs/screenshots/live.png) | ![Transfer](docs/screenshots/transfer.png) | ![Looks](docs/screenshots/looks.png) | ![Settings](docs/screenshots/settings.png) |
 
 ## Features
 
