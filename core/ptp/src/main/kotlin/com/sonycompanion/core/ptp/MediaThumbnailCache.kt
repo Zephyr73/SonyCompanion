@@ -7,13 +7,15 @@ import java.io.File
  * Two-tier (in-memory LRU + disk cache) thumbnail store keyed by objectHandle + filename + sizeBytes.
  */
 class MediaThumbnailCache private constructor(
-    private val diskDir: File,
+    private val diskDirProvider: () -> File,
 ) {
-    constructor(context: Context) : this(File(context.cacheDir, "media_thumbs").apply { mkdirs() })
+    constructor(context: Context) : this(
+        { File(context.applicationContext.cacheDir, "media_thumbs") },
+    )
 
     internal companion object TestFactory {
         fun forDirectory(dir: File): MediaThumbnailCache =
-            MediaThumbnailCache(dir.apply { mkdirs() })
+            MediaThumbnailCache { dir }
     }
 
     private val memoryLock = Any()
@@ -28,10 +30,16 @@ class MediaThumbnailCache private constructor(
     }
 
     private val diskLock = Any()
+    private var resolvedDiskDir: File? = null
     private var trackedDiskBytes: Long = -1L
 
-    init {
-        diskDir.mkdirs()
+    private fun ensureDiskDirLocked(): File {
+        val existing = resolvedDiskDir
+        if (existing != null) return existing
+        val dir = diskDirProvider()
+        dir.mkdirs()
+        resolvedDiskDir = dir
+        return dir
     }
 
     fun keyFor(item: CameraMediaItem): String {
@@ -45,7 +53,8 @@ class MediaThumbnailCache private constructor(
 
     private fun ensureDiskBytesInitializedLocked(): Long {
         if (trackedDiskBytes < 0L) {
-            trackedDiskBytes = diskDir.listFiles()?.sumOf { it.length() } ?: 0L
+            val dir = ensureDiskDirLocked()
+            trackedDiskBytes = dir.listFiles()?.sumOf { it.length() } ?: 0L
         }
         return trackedDiskBytes
     }
@@ -56,7 +65,8 @@ class MediaThumbnailCache private constructor(
             memoryBytes = 0L
         }
         synchronized(diskLock) {
-            diskDir.listFiles()?.forEach { it.delete() }
+            val dir = ensureDiskDirLocked()
+            dir.listFiles()?.forEach { it.delete() }
             trackedDiskBytes = 0L
         }
     }
@@ -79,8 +89,8 @@ class MediaThumbnailCache private constructor(
         val key = keyFor(item)
         getMemory(key)?.let { return it }
 
-        val file = File(diskDir, "$key.jpg")
         val bytes = synchronized(diskLock) {
+            val file = File(ensureDiskDirLocked(), "$key.jpg")
             if (file.exists() && file.length() > 0L) {
                 runCatching {
                     val now = System.currentTimeMillis()
@@ -106,9 +116,10 @@ class MediaThumbnailCache private constructor(
         putMemory(key, bytes)
         synchronized(diskLock) {
             runCatching {
+                val dir = ensureDiskDirLocked()
                 ensureDiskBytesInitializedLocked()
-                val tmp = File(diskDir, "$key.jpg.tmp")
-                val target = File(diskDir, "$key.jpg")
+                val tmp = File(dir, "$key.jpg.tmp")
+                val target = File(dir, "$key.jpg")
                 val oldLen = if (target.exists()) target.length() else 0L
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(target)) {
@@ -124,7 +135,7 @@ class MediaThumbnailCache private constructor(
     }
 
     private fun pruneDiskIfNeeded() {
-        val files = diskDir.listFiles() ?: return
+        val files = ensureDiskDirLocked().listFiles() ?: return
         var total = files.sumOf { it.length() }
         trackedDiskBytes = total
         if (total <= MAX_DISK_BYTES) return

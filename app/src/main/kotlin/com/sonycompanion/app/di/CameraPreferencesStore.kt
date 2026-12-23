@@ -32,8 +32,10 @@ class AndroidCameraPreferencesStore(
     private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) : CameraPreferencesStore {
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("sony_companion_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences("sony_companion_prefs", Context.MODE_PRIVATE)
+    }
 
     override fun loadConnectionState(): ConnectionUiState = ConnectionUiState(
         savedCameraAddress = prefs.getString(KEY_SAVED_ADDRESS, null),

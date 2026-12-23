@@ -9,6 +9,9 @@ import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
 import com.sonycompanion.core.model.runCatchingCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,6 +27,11 @@ import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
+
+enum class PtpIpTransportMode(val label: String) {
+    DIRECT_PTPIP("Direct PTP/IP (Port 15740)"),
+    SSH_TUNNEL("SSH Tunnel (Port 22 · TOFU)"),
+}
 
 data class WifiPtpConfig(
     val host: String = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
@@ -50,8 +58,15 @@ class PtpIpSession internal constructor(
 
     private val txCounter = AtomicInteger(1)
     private val sessionMutex = Mutex()
+    private val _lastTransportMode = MutableStateFlow<PtpIpTransportMode?>(null)
+    val lastTransportMode: StateFlow<PtpIpTransportMode?> = _lastTransportMode.asStateFlow()
+
     @Volatile
     private var activeConnection: OpenIpConnection? = null
+
+    fun clearLastTransportMode() {
+        _lastTransportMode.value = null
+    }
 
     fun abortActiveSession() {
         runCatching { activeConnection?.close() }
@@ -63,6 +78,7 @@ class PtpIpSession internal constructor(
         val evtSocket: Socket,
         val sshSession: Session? = null,
     ) : AutoCloseable {
+        val usedSsh: Boolean get() = sshSession != null
         val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
         val cmdOut: OutputStream = cmdSocket.getOutputStream()
         @Volatile
@@ -141,7 +157,7 @@ class PtpIpSession internal constructor(
                 DiagChannel.PTP_IP,
                 DiagSeverity.INFO,
                 "MediaOpen",
-                "host=${config.host} ssh=${config.useAccessAuthenSsh} model=${devInfo?.model ?: "?"} remoteTransfer=$supportsRemoteTransfer",
+                "host=${config.host} ssh=${ip.usedSsh} model=${devInfo?.model ?: "?"} remoteTransfer=$supportsRemoteTransfer",
             )
 
             val source: MediaSessionSource = if (supportsRemoteTransfer) {
@@ -187,6 +203,12 @@ class PtpIpSession internal constructor(
                 executeCommand(ip, PtpConstants.OP_GET_DEVICE_INFO).data?.let { PtpObjectParser.parseDeviceInfo(it) }
             }.getOrNull()
             val sdioVersion = negotiateSdioHandshake(ip)
+            diagnosticsSink.record(
+                DiagChannel.PTP_IP,
+                DiagSeverity.INFO,
+                "LiveOpen",
+                "host=${config.host} ssh=${ip.usedSsh} model=${devInfo?.model ?: "?"} sdio=$sdioVersion",
+            )
             val caps = SonyRemoteCapabilities.fromDeviceInfo(
                 transportLabel = "Wi-Fi (${config.host})",
                 devInfo = devInfo,
@@ -470,6 +492,7 @@ class PtpIpSession internal constructor(
             }
             try {
                 session.connect(8_000)
+                _lastTransportMode.value = PtpIpTransportMode.SSH_TUNNEL
                 diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "SSH", "Port 22 tunnel established to ${config.host} (TOFU verified)")
             } catch (e: JSchException) {
                 val msg = e.message.orEmpty()
@@ -487,6 +510,14 @@ class PtpIpSession internal constructor(
             targetPort = session.setPortForwardingL(0, "127.0.0.1", ptpPort)
             targetHost = "127.0.0.1"
             sshSession = session
+        } else {
+            _lastTransportMode.value = PtpIpTransportMode.DIRECT_PTPIP
+            val detail = if (config.useAccessAuthenSsh && !port22Open) {
+                "Direct PTP/IP port $ptpPort on ${config.host} (camera port 22 closed)"
+            } else {
+                "Direct PTP/IP port $ptpPort on ${config.host}"
+            }
+            diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Transport", detail)
         }
 
         val factory = if (sshSession == null && config.socketFactory != null) {

@@ -123,6 +123,7 @@ data class ConnectionUiState(
     val gpsSyncEnabled: Boolean = true,
     val isWakingWifi: Boolean = false,
     val activeWifiSsid: String? = null,
+    val activeWifiTransportLabel: String? = null,
     val wifiStatusText: String = "",
     val isUsbCameraConnected: Boolean = false,
     val usbCameraName: String? = null,

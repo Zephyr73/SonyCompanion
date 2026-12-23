@@ -2,6 +2,7 @@ package com.sonycompanion.core.ptp
 
 import com.sonycompanion.core.model.DiagnosticsSink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
@@ -107,8 +108,11 @@ class PtpIpSessionTest {
             }
             listenerAttached.countDown()
             assertTrue(caps.transportLabel.contains("127.0.0.1"))
+            assertEquals(PtpIpTransportMode.DIRECT_PTPIP, session.lastTransportMode.value)
             assertTrue("Expected PKT_EVENT 0xC203 callback", eventReceived.await(3, TimeUnit.SECONDS))
             assertEquals(PtpConstants.EVENT_SONY_PROPERTY_CHANGED, receivedEventCode.get())
+            session.clearLastTransportMode()
+            assertNull(session.lastTransportMode.value)
         } finally {
             endpoint.close()
             serverThread.join(1_000)

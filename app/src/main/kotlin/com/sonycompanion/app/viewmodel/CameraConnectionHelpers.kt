@@ -1,0 +1,94 @@
+package com.sonycompanion.app.viewmodel
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiNetworkSpecifier
+import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.core.ptp.PtpConstants
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+internal object CameraConnectionHelpers {
+    fun mergeBleHotspotCredentials(
+        current: TransferSettings,
+        ssid: String?,
+        password: String?,
+    ): TransferSettings {
+        val isSharedAuto = current.wifiHostIp.equals("auto", ignoreCase = true) &&
+            current.wifiSsid.isBlank()
+        return if (isSharedAuto) {
+            current
+        } else {
+            current.copy(
+                wifiSsid = ssid ?: current.wifiSsid,
+                wifiPassword = password ?: current.wifiPassword,
+                wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+            )
+        }
+    }
+
+    fun isSupportedSonyCameraName(name: String?): Boolean {
+        val upper = name.orEmpty().uppercase()
+        return upper.startsWith("ILCE-") ||
+            upper.startsWith("ILME-") ||
+            upper.startsWith("ZV-") ||
+            upper.startsWith("DSC-") ||
+            upper.startsWith("NEX-") ||
+            upper.startsWith("SLT-") ||
+            upper.contains("SONY")
+    }
+
+    suspend fun requestWifiDirectNetwork(
+        context: Context,
+        ssid: String,
+        password: String,
+        onRegisterCallback: (ConnectivityManager.NetworkCallback) -> Unit,
+        onNetworkAvailable: (Network) -> Unit,
+        onNetworkLost: (Network) -> Unit,
+        onClearCallback: (ConnectivityManager.NetworkCallback) -> Unit,
+    ): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val specifier = WifiNetworkSpecifier.Builder()
+            .setSsid(ssid)
+            .apply { if (password.isNotEmpty()) setWpa2Passphrase(password) }
+            .build()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifier)
+            .build()
+
+        return withTimeoutOrNull(WIFI_DIRECT_JOIN_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (cont.isActive) {
+                            onNetworkAvailable(network)
+                            cont.resume(network)
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        onNetworkLost(network)
+                    }
+
+                    override fun onUnavailable() {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                onRegisterCallback(callback)
+                cm.requestNetwork(request, callback)
+                cont.invokeOnCancellation {
+                    onClearCallback(callback)
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                }
+            }
+        }
+    }
+
+    private const val WIFI_DIRECT_JOIN_TIMEOUT_MS = 20_000L
+}

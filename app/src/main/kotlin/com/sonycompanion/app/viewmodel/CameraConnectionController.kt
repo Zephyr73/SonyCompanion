@@ -12,9 +12,6 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.wifi.WifiNetworkSpecifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.sonycompanion.app.AppPermissions
@@ -35,11 +32,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import kotlin.coroutines.resume
 
 /**
  * Owns camera link state and lifecycle across BLE pairing/GPS, Wi-Fi Direct/Shared Wi-Fi,
@@ -48,7 +43,7 @@ import kotlin.coroutines.resume
 internal class CameraConnectionController(
     private val host: CameraSessionHost,
 ) {
-    private val sshKnownHostsFile = File(host.app.filesDir, "ssh_known_hosts")
+    private val sshKnownHostsFile: File by lazy { SshKnownHostsStore.file(host.app) }
 
     private val usbRequestLock = Any()
     private val pendingUsbRequests = mutableMapOf<String, Pair<(() -> Unit)?, (() -> Unit)?>>()
@@ -160,6 +155,13 @@ internal class CameraConnectionController(
                 }
         }
 
+        // Observe actual PTP/IP transport mode (SSH Port 22 vs Direct Port 15740) for Connect/Diagnostics UI.
+        host.scope.launch {
+            host.ptpIpSession.lastTransportMode.collect { mode ->
+                _connection.update { it.copy(activeWifiTransportLabel = mode?.label) }
+            }
+        }
+
         // Load SharedPreferences and inspect bonded/USB hardware off the Main thread.
         host.scope.launch {
             val loaded = withContext(host.dispatchers.io) { host.preferencesStore.loadConnectionState() }
@@ -234,13 +236,14 @@ internal class CameraConnectionController(
             _connection.update { it.copy(wifiStatusText = "Turning off camera Wi-Fi…") }
             val completed = withTimeoutOrNull(2_000L) {
                 if (network != null) {
+                    val knownHosts = withContext(host.dispatchers.io) { sshKnownHostsFile }
                     val cfg = WifiPtpConfig(
                         host = targetHost,
                         useAccessAuthenSsh = settings.useAccessAuthenSsh,
                         sshUsername = settings.sshUsername.trim(),
                         sshPassword = settings.sshPassword,
                         socketFactory = network.socketFactory,
-                        knownHostsFile = sshKnownHostsFile,
+                        knownHostsFile = knownHosts,
                     )
                     runCatchingCancellable { host.ptpIpSession.turnOffCameraWifi(cfg) }
                 }
@@ -299,8 +302,11 @@ internal class CameraConnectionController(
             AppPermissions.hasBleConnectPermission(host.app) &&
             host.bleConnector.state.value.connectedAddress == null
         ) {
-            val btAdapter = (host.app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-            if (btAdapter?.isEnabled == true) {
+            val isBtEnabled = withContext(host.dispatchers.io) {
+                val btAdapter = (host.app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+                btAdapter?.isEnabled == true
+            }
+            if (isBtEnabled) {
                 host.bleConnector.connectByAddress(known.first, known.second, autoConnect = true)
                 LocationSyncService.start(host.app, known.first, known.second, _connection.value.gpsSyncEnabled)
             }
@@ -540,68 +546,43 @@ internal class CameraConnectionController(
             }
         }
 
+        val knownHosts = withContext(host.dispatchers.io) { sshKnownHostsFile }
         return WifiPtpConfig(
             host = resolvedHost,
             useAccessAuthenSsh = currentSettings.useAccessAuthenSsh,
             sshUsername = currentSettings.sshUsername.trim(),
             sshPassword = currentSettings.sshPassword,
             socketFactory = network?.socketFactory,
-            knownHostsFile = sshKnownHostsFile,
+            knownHostsFile = knownHosts,
         )
     }
 
     private suspend fun requestWifiDirectNetwork(ssid: String, password: String): Network? {
         releaseWifiNetwork()
-        val cm = host.app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val specifier = WifiNetworkSpecifier.Builder()
-            .setSsid(ssid)
-            .apply { if (password.isNotEmpty()) setWpa2Passphrase(password) }
-            .build()
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(specifier)
-            .build()
-
-        return withTimeoutOrNull(20_000L) {
-            suspendCancellableCoroutine { cont ->
-                val callback = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
-                        if (cont.isActive) {
-                            synchronized(wifiStateLock) {
-                                _activeWifiNetwork = network
-                            }
-                            cont.resume(network)
-                        }
-                    }
-
-                    override fun onLost(network: Network) {
-                        host.scope.launch {
-                            if (_activeWifiNetwork === network) {
-                                host.stopAllCameraConnections()
-                            }
-                        }
-                    }
-
-                    override fun onUnavailable() {
-                        if (cont.isActive) cont.resume(null)
-                    }
+        return CameraConnectionHelpers.requestWifiDirectNetwork(
+            context = host.app,
+            ssid = ssid,
+            password = password,
+            onRegisterCallback = { callback ->
+                synchronized(wifiStateLock) { activeWifiCallback = callback }
+            },
+            onNetworkAvailable = { network ->
+                synchronized(wifiStateLock) { _activeWifiNetwork = network }
+            },
+            onNetworkLost = { network ->
+                host.scope.launch {
+                    if (_activeWifiNetwork === network) host.stopAllCameraConnections()
                 }
+            },
+            onClearCallback = { callback ->
                 synchronized(wifiStateLock) {
-                    activeWifiCallback = callback
-                }
-                cm.requestNetwork(request, callback)
-                cont.invokeOnCancellation {
-                    synchronized(wifiStateLock) {
-                        if (activeWifiCallback === callback) {
-                            activeWifiCallback = null
-                            _activeWifiNetwork = null
-                        }
+                    if (activeWifiCallback === callback) {
+                        activeWifiCallback = null
+                        _activeWifiNetwork = null
                     }
-                    runCatching { cm.unregisterNetworkCallback(callback) }
                 }
-            }
-        }
+            },
+        )
     }
 
     fun releaseWifiNetwork() {
@@ -615,7 +596,14 @@ internal class CameraConnectionController(
             cb
         }
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
-        _connection.update { it.copy(activeWifiSsid = null) }
+        host.ptpIpSession.clearLastTransportMode()
+        _connection.update {
+            it.copy(
+                activeWifiSsid = null,
+                activeWifiTransportLabel = null,
+                wifiStatusText = if (it.isWakingWifi) it.wifiStatusText else "",
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -667,29 +655,9 @@ internal class CameraConnectionController(
             current: TransferSettings,
             ssid: String?,
             password: String?,
-        ): TransferSettings {
-            val isSharedAuto = current.wifiHostIp.equals("auto", ignoreCase = true) &&
-                current.wifiSsid.isBlank()
-            return if (isSharedAuto) {
-                current
-            } else {
-                current.copy(
-                    wifiSsid = ssid ?: current.wifiSsid,
-                    wifiPassword = password ?: current.wifiPassword,
-                    wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
-                )
-            }
-        }
+        ): TransferSettings = CameraConnectionHelpers.mergeBleHotspotCredentials(current, ssid, password)
 
-        internal fun isSupportedSonyCameraName(name: String?): Boolean {
-            val upper = name.orEmpty().uppercase()
-            return upper.startsWith("ILCE-") ||
-                upper.startsWith("ILME-") ||
-                upper.startsWith("ZV-") ||
-                upper.startsWith("DSC-") ||
-                upper.startsWith("NEX-") ||
-                upper.startsWith("SLT-") ||
-                upper.contains("SONY")
-        }
+        internal fun isSupportedSonyCameraName(name: String?): Boolean =
+            CameraConnectionHelpers.isSupportedSonyCameraName(name)
     }
 }

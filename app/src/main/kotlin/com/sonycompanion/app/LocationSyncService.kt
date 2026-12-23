@@ -15,6 +15,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.sonycompanion.core.model.AppDispatchers
@@ -40,6 +41,9 @@ class LocationSyncService : Service() {
     private var gpsEnabled = true
     private var isLocationRegistered = false
     private var locationManager: LocationManager? = null
+    private var lastNotificationText: String? = null
+    private var lastNotificationElapsedMs: Long = 0L
+    private var pendingNotifyJob: Job? = null
 
     private val locationListener = LocationListener { loc ->
         lastLocation = loc
@@ -61,6 +65,9 @@ class LocationSyncService : Service() {
         }
         if (intent?.action == ACTION_STOP) {
             stopLocationUpdates()
+            pendingNotifyJob?.cancel()
+            pendingNotifyJob = null
+            lastNotificationText = null
             connector.disconnect()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -69,7 +76,7 @@ class LocationSyncService : Service() {
 
         if (intent?.action == ACTION_SET_GPS_ENABLED) {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
-            startForegroundCompat(buildNotification(connector.state.value.statusMessage))
+            startForegroundCompat(connector.state.value.statusMessage)
             if (gpsEnabled && hasLocationPermission()) {
                 startLocationUpdates()
                 ensurePeriodicJobRunning()
@@ -89,7 +96,7 @@ class LocationSyncService : Service() {
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
         }
 
-        if (!startForegroundCompat(buildNotification("Connecting to $cameraName…"))) {
+        if (!startForegroundCompat("Connecting to $cameraName…")) {
             stopLocationUpdates()
             stopSelf()
             return START_NOT_STICKY
@@ -173,13 +180,34 @@ class LocationSyncService : Service() {
                 "Sending GPS to $camLabel…"
             else -> bleState.statusMessage
         }
+        if (text == lastNotificationText) return
+        val elapsed = SystemClock.elapsedRealtime() - lastNotificationElapsedMs
+        if (elapsed >= MIN_NOTIFY_INTERVAL_MS) {
+            pendingNotifyJob?.cancel()
+            pendingNotifyJob = null
+            postNotification(text)
+        } else {
+            pendingNotifyJob?.cancel()
+            val waitMs = (MIN_NOTIFY_INTERVAL_MS - elapsed).coerceAtLeast(1L)
+            pendingNotifyJob = scope.launch {
+                delay(waitMs)
+                if (text != lastNotificationText) {
+                    postNotification(text)
+                }
+            }
+        }
+    }
+
+    private fun postNotification(text: String) {
+        lastNotificationText = text
+        lastNotificationElapsedMs = SystemClock.elapsedRealtime()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
     private fun hasLocationPermission(): Boolean = AppPermissions.hasAnyLocationPermission(this)
 
-    private fun startForegroundCompat(notification: Notification): Boolean {
+    private fun startForegroundCompat(contentText: String): Boolean {
         val hasBlePerm = AppPermissions.hasBleConnectPermission(this)
         val hasLocPerm = gpsEnabled && hasLocationPermission()
         var serviceType = 0
@@ -192,7 +220,9 @@ class LocationSyncService : Service() {
         if (serviceType == 0) {
             return false
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(contentText), serviceType)
+        lastNotificationText = contentText
+        lastNotificationElapsedMs = SystemClock.elapsedRealtime()
         return true
     }
 
@@ -299,6 +329,9 @@ class LocationSyncService : Service() {
 
     override fun onDestroy() {
         stopLocationUpdates()
+        pendingNotifyJob?.cancel()
+        pendingNotifyJob = null
+        lastNotificationText = null
         scope.cancel()
         super.onDestroy()
     }
@@ -312,6 +345,7 @@ class LocationSyncService : Service() {
         private const val LOCATION_MIN_INTERVAL_MS = 5_000L
         private const val LOCATION_MIN_DISTANCE_M = 5f
         private const val PERIODIC_KEEPALIVE_MS = 15_000L
+        private const val MIN_NOTIFY_INTERVAL_MS = 400L
         const val ACTION_START = "com.sonycompanion.app.action.START_GPS"
         const val ACTION_STOP = "com.sonycompanion.app.action.STOP_GPS"
         const val ACTION_SET_GPS_ENABLED = "com.sonycompanion.app.action.SET_GPS_ENABLED"

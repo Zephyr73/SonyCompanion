@@ -51,4 +51,13 @@ class MediaThumbnailCacheTest {
         val k2 = cache.keyFor(item(1, "DSC00002.JPG"))
         assertNotEquals(k1, k2)
     }
+
+    @Test
+    fun `constructor defers disk directory creation until first disk operation`() {
+        val lazyDir = java.io.File(tempFolder.root, "lazy_thumbs")
+        val cache = MediaThumbnailCache.forDirectory(lazyDir)
+        assertEquals(false, lazyDir.exists())
+        assertEquals(0L, cache.totalDiskBytes())
+        assertEquals(true, lazyDir.exists())
+    }
 }

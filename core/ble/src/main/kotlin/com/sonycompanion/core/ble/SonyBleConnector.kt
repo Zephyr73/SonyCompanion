@@ -81,8 +81,10 @@ class SonyBleConnector(
     private val dispatchers: AppDispatchers = AppDispatchers.default(),
 ) {
 
-    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-    private val adapter = bluetoothManager?.adapter
+    private val bluetoothManager: BluetoothManager? by lazy {
+        context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    }
+    private val adapter by lazy { bluetoothManager?.adapter }
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val gattQueue = BleGattQueue()
     private val gattLifecycleLock = Any()
@@ -98,8 +100,10 @@ class SonyBleConnector(
     @Volatile
     private var bondConfirmedForSession = false
     private val sessionLogLines = mutableListOf<String>()
-    private val logTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
-        .withZone(ZoneId.systemDefault())
+    private val logTimeFormatter: DateTimeFormatter by lazy {
+        DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
+            .withZone(ZoneId.systemDefault())
+    }
 
     private val _state = MutableStateFlow(BleConnectionState())
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
