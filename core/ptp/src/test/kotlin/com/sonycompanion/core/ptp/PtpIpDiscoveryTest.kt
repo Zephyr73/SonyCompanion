@@ -116,6 +116,50 @@ class PtpIpDiscoveryTest {
     }
 
     @Test
+    fun `isLikelySonyHost rejects SSH port that closes immediately on EOF`() {
+        val closedPtpPort = ServerSocket(0).use { it.localPort }
+        val eofSshMock = ServerSocket(0)
+        val eofSshPort = eofSshMock.localPort
+        val eofThread = thread(isDaemon = true) {
+            runCatching {
+                repeat(2) {
+                    eofSshMock.accept().close()
+                }
+            }
+        }
+        val redirectingFactory = object : SocketFactory() {
+            override fun createSocket(): Socket = object : Socket() {
+                override fun connect(endpoint: SocketAddress, timeout: Int) {
+                    val inet = endpoint as InetSocketAddress
+                    val mappedPort = when (inet.port) {
+                        PtpConstants.SSH_ACCESS_AUTHEN_PORT -> eofSshPort
+                        else -> inet.port
+                    }
+                    super.connect(InetSocketAddress("127.0.0.1", mappedPort), timeout)
+                }
+            }
+
+            override fun createSocket(host: String, port: Int): Socket = error("Unused")
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = error("Unused")
+            override fun createSocket(host: InetAddress, port: Int): Socket = error("Unused")
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = error("Unused")
+        }
+        try {
+            assertFalse(
+                PtpIpDiscovery.isLikelySonyHost(
+                    host = "127.0.0.1",
+                    ptpPort = closedPtpPort,
+                    socketFactory = redirectingFactory,
+                    timeoutMs = 500,
+                ),
+            )
+        } finally {
+            eofSshMock.close()
+            eofThread.join(500)
+        }
+    }
+
+    @Test
     fun `discoverCameraHost resolves mapped direct camera IP and returns null when offline`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val testDispatchers = AppDispatchers(io = dispatcher, default = dispatcher, main = dispatcher)

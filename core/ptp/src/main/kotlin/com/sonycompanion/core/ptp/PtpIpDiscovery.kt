@@ -88,7 +88,7 @@ internal object PtpIpDiscovery {
 
         // Ignore Linux/Windows OpenSSH servers on a home LAN when scanning for Sony Access Authen. SSH.
         val banner = readSshBanner(host, socketFactory, timeoutMs)
-        return banner != null &&
+        return !banner.isNullOrEmpty() &&
             !banner.contains("OpenSSH", ignoreCase = true) &&
             !banner.contains("dropbear", ignoreCase = true)
     }
@@ -187,7 +187,7 @@ internal object PtpIpDiscovery {
             socket.soTimeout = timeoutMs
             val buf = ByteArray(96)
             val n = socket.getInputStream().read(buf)
-            if (n > 0) String(buf, 0, n, Charsets.US_ASCII).trim() else ""
+            if (n > 0) String(buf, 0, n, Charsets.US_ASCII).trim().ifEmpty { null } else null
         }
     }.getOrNull()
 
