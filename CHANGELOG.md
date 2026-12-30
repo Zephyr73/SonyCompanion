@@ -21,6 +21,7 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **PTP/IP Session, Event Sync & Discovery Hardening (`PtpIpSession`, `PtpIpDiscovery`)**:
   - Reset `evtSocket.soTimeout` to `0` after the PTP/IP event-channel handshake (and removed throwaway `BufferedInputStream` wrappers) so asynchronous Live View updates stay active after 15 seconds of idle time (A6).
   - Tracked `activeConnection` inside `withRemoteTransport` and `turnOffCameraWifi` (cleared in `finally`) so `abortActiveSession()` immediately cancels stalled Wi-Fi probes and disconnect timeouts (A10).
+  - Fixed `CameraConnectionController.disconnectWifiDirect` waiting for a blocked `turnOffCameraWifi` socket call before aborting; the 2-second timeout now aborts the active PTP/IP session immediately while the call is still blocked.
   - Closed `sshSession`, `cmdSocket`, and `evtSocket` cleanly when `openPtpIp` fails during port forwarding, connection, or the event handshake, preventing leaked sockets and `type=5` retry failures (A12).
   - Treated EOF/blank SSH banners as non-Sony hosts in `PtpIpDiscovery.readSshBanner` / `isLikelySonyHost` so Shared Wi-Fi auto-discovery does not stop on unrelated LAN hosts closing port 22 (A11).
 - **Malformed PTP Response Guards (`SonyRemoteTransferParser`, `PtpObjectParser`)**:

@@ -12,6 +12,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.ConnectivityManager
 import android.net.Network
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.sonycompanion.app.AppPermissions
@@ -61,6 +62,11 @@ internal class CameraConnectionController(
     val activeWifiNetwork: Network? get() = _activeWifiNetwork
     val hasActiveWifi: Boolean get() = _activeWifiNetwork != null || _connection.value.activeWifiSsid != null
     val isUsbCameraConnected: Boolean get() = _connection.value.isUsbCameraConnected
+
+    @VisibleForTesting
+    internal fun setActiveWifiNetworkForTest(network: Network?) {
+        _activeWifiNetwork = network
+    }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -234,7 +240,7 @@ internal class CameraConnectionController(
                 .takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) }
                 ?: PtpConstants.DEFAULT_CAMERA_DIRECT_IP
             _connection.update { it.copy(wifiStatusText = "Turning off camera Wi-Fi…") }
-            val completed = withTimeoutOrNull(2_000L) {
+            val turnOffJob = launch {
                 if (network != null) {
                     val knownHosts = withContext(host.dispatchers.io) { sshKnownHostsFile }
                     val cfg = WifiPtpConfig(
@@ -253,10 +259,14 @@ internal class CameraConnectionController(
                 ) {
                     runCatchingCancellable { host.bleConnector.turnOffCameraWifi() }
                 }
+            }
+            val completed = withTimeoutOrNull(2_000L) {
+                turnOffJob.join()
                 true
             }
             if (completed == null) {
                 host.ptpIpSession.abortActiveSession()
+                turnOffJob.cancel()
             }
             releaseWifiNetwork()
             _connection.update {
