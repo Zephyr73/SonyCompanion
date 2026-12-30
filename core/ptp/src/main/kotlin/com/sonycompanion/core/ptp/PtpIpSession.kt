@@ -309,7 +309,12 @@ class PtpIpSession internal constructor(
             runCatchingCancellable {
                 abortActiveSession()
                 openPtpIpWithRetry(config).use { ip ->
-                    block(ipTransport(ip))
+                    activeConnection = ip
+                    try {
+                        block(ipTransport(ip))
+                    } finally {
+                        if (activeConnection === ip) activeConnection = null
+                    }
                 }
             }
         }
@@ -325,23 +330,28 @@ class PtpIpSession internal constructor(
                 runCatchingCancellable {
                     abortActiveSession()
                     openPtpIp(config).use { ip ->
-                        ensureSessionOpen(ip)
-                        trySonySdioHandshake(ip)
-                        val pressPayload = byteArrayOf(0x01, 0x00)
-                        sendCommandWithData(
-                            ip,
-                            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                            intArrayOf(PtpConstants.CTRL_SONY_WIFI_DIRECT_MODE_OFF),
-                            pressPayload,
-                        )
-                        sendCommandWithData(
-                            ip,
-                            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                            intArrayOf(PtpConstants.CTRL_SONY_WIFI_POWER_OFF),
-                            pressPayload,
-                        )
-                        runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
-                        Unit
+                        activeConnection = ip
+                        try {
+                            ensureSessionOpen(ip)
+                            trySonySdioHandshake(ip)
+                            val pressPayload = byteArrayOf(0x01, 0x00)
+                            sendCommandWithData(
+                                ip,
+                                PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
+                                intArrayOf(PtpConstants.CTRL_SONY_WIFI_DIRECT_MODE_OFF),
+                                pressPayload,
+                            )
+                            sendCommandWithData(
+                                ip,
+                                PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
+                                intArrayOf(PtpConstants.CTRL_SONY_WIFI_POWER_OFF),
+                                pressPayload,
+                            )
+                            runCatching { executeCommand(ip, PtpConstants.OP_CLOSE_SESSION) }
+                            Unit
+                        } finally {
+                            if (activeConnection === ip) activeConnection = null
+                        }
                     }
                 }
             }

@@ -230,6 +230,139 @@ class PtpIpSessionTest {
     }
 
     @Test
+    fun `abortActiveSession closes sockets opened by withRemoteTransport and turnOffCameraWifi`() {
+        // 1. Verify withRemoteTransport registers activeConnection so abortActiveSession() closes it.
+        run {
+            val server = ServerSocket(0)
+            val port = server.localPort
+            val serverThread = thread(isDaemon = true) {
+                server.use { srv ->
+                    val (cmdSock, cmdIn) = acceptNonProbeSocket(srv)
+                    val cmdOut = cmdSock.getOutputStream()
+                    readFullPacket(cmdIn)
+                    cmdOut.write(
+                        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            putInt(16)
+                            putInt(2) // PKT_INIT_COMMAND_ACK
+                            putInt(11)
+                            putInt(0)
+                        }.array(),
+                    )
+                    cmdOut.flush()
+
+                    val (evtSock, evtIn) = acceptNonProbeSocket(srv)
+                    val evtOut = evtSock.getOutputStream()
+                    readFullPacket(evtIn)
+                    evtOut.write(
+                        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            putInt(8)
+                            putInt(4) // PKT_INIT_EVENT_ACK
+                        }.array(),
+                    )
+                    evtOut.flush()
+
+                    try {
+                        while (!cmdSock.isClosed) {
+                            val (pktType, payload) = readFullPacket(cmdIn)
+                            if (pktType == 6) {
+                                val txId = ByteBuffer.wrap(payload, 6, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                                cmdOut.write(
+                                    ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN).apply {
+                                        putInt(14)
+                                        putInt(7) // PKT_CMD_RESPONSE
+                                        putShort(PtpConstants.RESP_OK.toShort())
+                                        putInt(txId)
+                                    }.array(),
+                                )
+                                cmdOut.flush()
+                            }
+                        }
+                    } catch (_: IOException) {
+                    } finally {
+                        cmdSock.close()
+                        evtSock.close()
+                    }
+                }
+            }
+
+            val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = port)
+            val result = kotlinx.coroutines.runBlocking {
+                session.withRemoteTransport(WifiPtpConfig(host = "127.0.0.1")) { transport ->
+                    session.abortActiveSession()
+                    transport.openSdioSession()
+                }
+            }
+            serverThread.join(1_000)
+            assertTrue("Expected withRemoteTransport command to fail after abortActiveSession()", result.isFailure)
+        }
+
+        // 2. Verify turnOffCameraWifi registers activeConnection so abortActiveSession() unblocks it.
+        run {
+            val server = ServerSocket(0)
+            val port = server.localPort
+            val openSessionReceived = CountDownLatch(1)
+            val serverThread = thread(isDaemon = true) {
+                server.use { srv ->
+                    val (cmdSock, cmdIn) = acceptNonProbeSocket(srv)
+                    val cmdOut = cmdSock.getOutputStream()
+                    readFullPacket(cmdIn)
+                    cmdOut.write(
+                        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            putInt(16)
+                            putInt(2) // PKT_INIT_COMMAND_ACK
+                            putInt(12)
+                            putInt(0)
+                        }.array(),
+                    )
+                    cmdOut.flush()
+
+                    val (evtSock, evtIn) = acceptNonProbeSocket(srv)
+                    val evtOut = evtSock.getOutputStream()
+                    readFullPacket(evtIn)
+                    evtOut.write(
+                        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            putInt(8)
+                            putInt(4) // PKT_INIT_EVENT_ACK
+                        }.array(),
+                    )
+                    evtOut.flush()
+
+                    try {
+                        // Read OpenSession request and intentionally stall without replying until client aborts.
+                        readFullPacket(cmdIn)
+                        openSessionReceived.countDown()
+                        // Wait until client closes the socket.
+                        while (cmdIn.read() != -1) { /* drain */ }
+                    } catch (_: IOException) {
+                    } finally {
+                        cmdSock.close()
+                        evtSock.close()
+                    }
+                }
+            }
+
+            val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = port)
+            val turnOffResult = AtomicReference<Result<Unit>?>(null)
+            val finished = CountDownLatch(1)
+            val callerThread = thread(isDaemon = true) {
+                turnOffResult.set(
+                    kotlinx.coroutines.runBlocking {
+                        session.turnOffCameraWifi(WifiPtpConfig(host = "127.0.0.1"))
+                    },
+                )
+                finished.countDown()
+            }
+
+            assertTrue("Expected OpenSession to reach mock server", openSessionReceived.await(3, TimeUnit.SECONDS))
+            session.abortActiveSession()
+            assertTrue("Expected turnOffCameraWifi to abort promptly", finished.await(3, TimeUnit.SECONDS))
+            assertTrue("Expected aborted turnOffCameraWifi to fail", turnOffResult.get()?.isFailure == true)
+            callerThread.join(1_000)
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
     fun `first SSH connection pins host key and second connection with same key passes host verification`() {
         val knownHosts = createTempKnownHostsFile()
         try {
