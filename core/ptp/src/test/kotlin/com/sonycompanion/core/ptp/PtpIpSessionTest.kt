@@ -36,8 +36,14 @@ import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
@@ -224,6 +230,49 @@ class PtpIpSessionTest {
         }
     }
 
+    @Test
+    fun `SSH connection authenticates via keyboard-interactive and records SSH_TUNNEL transport`() {
+        val knownHosts = createTempKnownHostsFile()
+        try {
+            val edKey = generateEd25519KeyPair()
+            MockSshKexServer(
+                hostKeyAlgorithm = "ssh-ed25519",
+                hostKeyPair = edKey,
+                handleKeyboardInteractiveAuth = true,
+                expectedPassword = "pw",
+            ).use { server ->
+                val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = 15740)
+                val config = WifiPtpConfig(
+                    host = "127.0.0.1",
+                    useAccessAuthenSsh = true,
+                    sshUsername = "sony",
+                    sshPassword = "pw",
+                    socketFactory = RedirectingSshSocketFactory(sshPort = server.port, refusedPort = 15740),
+                    knownHostsFile = knownHosts,
+                )
+                val postAuthError = try {
+                    val (endpoint, _) = session.openRemoteEndpoint(config)
+                    endpoint.close()
+                    null
+                } catch (t: Throwable) {
+                    t
+                }
+                assertFalse(
+                    "keyboard-interactive auth should succeed, got: ${postAuthError?.message}",
+                    postAuthError?.message.orEmpty().contains("Auth fail", ignoreCase = true),
+                )
+                assertEquals("pw", server.receivedKeyboardInteractivePassword.get())
+                assertTrue("Expected mock SSH server to report auth success", server.authSucceeded.get())
+                assertEquals(PtpIpTransportMode.SSH_TUNNEL, session.lastTransportMode.value)
+                val pinned = knownHosts.readText()
+                assertTrue("Expected host key to be pinned for 127.0.0.1, got: '$pinned'", pinned.contains("127.0.0.1"))
+                assertTrue("Expected ssh-ed25519 key to be pinned, got: '$pinned'", pinned.contains("ssh-ed25519"))
+            }
+        } finally {
+            knownHosts.delete()
+        }
+    }
+
     private fun createTempKnownHostsFile(): File =
         File.createTempFile("sonycompanion-ssh-known-hosts-", ".tmp")
 
@@ -292,10 +341,14 @@ class PtpIpSessionTest {
     private class MockSshKexServer(
         private val hostKeyAlgorithm: String,
         private val hostKeyPair: KeyPair,
+        private val handleKeyboardInteractiveAuth: Boolean = false,
+        private val expectedPassword: String = "pw",
     ) : AutoCloseable {
         private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val port: Int = serverSocket.localPort
         val newKeysCount = AtomicInteger(0)
+        val authSucceeded = AtomicBoolean(false)
+        val receivedKeyboardInteractivePassword = AtomicReference<String?>(null)
 
         @Volatile
         private var closed = false
@@ -326,15 +379,21 @@ class PtpIpSessionTest {
             val clientBanner = readBannerLine(input) ?: return
             if (!clientBanner.startsWith("SSH-2.0-")) return
 
+            var c2sSeq = 0
+            var s2cSeq = 0
+
             val clientKexInit = readSshPacket(input) ?: return
+            c2sSeq++
             if (clientKexInit.isEmpty() || clientKexInit[0].toInt() != SSH_MSG_KEXINIT) return
 
             val serverKexInit = buildServerKexInit(hostKeyAlgorithm)
             writeSshPacket(output, serverKexInit)
+            s2cSeq++
 
             var ecdhInit: ByteArray? = null
             while (ecdhInit == null) {
                 val pkt = readSshPacket(input) ?: return
+                c2sSeq++
                 val type = pkt.firstOrNull()?.toInt()?.and(0xFF) ?: return
                 if (type == SSH_MSG_KEX_ECDH_INIT) {
                     ecdhInit = pkt
@@ -374,15 +433,211 @@ class PtpIpSessionTest {
                 writeSshString(this, sigBlob)
             }.toByteArray()
             writeSshPacket(output, reply)
+            s2cSeq++
 
             // Wait for client's SSH_MSG_NEWKEYS (21) or disconnect on host-key rejection.
             while (true) {
                 val next = readSshPacket(input) ?: return
+                c2sSeq++
                 val type = next.firstOrNull()?.toInt()?.and(0xFF) ?: return
                 if (type == SSH_MSG_NEWKEYS) {
                     newKeysCount.incrementAndGet()
-                    return
+                    break
                 }
+            }
+
+            if (!handleKeyboardInteractiveAuth) return
+
+            // Send server NEWKEYS before switching to AES-128-CTR + HMAC-SHA256 framing.
+            writeSshPacket(output, byteArrayOf(SSH_MSG_NEWKEYS.toByte()))
+            s2cSeq++
+
+            val crypto = EncryptedSshChannel(
+                input = input,
+                output = output,
+                sharedSecret = sharedSecret,
+                exchangeHash = exchangeHash,
+                c2sSeq = c2sSeq,
+                s2cSeq = s2cSeq,
+            )
+            handleEncryptedKeyboardInteractiveAuth(crypto)
+        }
+
+        private fun handleEncryptedKeyboardInteractiveAuth(channel: EncryptedSshChannel) {
+            while (true) {
+                val pkt = channel.readPacket() ?: return
+                val type = pkt.firstOrNull()?.toInt()?.and(0xFF) ?: return
+                when (type) {
+                    SSH_MSG_SERVICE_REQUEST -> {
+                        val (serviceBytes, _) = readSshString(pkt, offset = 1)
+                        val serviceName = String(serviceBytes, Charsets.US_ASCII)
+                        if (serviceName == "ssh-userauth") {
+                            val accept = ByteArrayOutputStream().apply {
+                                write(SSH_MSG_SERVICE_ACCEPT)
+                                writeSshString(this, serviceBytes)
+                            }.toByteArray()
+                            channel.writePacket(accept)
+                        }
+                    }
+                    SSH_MSG_USERAUTH_REQUEST -> {
+                        val (_, afterUser) = readSshString(pkt, offset = 1)
+                        val (_, afterService) = readSshString(pkt, offset = afterUser)
+                        val (methodBytes, _) = readSshString(pkt, offset = afterService)
+                        val method = String(methodBytes, Charsets.US_ASCII)
+                        if (method == "keyboard-interactive") {
+                            val infoReq = ByteArrayOutputStream().apply {
+                                write(SSH_MSG_USERAUTH_INFO_REQUEST)
+                                writeSshString(this, ByteArray(0)) // name
+                                writeSshString(this, ByteArray(0)) // instruction
+                                writeSshString(this, ByteArray(0)) // language tag
+                                writeInt(this, 1) // num-prompts
+                                writeSshString(this, "Password: ".toByteArray(Charsets.US_ASCII))
+                                write(0) // echo = false
+                            }.toByteArray()
+                            channel.writePacket(infoReq)
+                        } else {
+                            val fail = ByteArrayOutputStream().apply {
+                                write(SSH_MSG_USERAUTH_FAILURE)
+                                writeSshNameList(this, "keyboard-interactive")
+                                write(0) // partial success = false
+                            }.toByteArray()
+                            channel.writePacket(fail)
+                        }
+                    }
+                    SSH_MSG_USERAUTH_INFO_RESPONSE -> {
+                        val numResponses = ByteBuffer.wrap(pkt, 1, 4).order(ByteOrder.BIG_ENDIAN).int
+                        val response = if (numResponses >= 1) {
+                            String(readSshString(pkt, offset = 5).first, Charsets.UTF_8)
+                        } else {
+                            null
+                        }
+                        receivedKeyboardInteractivePassword.set(response)
+                        if (response == expectedPassword) {
+                            channel.writePacket(byteArrayOf(SSH_MSG_USERAUTH_SUCCESS.toByte()))
+                            authSucceeded.set(true)
+                            // Keep socket open briefly so client completes session.connect() cleanly.
+                            Thread.sleep(250L)
+                            return
+                        } else {
+                            val fail = ByteArrayOutputStream().apply {
+                                write(SSH_MSG_USERAUTH_FAILURE)
+                                writeSshNameList(this, "keyboard-interactive")
+                                write(0)
+                            }.toByteArray()
+                            channel.writePacket(fail)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        private class EncryptedSshChannel(
+            input: InputStream,
+            private val output: OutputStream,
+            sharedSecret: BigInteger,
+            exchangeHash: ByteArray,
+            private var c2sSeq: Int,
+            private var s2cSeq: Int,
+        ) {
+            private val dis = DataInputStream(input)
+            private val decCipher: Cipher
+            private val encCipher: Cipher
+            private val c2sMacKey: SecretKeySpec
+            private val s2cMacKey: SecretKeySpec
+
+            init {
+                val kMpint = encodeMpintField(sharedSecret)
+                fun derive(letter: Char): ByteArray =
+                    MessageDigest.getInstance("SHA-256").apply {
+                        update(kMpint)
+                        update(exchangeHash)
+                        update(letter.code.toByte())
+                        update(exchangeHash) // session_id == H
+                    }.digest()
+
+                val c2sIv = derive('A').copyOf(16)
+                val s2cIv = derive('B').copyOf(16)
+                val c2sKey = derive('C').copyOf(16)
+                val s2cKey = derive('D').copyOf(16)
+                c2sMacKey = SecretKeySpec(derive('E'), "HmacSHA256")
+                s2cMacKey = SecretKeySpec(derive('F'), "HmacSHA256")
+
+                decCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                    init(Cipher.DECRYPT_MODE, SecretKeySpec(c2sKey, "AES"), IvParameterSpec(c2sIv))
+                }
+                encCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(s2cKey, "AES"), IvParameterSpec(s2cIv))
+                }
+            }
+
+            fun readPacket(): ByteArray? {
+                val firstEnc = ByteArray(16)
+                try {
+                    dis.readFully(firstEnc)
+                } catch (_: IOException) {
+                    return null
+                }
+                val firstDec = decCipher.update(firstEnc) ?: return null
+                val packetLen = ByteBuffer.wrap(firstDec, 0, 4).order(ByteOrder.BIG_ENDIAN).int
+                if (packetLen < 2 || packetLen > 65_536) return null
+                val totalLen = 4 + packetLen
+                val remaining = totalLen - 16
+                val restDec = if (remaining > 0) {
+                    val restEnc = ByteArray(remaining)
+                    dis.readFully(restEnc)
+                    decCipher.update(restEnc) ?: return null
+                } else {
+                    ByteArray(0)
+                }
+                val unencrypted = firstDec + restDec
+                val macBytes = ByteArray(32)
+                dis.readFully(macBytes)
+                val expectedMac = computeMac(c2sMacKey, c2sSeq++, unencrypted)
+                if (!MessageDigest.isEqual(macBytes, expectedMac)) return null
+                val padLen = unencrypted[4].toInt() and 0xFF
+                val payloadLen = packetLen - 1 - padLen
+                if (payloadLen < 0) return null
+                return unencrypted.copyOfRange(5, 5 + payloadLen)
+            }
+
+            fun writePacket(payload: ByteArray) {
+                val baseLen = 5 + payload.size
+                var padLen = (16 - (baseLen % 16)) % 16
+                if (padLen < 4) padLen += 16
+                val packetLen = 1 + payload.size + padLen
+                val unencrypted = ByteBuffer.allocate(4 + packetLen).order(ByteOrder.BIG_ENDIAN).apply {
+                    putInt(packetLen)
+                    put(padLen.toByte())
+                    put(payload)
+                    put(ByteArray(padLen))
+                }.array()
+                val mac = computeMac(s2cMacKey, s2cSeq++, unencrypted)
+                val encrypted = encCipher.update(unencrypted) ?: ByteArray(0)
+                output.write(encrypted)
+                output.write(mac)
+                output.flush()
+            }
+
+            private fun computeMac(key: SecretKeySpec, seq: Int, packet: ByteArray): ByteArray {
+                val seqBytes = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(seq).array()
+                return Mac.getInstance("HmacSHA256").apply {
+                    init(key)
+                    update(seqBytes)
+                    update(packet)
+                }.doFinal()
+            }
+
+            private fun encodeMpintField(value: BigInteger): ByteArray {
+                val out = ByteArrayOutputStream()
+                if (value == BigInteger.ZERO) {
+                    out.write(ByteArray(4))
+                } else {
+                    val bytes = value.toByteArray()
+                    out.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(bytes.size).array())
+                    out.write(bytes)
+                }
+                return out.toByteArray()
             }
         }
 
@@ -566,10 +821,17 @@ class PtpIpSessionTest {
         }
 
         private companion object {
+            const val SSH_MSG_SERVICE_REQUEST = 5
+            const val SSH_MSG_SERVICE_ACCEPT = 6
             const val SSH_MSG_KEXINIT = 20
             const val SSH_MSG_NEWKEYS = 21
             const val SSH_MSG_KEX_ECDH_INIT = 30
             const val SSH_MSG_KEX_ECDH_REPLY = 31
+            const val SSH_MSG_USERAUTH_REQUEST = 50
+            const val SSH_MSG_USERAUTH_FAILURE = 51
+            const val SSH_MSG_USERAUTH_SUCCESS = 52
+            const val SSH_MSG_USERAUTH_INFO_REQUEST = 60
+            const val SSH_MSG_USERAUTH_INFO_RESPONSE = 61
         }
     }
 

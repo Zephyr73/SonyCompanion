@@ -77,6 +77,7 @@ This document captures **everything learned from live hardware testing (Sony ILC
   - On BLE-woken **Wi-Fi Direct (`192.168.122.1`)**, the α6700 leaves **direct PTP/IP port `15740` open and port `22` closed** even when *Access Authen.* is enabled on the camera (the AP is isolated behind its own WPA2 passphrase).
   - On **Shared Wi-Fi / LAN / Hotspot PC Remote**, modern Sony bodies enable **Access Authen. = On** by default, closing direct port `15740` and requiring an SSH tunnel on port **`22`**.
 - `PtpIpSession.openPtpIp` checks both ports, connects via JSch using TOFU host-key pinning (`filesDir/ssh_known_hosts`) whenever port `22` is open and credentials are configured, opens local port forwarding `session.setPortForwardingL(0, "127.0.0.1", 15740)`, and reports the **actual** transport used via `PtpIpSession.lastTransportMode` (`SSH_TUNNEL` vs `DIRECT_PTPIP`).
+- **Live-verified ILCE-6700 SSH auth quirk:** The α6700 presents an `ecdsa-sha2-nistp256` host key and requires `keyboard-interactive` authentication (not `password`), so JSch's `session.userInfo` must implement `UIKeyboardInteractive` alongside `UserInfo` (TOFU `promptYesNo`).
 - **Disconnecting (`disconnectWifiDirect`)**: sends `SDIO_ControlDeviceB` (`0x9207`) with `0xD308` (`CTRL_SONY_WIFI_DIRECT_MODE_OFF`) and `0xD2E8` (`CTRL_SONY_WIFI_POWER_OFF`) + payload `[0x01, 0x00]`, plus BLE `CC08=[00]`, then releases the `NetworkCallback`.
 
 ---

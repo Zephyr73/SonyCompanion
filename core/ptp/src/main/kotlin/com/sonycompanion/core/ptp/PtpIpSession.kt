@@ -3,6 +3,7 @@ package com.sonycompanion.core.ptp
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagChannel
@@ -470,14 +471,10 @@ class PtpIpSession internal constructor(
             session.setPassword(config.sshPassword)
             if (knownHosts != null) {
                 // Trust-on-first-use (TOFU): accept and pin unknown keys, reject changed keys.
-                session.userInfo = object : UserInfo {
-                    override fun getPassphrase(): String? = null
-                    override fun getPassword(): String? = config.sshPassword
-                    override fun promptPassword(message: String?): Boolean = true
-                    override fun promptPassphrase(message: String?): Boolean = false
-                    override fun promptYesNo(message: String?): Boolean = !alreadyPinned
-                    override fun showMessage(message: String?) = Unit
-                }
+                session.userInfo = TofuSshUserInfo(
+                    password = config.sshPassword,
+                    alreadyPinned = alreadyPinned,
+                )
                 session.setConfig(Properties().apply {
                     put("StrictHostKeyChecking", "ask")
                 })
@@ -761,5 +758,33 @@ class PtpIpSession internal constructor(
         private const val PKT_END_DATA = 12
         private const val PKT_PROBE_REQUEST = 13
         private const val PKT_PROBE_RESPONSE = 14
+    }
+}
+
+private class TofuSshUserInfo(
+    private val password: String,
+    private val alreadyPinned: Boolean,
+) : UserInfo, UIKeyboardInteractive {
+    private var answeredNonEmptyPrompt = false
+
+    override fun getPassphrase(): String? = null
+    override fun getPassword(): String = password
+    override fun promptPassword(message: String?): Boolean = true
+    override fun promptPassphrase(message: String?): Boolean = false
+    override fun promptYesNo(message: String?): Boolean = !alreadyPinned
+    override fun showMessage(message: String?) = Unit
+
+    override fun promptKeyboardInteractive(
+        destination: String?,
+        name: String?,
+        instruction: String?,
+        prompt: Array<out String>?,
+        echo: BooleanArray?,
+    ): Array<String>? {
+        val count = prompt?.size ?: 0
+        if (count == 0) return emptyArray()
+        if (answeredNonEmptyPrompt) return null
+        answeredNonEmptyPrompt = true
+        return Array(count) { password }
     }
 }
