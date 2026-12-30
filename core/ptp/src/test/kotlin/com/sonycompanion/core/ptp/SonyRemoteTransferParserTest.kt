@@ -22,6 +22,26 @@ class SonyRemoteTransferParserTest {
     }
 
     @Test
+    fun `parseCapturedDateList rejects overflow negative and truncated counts`() {
+        // count = 0x2000_0000 (count * 8 overflows to 0)
+        assertEquals(emptyList<Long>(), SonyRemoteTransferParser.parseCapturedDateList(byteArrayOf(0x00, 0x00, 0x00, 0x20)))
+        // count = 0x1000_0001 (count * 8 overflows negative)
+        assertEquals(emptyList<Long>(), SonyRemoteTransferParser.parseCapturedDateList(byteArrayOf(0x01, 0x00, 0x00, 0x10)))
+
+        val intMax = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(Int.MAX_VALUE).array()
+        assertEquals(emptyList<Long>(), SonyRemoteTransferParser.parseCapturedDateList(intMax))
+
+        val negativeOne = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1).array()
+        assertEquals(emptyList<Long>(), SonyRemoteTransferParser.parseCapturedDateList(negativeOne))
+
+        val truncated = ByteBuffer.allocate(4 + 8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(2)
+            putLong(1700000000000L)
+        }.array()
+        assertEquals(emptyList<Long>(), SonyRemoteTransferParser.parseCapturedDateList(truncated))
+    }
+
+    @Test
     fun `parseContentsInfoList decodes RAW and JPEG pair`() {
         val out = ByteArrayOutputStream()
         // 0x90 header

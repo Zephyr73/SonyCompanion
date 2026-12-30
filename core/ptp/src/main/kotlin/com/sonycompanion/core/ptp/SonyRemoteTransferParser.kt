@@ -33,7 +33,7 @@ object SonyRemoteTransferParser {
         if (data.size < 4) return emptyList()
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         val count = buf.int
-        if (count <= 0 || buf.remaining() < count * 8) return emptyList()
+        if (count <= 0 || count > buf.remaining() / 8) return emptyList()
         return List(count) { buf.long }
     }
 
