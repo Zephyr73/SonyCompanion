@@ -2,19 +2,43 @@ package com.sonycompanion.core.ptp
 
 import com.sonycompanion.core.model.DiagnosticsSink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.PushbackInputStream
+import java.math.BigInteger
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyAgreement
+import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
 class PtpIpSessionTest {
@@ -116,6 +140,436 @@ class PtpIpSessionTest {
         } finally {
             endpoint.close()
             serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `first SSH connection pins host key and second connection with same key passes host verification`() {
+        val knownHosts = createTempKnownHostsFile()
+        try {
+            val edKey = generateEd25519KeyPair()
+            MockSshKexServer("ssh-ed25519", edKey).use { server ->
+                val firstError = attemptSshConnect(server.port, knownHosts)
+                assertFalse(
+                    "First TOFU connection should not fail host-key check: ${firstError.message}",
+                    firstError.message.orEmpty().contains("Camera SSH host key changed"),
+                )
+                assertEquals("Expected SSH_MSG_NEWKEYS on first TOFU connect", 1, server.newKeysCount.get())
+                val pinned = knownHosts.readText()
+                assertTrue("Expected host key to be pinned for 127.0.0.1, got: '$pinned'", pinned.contains("127.0.0.1"))
+                assertTrue("Expected ssh-ed25519 key to be pinned, got: '$pinned'", pinned.contains("ssh-ed25519"))
+
+                val secondError = attemptSshConnect(server.port, knownHosts)
+                assertFalse(
+                    "Second connection with same key should pass host-key check: ${secondError.message}",
+                    secondError.message.orEmpty().contains("Camera SSH host key changed"),
+                )
+                assertEquals("Expected SSH_MSG_NEWKEYS on second connect with same key", 2, server.newKeysCount.get())
+                assertEquals(pinned, knownHosts.readText())
+            }
+        } finally {
+            knownHosts.delete()
+        }
+    }
+
+    @Test
+    fun `SSH connection rejects different host key of same algorithm and preserves knownHosts`() {
+        val knownHosts = createTempKnownHostsFile()
+        try {
+            val pinnedKey = generateEd25519KeyPair()
+            val changedKey = generateEd25519KeyPair()
+            val pinnedContent = MockSshKexServer("ssh-ed25519", pinnedKey).use { server ->
+                attemptSshConnect(server.port, knownHosts)
+                assertEquals(1, server.newKeysCount.get())
+                knownHosts.readText().also { assertTrue(it.contains("ssh-ed25519")) }
+            }
+
+            MockSshKexServer("ssh-ed25519", changedKey).use { server ->
+                val err = attemptSshConnect(server.port, knownHosts)
+                assertTrue(
+                    "Expected 'Camera SSH host key changed' error, got: ${err.message}",
+                    err.message.orEmpty().contains("Camera SSH host key changed"),
+                )
+                assertEquals("Client must NOT send SSH_MSG_NEWKEYS for changed key", 0, server.newKeysCount.get())
+                assertEquals("knownHostsFile must remain unchanged", pinnedContent, knownHosts.readText())
+            }
+        } finally {
+            knownHosts.delete()
+        }
+    }
+
+    @Test
+    fun `SSH connection rejects different host key of different algorithm and preserves knownHosts`() {
+        val knownHosts = createTempKnownHostsFile()
+        try {
+            val pinnedEdKey = generateEd25519KeyPair()
+            val rsaKey = generateRsaKeyPair()
+            val pinnedContent = MockSshKexServer("ssh-ed25519", pinnedEdKey).use { server ->
+                attemptSshConnect(server.port, knownHosts)
+                assertEquals(1, server.newKeysCount.get())
+                knownHosts.readText().also { assertTrue(it.contains("ssh-ed25519")) }
+            }
+
+            MockSshKexServer("rsa-sha2-256", rsaKey).use { server ->
+                val err = attemptSshConnect(server.port, knownHosts)
+                assertTrue(
+                    "Expected 'Camera SSH host key changed' error, got: ${err.message}",
+                    err.message.orEmpty().contains("Camera SSH host key changed"),
+                )
+                assertEquals("Client must NOT send SSH_MSG_NEWKEYS for different-algorithm key", 0, server.newKeysCount.get())
+                assertEquals("knownHostsFile must remain unchanged", pinnedContent, knownHosts.readText())
+            }
+        } finally {
+            knownHosts.delete()
+        }
+    }
+
+    private fun createTempKnownHostsFile(): File =
+        File.createTempFile("sonycompanion-ssh-known-hosts-", ".tmp")
+
+    private fun attemptSshConnect(sshPort: Int, knownHosts: File): Throwable {
+        val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = 15740)
+        val config = WifiPtpConfig(
+            host = "127.0.0.1",
+            useAccessAuthenSsh = true,
+            sshUsername = "sony",
+            sshPassword = "pw",
+            socketFactory = RedirectingSshSocketFactory(sshPort = sshPort, refusedPort = 15740),
+            knownHostsFile = knownHosts,
+        )
+        return try {
+            val (endpoint, _) = session.openRemoteEndpoint(config)
+            endpoint.close()
+            fail("Expected mock SSH server to terminate after KEX/NEWKEYS")
+            error("unreachable")
+        } catch (t: Throwable) {
+            t
+        }
+    }
+
+    private fun generateEd25519KeyPair(): KeyPair =
+        KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+
+    private fun generateRsaKeyPair(): KeyPair =
+        KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+
+    private class RedirectingSshSocketFactory(
+        private val sshPort: Int,
+        private val refusedPort: Int,
+    ) : SocketFactory() {
+        override fun createSocket(): Socket = object : Socket() {
+            override fun connect(endpoint: SocketAddress, timeout: Int) {
+                val target = endpoint as InetSocketAddress
+                when (target.port) {
+                    PtpConstants.SSH_ACCESS_AUTHEN_PORT ->
+                        super.connect(InetSocketAddress("127.0.0.1", sshPort), timeout)
+                    refusedPort -> throw ConnectException("Port $refusedPort refused by test")
+                    else -> super.connect(endpoint, timeout)
+                }
+            }
+        }
+
+        override fun createSocket(host: String, port: Int): Socket = when (port) {
+            PtpConstants.SSH_ACCESS_AUTHEN_PORT -> Socket("127.0.0.1", sshPort)
+            refusedPort -> throw ConnectException("Port $refusedPort refused by test")
+            else -> Socket(host, port)
+        }
+
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            throw UnsupportedOperationException("Unused in test")
+
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            throw UnsupportedOperationException("Unused in test")
+
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            throw UnsupportedOperationException("Unused in test")
+    }
+
+    /**
+     * Minimal pure-JDK SSH-2.0 server implementing RFC 4253 / 5656 / 8332 / 8709 KEX just far
+     * enough to exercise JSch's real `Session.checkHost()` and observe `SSH_MSG_NEWKEYS` (type 21).
+     */
+    private class MockSshKexServer(
+        private val hostKeyAlgorithm: String,
+        private val hostKeyPair: KeyPair,
+    ) : AutoCloseable {
+        private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val port: Int = serverSocket.localPort
+        val newKeysCount = AtomicInteger(0)
+
+        @Volatile
+        private var closed = false
+
+        private val acceptThread = thread(isDaemon = true, name = "mock-ssh-kex-$port") {
+            while (!closed) {
+                val client = try {
+                    serverSocket.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                client.use { sock ->
+                    runCatching { handleClient(sock) }
+                }
+            }
+        }
+
+        private fun handleClient(sock: Socket) {
+            sock.soTimeout = 3_000
+            val input = sock.getInputStream()
+            val output = sock.getOutputStream()
+
+            val serverBanner = "SSH-2.0-MockSonyCamera"
+            output.write("$serverBanner\r\n".toByteArray(Charsets.US_ASCII))
+            output.flush()
+
+            // Probe connections close immediately without sending an SSH banner.
+            val clientBanner = readBannerLine(input) ?: return
+            if (!clientBanner.startsWith("SSH-2.0-")) return
+
+            val clientKexInit = readSshPacket(input) ?: return
+            if (clientKexInit.isEmpty() || clientKexInit[0].toInt() != SSH_MSG_KEXINIT) return
+
+            val serverKexInit = buildServerKexInit(hostKeyAlgorithm)
+            writeSshPacket(output, serverKexInit)
+
+            var ecdhInit: ByteArray? = null
+            while (ecdhInit == null) {
+                val pkt = readSshPacket(input) ?: return
+                val type = pkt.firstOrNull()?.toInt()?.and(0xFF) ?: return
+                if (type == SSH_MSG_KEX_ECDH_INIT) {
+                    ecdhInit = pkt
+                }
+            }
+
+            val qClient = readSshString(ecdhInit, offset = 1).first
+            val ecPair = KeyPairGenerator.getInstance("EC").apply {
+                initialize(ECGenParameterSpec("secp256r1"))
+            }.generateKeyPair()
+            val ecPub = ecPair.public as ECPublicKey
+            val qServer = encodeUncompressedEcPoint(ecPub)
+
+            val agreement = KeyAgreement.getInstance("ECDH").apply {
+                init(ecPair.private)
+                doPhase(decodeUncompressedEcPoint(qClient, ecPub), true)
+            }
+            val sharedSecret = BigInteger(1, agreement.generateSecret())
+
+            val hostKeyBlob = encodeHostKeyBlob(hostKeyAlgorithm, hostKeyPair)
+            val exchangeHash = computeExchangeHash(
+                clientBanner = clientBanner,
+                serverBanner = serverBanner,
+                clientKexInit = clientKexInit,
+                serverKexInit = serverKexInit,
+                hostKeyBlob = hostKeyBlob,
+                qClient = qClient,
+                qServer = qServer,
+                sharedSecret = sharedSecret,
+            )
+            val sigBlob = signExchangeHash(hostKeyAlgorithm, hostKeyPair, exchangeHash)
+
+            val reply = ByteArrayOutputStream().apply {
+                write(SSH_MSG_KEX_ECDH_REPLY)
+                writeSshString(this, hostKeyBlob)
+                writeSshString(this, qServer)
+                writeSshString(this, sigBlob)
+            }.toByteArray()
+            writeSshPacket(output, reply)
+
+            // Wait for client's SSH_MSG_NEWKEYS (21) or disconnect on host-key rejection.
+            while (true) {
+                val next = readSshPacket(input) ?: return
+                val type = next.firstOrNull()?.toInt()?.and(0xFF) ?: return
+                if (type == SSH_MSG_NEWKEYS) {
+                    newKeysCount.incrementAndGet()
+                    return
+                }
+            }
+        }
+
+        private fun readBannerLine(input: InputStream): String? {
+            val buf = ByteArrayOutputStream()
+            while (buf.size() < 256) {
+                val b = input.read()
+                if (b < 0) return null
+                if (b == '\n'.code) {
+                    return buf.toString(Charsets.US_ASCII.name()).trimEnd('\r')
+                }
+                buf.write(b)
+            }
+            return null
+        }
+
+        private fun readSshPacket(input: InputStream): ByteArray? {
+            val dis = DataInputStream(input)
+            val packetLen = try {
+                dis.readInt()
+            } catch (_: IOException) {
+                return null
+            }
+            if (packetLen < 2 || packetLen > 65_536) return null
+            val padLen = dis.readUnsignedByte()
+            val payloadLen = packetLen - 1 - padLen
+            if (payloadLen < 0) return null
+            val payload = ByteArray(payloadLen)
+            dis.readFully(payload)
+            if (padLen > 0) dis.readFully(ByteArray(padLen))
+            return payload
+        }
+
+        private fun writeSshPacket(output: OutputStream, payload: ByteArray) {
+            val baseLen = 5 + payload.size
+            var padLen = (8 - (baseLen % 8)) % 8
+            if (padLen < 4) padLen += 8
+            val packetLen = 1 + payload.size + padLen
+            val dos = DataOutputStream(output)
+            dos.writeInt(packetLen)
+            dos.writeByte(padLen)
+            dos.write(payload)
+            dos.write(ByteArray(padLen))
+            dos.flush()
+        }
+
+        private fun buildServerKexInit(hostKeyAlgo: String): ByteArray =
+            ByteArrayOutputStream().apply {
+                write(SSH_MSG_KEXINIT)
+                write(ByteArray(16) { it.toByte() })
+                writeSshNameList(this, "ecdh-sha2-nistp256")
+                writeSshNameList(this, hostKeyAlgo)
+                writeSshNameList(this, "aes128-ctr")
+                writeSshNameList(this, "aes128-ctr")
+                writeSshNameList(this, "hmac-sha2-256")
+                writeSshNameList(this, "hmac-sha2-256")
+                writeSshNameList(this, "none")
+                writeSshNameList(this, "none")
+                writeSshNameList(this, "")
+                writeSshNameList(this, "")
+                write(0) // first_kex_packet_follows = false
+                writeInt(this, 0) // reserved
+            }.toByteArray()
+
+        private fun encodeHostKeyBlob(algo: String, keyPair: KeyPair): ByteArray =
+            ByteArrayOutputStream().apply {
+                when (algo) {
+                    "ssh-ed25519" -> {
+                        val spki = keyPair.public.encoded
+                        val rawPub = spki.copyOfRange(spki.size - 32, spki.size)
+                        writeSshString(this, "ssh-ed25519".toByteArray(Charsets.US_ASCII))
+                        writeSshString(this, rawPub)
+                    }
+                    "rsa-sha2-256" -> {
+                        val rsa = keyPair.public as RSAPublicKey
+                        writeSshString(this, "ssh-rsa".toByteArray(Charsets.US_ASCII))
+                        writeSshMpint(this, rsa.publicExponent)
+                        writeSshMpint(this, rsa.modulus)
+                    }
+                    else -> error("Unsupported mock host key algorithm: $algo")
+                }
+            }.toByteArray()
+
+        private fun signExchangeHash(algo: String, keyPair: KeyPair, exchangeHash: ByteArray): ByteArray {
+            val sigBytes = when (algo) {
+                "ssh-ed25519" -> Signature.getInstance("Ed25519").apply {
+                    initSign(keyPair.private)
+                    update(exchangeHash)
+                }.sign()
+                "rsa-sha2-256" -> Signature.getInstance("SHA256withRSA").apply {
+                    initSign(keyPair.private)
+                    update(exchangeHash)
+                }.sign()
+                else -> error("Unsupported mock signature algorithm: $algo")
+            }
+            return ByteArrayOutputStream().apply {
+                writeSshString(this, algo.toByteArray(Charsets.US_ASCII))
+                writeSshString(this, sigBytes)
+            }.toByteArray()
+        }
+
+        private fun computeExchangeHash(
+            clientBanner: String,
+            serverBanner: String,
+            clientKexInit: ByteArray,
+            serverKexInit: ByteArray,
+            hostKeyBlob: ByteArray,
+            qClient: ByteArray,
+            qServer: ByteArray,
+            sharedSecret: BigInteger,
+        ): ByteArray {
+            val hashInput = ByteArrayOutputStream().apply {
+                writeSshString(this, clientBanner.toByteArray(Charsets.US_ASCII))
+                writeSshString(this, serverBanner.toByteArray(Charsets.US_ASCII))
+                writeSshString(this, clientKexInit)
+                writeSshString(this, serverKexInit)
+                writeSshString(this, hostKeyBlob)
+                writeSshString(this, qClient)
+                writeSshString(this, qServer)
+                writeSshMpint(this, sharedSecret)
+            }.toByteArray()
+            return MessageDigest.getInstance("SHA-256").digest(hashInput)
+        }
+
+        private fun encodeUncompressedEcPoint(pub: ECPublicKey): ByteArray {
+            val x = toFixed32(pub.w.affineX)
+            val y = toFixed32(pub.w.affineY)
+            return byteArrayOf(0x04) + x + y
+        }
+
+        private fun decodeUncompressedEcPoint(encoded: ByteArray, reference: ECPublicKey): ECPublicKey {
+            require(encoded.size == 65 && encoded[0].toInt() == 0x04) { "Unexpected EC point encoding" }
+            val x = BigInteger(1, encoded.copyOfRange(1, 33))
+            val y = BigInteger(1, encoded.copyOfRange(33, 65))
+            val spec = ECPublicKeySpec(ECPoint(x, y), reference.params)
+            return KeyFactory.getInstance("EC").generatePublic(spec) as ECPublicKey
+        }
+
+        private fun toFixed32(value: BigInteger): ByteArray {
+            val raw = value.toByteArray()
+            return when {
+                raw.size == 32 -> raw
+                raw.size > 32 -> raw.copyOfRange(raw.size - 32, raw.size)
+                else -> ByteArray(32 - raw.size) + raw
+            }
+        }
+
+        private fun readSshString(data: ByteArray, offset: Int): Pair<ByteArray, Int> {
+            val len = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.BIG_ENDIAN).int
+            val start = offset + 4
+            return data.copyOfRange(start, start + len) to (start + len)
+        }
+
+        private fun writeSshNameList(out: OutputStream, value: String) =
+            writeSshString(out, value.toByteArray(Charsets.US_ASCII))
+
+        private fun writeSshString(out: OutputStream, bytes: ByteArray) {
+            writeInt(out, bytes.size)
+            out.write(bytes)
+        }
+
+        private fun writeSshMpint(out: OutputStream, value: BigInteger) {
+            if (value == BigInteger.ZERO) {
+                writeInt(out, 0)
+            } else {
+                writeSshString(out, value.toByteArray())
+            }
+        }
+
+        private fun writeInt(out: OutputStream, value: Int) {
+            out.write((value ushr 24) and 0xFF)
+            out.write((value ushr 16) and 0xFF)
+            out.write((value ushr 8) and 0xFF)
+            out.write(value and 0xFF)
+        }
+
+        override fun close() {
+            closed = true
+            runCatching { serverSocket.close() }
+            acceptThread.join(1_000)
+        }
+
+        private companion object {
+            const val SSH_MSG_KEXINIT = 20
+            const val SSH_MSG_NEWKEYS = 21
+            const val SSH_MSG_KEX_ECDH_INIT = 30
+            const val SSH_MSG_KEX_ECDH_REPLY = 31
         }
     }
 

@@ -458,10 +458,13 @@ class PtpIpSession internal constructor(
         if (shouldUseSsh) {
             val jsch = JSch()
             val knownHosts = config.knownHostsFile
-            if (knownHosts != null) {
+            val alreadyPinned = if (knownHosts != null) {
                 knownHosts.parentFile?.mkdirs()
                 if (!knownHosts.exists()) knownHosts.createNewFile()
                 jsch.setKnownHosts(knownHosts.absolutePath)
+                !jsch.hostKeyRepository.getHostKey(config.host, null).isNullOrEmpty()
+            } else {
+                false
             }
             val session = jsch.getSession(config.sshUsername, config.host, PtpConstants.SSH_ACCESS_AUTHEN_PORT)
             session.setPassword(config.sshPassword)
@@ -472,7 +475,7 @@ class PtpIpSession internal constructor(
                     override fun getPassword(): String? = config.sshPassword
                     override fun promptPassword(message: String?): Boolean = true
                     override fun promptPassphrase(message: String?): Boolean = false
-                    override fun promptYesNo(message: String?): Boolean = true
+                    override fun promptYesNo(message: String?): Boolean = !alreadyPinned
                     override fun showMessage(message: String?) = Unit
                 }
                 session.setConfig(Properties().apply {
@@ -498,7 +501,8 @@ class PtpIpSession internal constructor(
                 val msg = e.message.orEmpty()
                 diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.ERROR, "SSH", "Port 22 failed for ${config.host}: $msg")
                 if (msg.contains("HostKey has been changed", ignoreCase = true) ||
-                    msg.contains("Remote host identification has changed", ignoreCase = true)
+                    msg.contains("Remote host identification has changed", ignoreCase = true) ||
+                    msg.contains("reject HostKey", ignoreCase = true)
                 ) {
                     error(
                         "Camera SSH host key changed for ${config.host} (possible network spoofing or camera reset). " +
