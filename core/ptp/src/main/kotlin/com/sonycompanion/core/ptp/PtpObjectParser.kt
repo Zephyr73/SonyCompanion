@@ -71,7 +71,7 @@ object PtpObjectParser {
     fun parseUint32Array(data: ByteArray): List<Int> {
         if (data.size < 4) return emptyList()
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        val count = buf.int.coerceAtMost((data.size - 4) / 4)
+        val count = buf.int.coerceIn(0, (data.size - 4) / 4)
         return List(count) { buf.int }
     }
 

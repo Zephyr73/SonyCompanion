@@ -41,6 +41,24 @@ class PtpParsersTest {
     }
 
     @Test
+    fun `parseUint32Array returns emptyList when count has bit 31 set`() {
+        val maxUint32Only = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0xFFFFFFFF.toInt())
+        }.array()
+        val maxUint32WithTrailing = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0xFFFFFFFF.toInt())
+            putInt(0x10001)
+        }.array()
+        val minIntOnly = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(Int.MIN_VALUE)
+        }.array()
+
+        assertEquals(emptyList<Int>(), PtpObjectParser.parseUint32Array(maxUint32Only))
+        assertEquals(emptyList<Int>(), PtpObjectParser.parseUint32Array(maxUint32WithTrailing))
+        assertEquals(emptyList<Int>(), PtpObjectParser.parseUint32Array(minIntOnly))
+    }
+
+    @Test
     fun `parseDeviceInfo detects Sony RemoteTransfer SDIO and model`() {
         val out = ByteArrayOutputStream()
         val hdr = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
