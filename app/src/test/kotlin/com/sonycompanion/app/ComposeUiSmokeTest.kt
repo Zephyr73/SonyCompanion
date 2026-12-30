@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,6 +23,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.sonycompanion.app.camera.WifiDirectSection
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfileEditorDialog
+import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.app.settings.DiagnosticsActions
 import com.sonycompanion.app.transfer.WifiTransferPromptDialog
@@ -37,6 +39,9 @@ import com.sonycompanion.core.model.PictureProfileGamma
 import com.sonycompanion.core.model.PictureProfileParameters
 import com.sonycompanion.core.model.PictureProfilePreset
 import com.sonycompanion.core.model.PictureProfileSlot
+import com.sonycompanion.core.ptp.CameraMediaItem
+import com.sonycompanion.core.ptp.CameraMediaKind
+import com.sonycompanion.core.ptp.MediaThumbnailCache
 import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
@@ -711,5 +716,71 @@ class ComposeUiSmokeTest {
 
         composeRule.onNodeWithText("Connect Wi-Fi").assertDoesNotExist()
         composeRule.onNodeWithText("Shared Wi-Fi").assertDoesNotExist()
+    }
+
+    @Test
+    fun `MediaThumbTile transitions from loading to non-loading failed state when thumbnail fails`() {
+        val store = MediaBitmapStore(MediaThumbnailCache(ApplicationProvider.getApplicationContext()))
+        val item = CameraMediaItem(
+            objectHandle = 0x0001_0001,
+            filename = "DSC00001.JPG",
+            objectFormat = PtpConstants.FORMAT_EXIF_JPEG,
+            sizeBytes = 1024L,
+            width = 1616,
+            height = 1080,
+            captureDateRaw = "20261220T120000",
+            kind = CameraMediaKind.JPEG,
+        )
+        val uiState = TransferUiState(
+            items = listOf(item),
+            filteredItems = listOf(item),
+            sections = listOf(
+                MediaSectionUi(
+                    title = "Today",
+                    items = listOf(item),
+                    handles = listOf(item.objectHandle),
+                ),
+            ),
+            totalGridItems = 2,
+        )
+
+        composeRule.setContent {
+            SonyCompanionTheme {
+                Box(modifier = Modifier.size(width = 412.dp, height = 915.dp)) {
+                    TransferScreen(
+                        state = uiState,
+                        connection = ConnectionUiState(),
+                        bitmapStore = store,
+                        onNavigateToCamera = {},
+                        onRefreshUsb = {},
+                        onScanViaUsb = {},
+                        onScanViaWifi = {},
+                        onGroupByChange = {},
+                        onToggleSortOrder = {},
+                        onUpdateSettings = {},
+                        onToggleSelect = {},
+                        onToggleGroupSelect = {},
+                        onClearSelection = {},
+                        onDownloadSelected = {},
+                        onOpenViewer = {},
+                        onCloseViewer = {},
+                        onLoadViewerDetails = {},
+                        onDownloadSingle = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Loading thumbnail").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Thumbnail unavailable").assertDoesNotExist()
+
+        store.markHandleFailed(item.objectHandle)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithContentDescription("Thumbnail unavailable")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithContentDescription("Thumbnail unavailable").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Loading thumbnail").assertDoesNotExist()
     }
 }

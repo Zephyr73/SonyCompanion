@@ -145,6 +145,7 @@ class MediaSessionActor(
 
     private val immediateQueue = ConcurrentLinkedQueue<ImmediateTask>()
     private val visibleItemsRef = AtomicReference<List<CameraMediaItem>>(emptyList())
+    private val thumbAttempts = ConcurrentHashMap<Int, Int>()
     private val failedThumbHandles = ConcurrentHashMap.newKeySet<Int>()
     private val fetchedThumbHandles = ConcurrentHashMap.newKeySet<Int>()
 
@@ -162,6 +163,7 @@ class MediaSessionActor(
     private var onCatalogCompleteCb: ((List<CameraMediaItem>) -> Unit)? = null
     private var onCatalogErrorCb: ((Throwable) -> Unit)? = null
     private var onThumbLoadedCb: ((Int, ByteArray) -> Unit)? = null
+    private var onThumbFailedCb: ((Int) -> Unit)? = null
 
     init {
         scope.launch {
@@ -227,6 +229,7 @@ class MediaSessionActor(
     private fun fetchNextVisibleThumb(endpoint: PtpEndpoint, item: CameraMediaItem) {
         val cached = thumbnailCache.get(item)
         if (cached != null) {
+            thumbAttempts.remove(item.objectHandle)
             fetchedThumbHandles.add(item.objectHandle)
             onThumbLoadedCb?.invoke(item.objectHandle, cached)
             return
@@ -247,23 +250,37 @@ class MediaSessionActor(
         val bytes = resp?.data
         if (resp?.responseCode == PtpConstants.RESP_OK && bytes != null && bytes.isNotEmpty()) {
             thumbnailCache.put(item, bytes)
+            thumbAttempts.remove(item.objectHandle)
             fetchedThumbHandles.add(item.objectHandle)
             onThumbLoadedCb?.invoke(item.objectHandle, bytes)
-        } else {
-            failedThumbHandles.add(item.objectHandle)
+        } else if (!closeRequested.get() && !shutdownRequested.get()) {
+            val nextAttempts = (thumbAttempts[item.objectHandle] ?: 0) + 1
+            if (nextAttempts >= MAX_THUMB_ATTEMPTS) {
+                thumbAttempts.remove(item.objectHandle)
+                failedThumbHandles.add(item.objectHandle)
+                onThumbFailedCb?.invoke(item.objectHandle)
+            } else {
+                thumbAttempts[item.objectHandle] = nextAttempts
+            }
         }
     }
 
     private fun findNextVisibleThumbItem(): CameraMediaItem? {
         val visible = visibleItemsRef.get()
+        var best: CameraMediaItem? = null
+        var bestAttempts = Int.MAX_VALUE
         for (item in visible) {
             if (item.kind == CameraMediaKind.OTHER) continue
             val h = item.objectHandle
-            if (h !in fetchedThumbHandles && h !in failedThumbHandles) {
-                return item
+            if (h in fetchedThumbHandles || h in failedThumbHandles) continue
+            val attempts = thumbAttempts[h] ?: 0
+            if (attempts < bestAttempts) {
+                best = item
+                bestAttempts = attempts
+                if (attempts == 0) break
             }
         }
-        return null
+        return best
     }
 
     private fun closeActiveEndpoint() {
@@ -287,9 +304,11 @@ class MediaSessionActor(
         onCatalogComplete: (items: List<CameraMediaItem>) -> Unit,
         onCatalogError: (Throwable) -> Unit,
         onThumbnailLoaded: (handle: Int, bytes: ByteArray) -> Unit,
+        onThumbnailFailed: (handle: Int) -> Unit = {},
     ) {
         val gen = sessionGeneration.incrementAndGet()
         visibleItemsRef.set(emptyList())
+        thumbAttempts.clear()
         failedThumbHandles.clear()
         fetchedThumbHandles.clear()
 
@@ -308,6 +327,7 @@ class MediaSessionActor(
                     onCatalogCompleteCb = onCatalogComplete
                     onCatalogErrorCb = onCatalogError
                     onThumbLoadedCb = onThumbnailLoaded
+                    onThumbFailedCb = onThumbnailFailed
                     catalogScanner.start(source, onCatalogComplete)
                     Unit
                 },
@@ -433,5 +453,6 @@ class MediaSessionActor(
 
     companion object {
         private const val TAG = "SonyMediaActor"
+        internal const val MAX_THUMB_ATTEMPTS = 3
     }
 }

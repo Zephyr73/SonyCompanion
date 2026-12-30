@@ -17,7 +17,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+sealed interface GridThumbState {
+    data object Loading : GridThumbState
+    data class Ready(val bitmap: ImageBitmap) : GridThumbState
+    data object Failed : GridThumbState
+}
 
 /**
  * Off-main-thread EXIF-aware JPEG decoder and bounded LRU bitmap cache for Transfer grid
@@ -41,12 +48,24 @@ class MediaBitmapStore(
     }
 
     private val viewerVersionSeq = AtomicInteger(0)
+    private val failedHandles = ConcurrentHashMap.newKeySet<Int>()
 
     private val _updatedHandles = MutableSharedFlow<Int>(extraBufferCapacity = 64)
     val updatedHandles: SharedFlow<Int> = _updatedHandles.asSharedFlow()
 
     fun notifyHandleUpdated(handle: Int) {
+        failedHandles.remove(handle)
         _updatedHandles.tryEmit(handle)
+    }
+
+    fun markHandleFailed(handle: Int) {
+        failedHandles.add(handle)
+        _updatedHandles.tryEmit(handle)
+    }
+
+    fun clearFailedHandles() {
+        failedHandles.clear()
+        _updatedHandles.tryEmit(CACHE_CLEARED_HANDLE)
     }
 
     fun clearViewerPreviews() {
@@ -56,6 +75,7 @@ class MediaBitmapStore(
     fun clearMemory() {
         gridCache.evictAll()
         viewerCache.evictAll()
+        failedHandles.clear()
         _updatedHandles.tryEmit(CACHE_CLEARED_HANDLE)
     }
 
@@ -65,6 +85,12 @@ class MediaBitmapStore(
     }
 
     fun peekGridThumbnail(handle: Int): ImageBitmap? = gridCache.get(handle)
+
+    fun peekGridThumbState(handle: Int): GridThumbState {
+        gridCache.get(handle)?.let { return GridThumbState.Ready(it) }
+        if (handle in failedHandles) return GridThumbState.Failed
+        return GridThumbState.Loading
+    }
 
     suspend fun loadGridThumbnail(item: CameraMediaItem): ImageBitmap? {
         gridCache.get(item.objectHandle)?.let { return it }
@@ -82,24 +108,47 @@ class MediaBitmapStore(
 
     /**
      * Loads the grid thumbnail for [item], waiting without cancelling sibling tiles if
-     * [MediaSessionActor] has not finished fetching it from the camera yet.
+     * [MediaSessionActor] has not finished fetching it from the camera yet, and returning
+     * [GridThumbState.Failed] if fetching permanently fails.
      */
-    suspend fun awaitAndLoadGridThumbnail(item: CameraMediaItem): ImageBitmap? {
-        loadGridThumbnail(item)?.let { return it }
-        var loaded: ImageBitmap? = null
+    suspend fun awaitGridThumbState(item: CameraMediaItem): GridThumbState {
+        loadGridThumbnail(item)?.let { return GridThumbState.Ready(it) }
+        if (item.objectHandle in failedHandles) return GridThumbState.Failed
+        var resolved: GridThumbState? = null
         _updatedHandles
             .onSubscription {
-                loaded = loadGridThumbnail(item)
-                if (loaded != null) emit(item.objectHandle)
+                val loaded = loadGridThumbnail(item)
+                if (loaded != null) {
+                    resolved = GridThumbState.Ready(loaded)
+                    emit(item.objectHandle)
+                } else if (item.objectHandle in failedHandles) {
+                    resolved = GridThumbState.Failed
+                    emit(item.objectHandle)
+                }
             }
             .first { event ->
-                if (loaded != null) return@first true
+                if (resolved != null) return@first true
                 if (event != item.objectHandle && event != CACHE_CLEARED_HANDLE) return@first false
-                loaded = loadGridThumbnail(item)
-                loaded != null
+                val loaded = loadGridThumbnail(item)
+                if (loaded != null) {
+                    resolved = GridThumbState.Ready(loaded)
+                    true
+                } else if (item.objectHandle in failedHandles) {
+                    resolved = GridThumbState.Failed
+                    true
+                } else {
+                    false
+                }
             }
-        return loaded
+        return resolved ?: GridThumbState.Loading
     }
+
+    /**
+     * Loads the grid thumbnail for [item], waiting without cancelling sibling tiles if
+     * [MediaSessionActor] has not finished fetching it from the camera yet.
+     */
+    suspend fun awaitAndLoadGridThumbnail(item: CameraMediaItem): ImageBitmap? =
+        (awaitGridThumbState(item) as? GridThumbState.Ready)?.bitmap
 
     fun peekViewerPreview(handle: Int): ImageBitmap? =
         viewerCache.get(handle)?.bitmap

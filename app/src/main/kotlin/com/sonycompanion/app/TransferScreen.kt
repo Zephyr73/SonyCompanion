@@ -22,12 +22,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,14 +46,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sonycompanion.app.media.GridThumbState
 import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.transfer.MediaViewerOverlay
 import com.sonycompanion.app.transfer.TransferFastScrollbar
@@ -526,12 +530,12 @@ private fun MediaThumbTile(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val thumbBitmap by produceState<ImageBitmap?>(
-        initialValue = bitmapStore.peekGridThumbnail(item.objectHandle),
+    val thumbState by produceState<GridThumbState>(
+        initialValue = bitmapStore.peekGridThumbState(item.objectHandle),
         key1 = item.objectHandle,
     ) {
-        if (value == null) {
-            value = bitmapStore.awaitAndLoadGridThumbnail(item)
+        if (value !is GridThumbState.Ready) {
+            value = bitmapStore.awaitGridThumbState(item)
         }
     }
 
@@ -548,22 +552,47 @@ private fun MediaThumbTile(
                 onLongClick = onLongPress,
             ),
     ) {
-        val loadedThumb = thumbBitmap
-        if (loadedThumb != null) {
-            Image(
-                bitmap = loadedThumb,
-                contentDescription = item.filename,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = item.kind.name,
-                    fontSize = 10.sp,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = SonyAlphaPalette.TextMuted,
+        when (val state = thumbState) {
+            is GridThumbState.Ready -> {
+                Image(
+                    bitmap = state.bitmap,
+                    contentDescription = item.filename,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
+            }
+
+            GridThumbState.Loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .semantics { contentDescription = "Loading thumbnail" },
+                        strokeWidth = 1.5.dp,
+                        color = SonyAlphaPalette.TextMuted,
+                    )
+                }
+            }
+
+            GridThumbState.Failed -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BrokenImage,
+                        contentDescription = "Thumbnail unavailable",
+                        modifier = Modifier.size(18.dp),
+                        tint = SonyAlphaPalette.TextMuted,
+                    )
+                    Text(
+                        text = item.kind.name,
+                        fontSize = 9.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = SonyAlphaPalette.TextMuted,
+                    )
+                }
             }
         }
 

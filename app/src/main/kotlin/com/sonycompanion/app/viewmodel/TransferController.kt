@@ -270,6 +270,7 @@ internal class TransferController(
         scanMediaJob = host.scope.launch {
             host.ensureRemoteSessionClosed()
             host.bitmapStore.clearViewerPreviews()
+            host.bitmapStore.clearFailedHandles()
             _state.update {
                 it.copy(
                     activeMethod = method,
@@ -317,6 +318,9 @@ internal class TransferController(
                     },
                     onThumbnailLoaded = { handle, _ ->
                         host.bitmapStore.notifyHandleUpdated(handle)
+                    },
+                    onThumbnailFailed = { handle ->
+                        host.bitmapStore.markHandleFailed(handle)
                     },
                 )
             }.onFailure { err ->

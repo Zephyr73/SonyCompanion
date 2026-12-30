@@ -14,6 +14,7 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Camera Readiness Feedback & Diagnostics Polish (`LooksController`, `LooksScreen`, `DiagnosticsComponents`, `CameraSetupGuideDialog`, `AlphaComponents`)**: Manual **Check Camera Status** now confirms when the camera is ready (e.g., `Camera ready · Mode A · PP Off`); disabled JetBrains Mono ligatures in monospace log viewers so `===` renders literally; fixed pluralization (`1 file` / `N files`); updated Setup Guide button label (`Pair another camera`) and Wi-Fi Direct vs. Shared Wi-Fi SSH guidance; tightened `AlphaModal` header/footer padding on compact landscape heights.
 
 ### Fixed
+- **Bounded Thumbnail Retries & Failed Tile State (`MediaSessionActor`, `MediaBitmapStore`, `TransferController`, `TransferScreen`)**: Retried transient thumbnail failures up to 3 attempts in round-robin order so failing items do not starve other visible thumbnails, and transitioned permanently failed tiles to a non-loading placeholder instead of spinning indefinitely (A47).
 - **SSH Access Authentication & TOFU Host-Key Pinning (`PtpIpSession`)**:
   - Rejected changed SSH host keys on previously pinned cameras instead of accepting them during TOFU verification, preventing credentials from being sent to an impostor (A1).
   - Implemented `UIKeyboardInteractive` for Sony SSH Access Authentication so `keyboard-interactive` password prompts complete properly on α6700 cameras (A49).

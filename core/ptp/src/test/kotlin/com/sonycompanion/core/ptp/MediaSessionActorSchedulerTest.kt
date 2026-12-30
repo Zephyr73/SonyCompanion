@@ -220,6 +220,163 @@ class MediaSessionActorSchedulerTest {
         }
     }
 
+    @Test
+    fun `transient thumbnail failure is retried without starving other visible thumbnails`() = runBlocking {
+        val cache = MediaThumbnailCache.forDirectory(tempFolder.newFolder("retry_thumbs"))
+        val actor = MediaSessionActor(cache, DiagnosticsSink.NoOp)
+
+        val handleA = 0x0001_0001
+        val handleB = 0x0001_0002
+        val itemA = CameraMediaItem(
+            objectHandle = handleA,
+            filename = "DSC00001.JPG",
+            objectFormat = PtpConstants.FORMAT_EXIF_JPEG,
+            sizeBytes = 4L,
+            width = 1616,
+            height = 1080,
+            captureDateRaw = "20261220T120000",
+            kind = CameraMediaKind.JPEG,
+        )
+        val itemB = itemA.copy(objectHandle = handleB, filename = "DSC00002.JPG")
+        val fakeThumb = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+
+        val requestOrder = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val attemptsA = AtomicInteger(0)
+        val loadedLatch = CountDownLatch(2)
+        val loadedHandles = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val failedHandles = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "FakeRetry"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                if (opCode == PtpConstants.OP_GET_THUMB) {
+                    val handle = params.first()
+                    requestOrder.add(handle)
+                    return if (handle == handleA && attemptsA.incrementAndGet() == 1) {
+                        PtpResult(0x2019, null) // Device busy on first try
+                    } else {
+                        PtpResult(PtpConstants.RESP_OK, fakeThumb)
+                    }
+                }
+                return PtpResult(PtpConstants.RESP_OK, null)
+            }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                PtpConstants.RESP_OK
+
+            override fun streamData(
+                opCode: Short,
+                params: IntArray,
+                destination: OutputStream,
+                onProgress: (Long) -> Unit,
+            ): Int = PtpConstants.RESP_OK
+
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        try {
+            actor.startSession(
+                openEndpoint = {
+                    endpoint to MediaSessionSource.LegacyPtp(devInfo = null, handles = emptyList())
+                },
+                onCatalogUpdate = { _, _, _ -> },
+                onCatalogComplete = { },
+                onCatalogError = { },
+                onThumbnailLoaded = { h, _ ->
+                    loadedHandles.add(h)
+                    loadedLatch.countDown()
+                },
+                onThumbnailFailed = { h -> failedHandles.add(h) },
+            )
+            actor.updateVisibleItems(listOf(itemA, itemB))
+
+            assertTrue("Expected both thumbnails to load after retry", loadedLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf(handleA, handleB, handleA), requestOrder)
+            assertTrue(failedHandles.isEmpty())
+            assertTrue(handleA in loadedHandles && handleB in loadedHandles)
+        } finally {
+            actor.shutdown()
+        }
+    }
+
+    @Test
+    fun `permanently failing thumbnail stops after bounded retries without looping or blocking others`() = runBlocking {
+        val cache = MediaThumbnailCache.forDirectory(tempFolder.newFolder("perm_fail_thumbs"))
+        val actor = MediaSessionActor(cache, DiagnosticsSink.NoOp)
+
+        val handleFail = 0x0001_0010
+        val handleOk = 0x0001_0011
+        val itemFail = CameraMediaItem(
+            objectHandle = handleFail,
+            filename = "DSC00010.JPG",
+            objectFormat = PtpConstants.FORMAT_EXIF_JPEG,
+            sizeBytes = 4L,
+            width = 1616,
+            height = 1080,
+            captureDateRaw = "20261220T120000",
+            kind = CameraMediaKind.JPEG,
+        )
+        val itemOk = itemFail.copy(objectHandle = handleOk, filename = "DSC00011.JPG")
+        val fakeThumb = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+
+        val failAttempts = AtomicInteger(0)
+        val loadedLatch = CountDownLatch(1)
+        val failedLatch = CountDownLatch(1)
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "FakePermFail"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                if (opCode == PtpConstants.OP_GET_THUMB) {
+                    val handle = params.first()
+                    return if (handle == handleFail) {
+                        failAttempts.incrementAndGet()
+                        PtpResult(0x2002, null)
+                    } else {
+                        PtpResult(PtpConstants.RESP_OK, fakeThumb)
+                    }
+                }
+                return PtpResult(PtpConstants.RESP_OK, null)
+            }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                PtpConstants.RESP_OK
+
+            override fun streamData(
+                opCode: Short,
+                params: IntArray,
+                destination: OutputStream,
+                onProgress: (Long) -> Unit,
+            ): Int = PtpConstants.RESP_OK
+
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        try {
+            actor.startSession(
+                openEndpoint = {
+                    endpoint to MediaSessionSource.LegacyPtp(devInfo = null, handles = emptyList())
+                },
+                onCatalogUpdate = { _, _, _ -> },
+                onCatalogComplete = { },
+                onCatalogError = { },
+                onThumbnailLoaded = { _, _ -> loadedLatch.countDown() },
+                onThumbnailFailed = { h ->
+                    if (h == handleFail) failedLatch.countDown()
+                },
+            )
+            actor.updateVisibleItems(listOf(itemFail, itemOk))
+
+            assertTrue("Expected sibling thumbnail to load", loadedLatch.await(3, TimeUnit.SECONDS))
+            assertTrue("Expected permanent failure callback", failedLatch.await(3, TimeUnit.SECONDS))
+            Thread.sleep(100)
+            assertEquals(MediaSessionActor.MAX_THUMB_ATTEMPTS, failAttempts.get())
+        } finally {
+            actor.shutdown()
+        }
+    }
+
     private fun buildSingleJpegPagePayload(): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(ByteArray(0x90))
