@@ -363,6 +363,63 @@ class PtpIpSessionTest {
     }
 
     @Test
+    fun `openRemoteEndpoint closes evtSocket when InitEvent read fails`() {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val createdSockets = java.util.Collections.synchronizedList(mutableListOf<Socket>())
+        val trackingFactory = object : SocketFactory() {
+            override fun createSocket(): Socket = Socket().also { createdSockets.add(it) }
+            override fun createSocket(host: String, port: Int): Socket = Socket(host, port).also { createdSockets.add(it) }
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+                Socket(host, port, localHost, localPort).also { createdSockets.add(it) }
+            override fun createSocket(host: InetAddress, port: Int): Socket = Socket(host, port).also { createdSockets.add(it) }
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+                Socket(address, port, localAddress, localPort).also { createdSockets.add(it) }
+        }
+
+        val serverThread = thread(isDaemon = true) {
+            server.use { srv ->
+                val (cmdSock, cmdIn) = acceptNonProbeSocket(srv)
+                val cmdOut = cmdSock.getOutputStream()
+                readFullPacket(cmdIn)
+                cmdOut.write(
+                    ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(16)
+                        putInt(2) // PKT_INIT_COMMAND_ACK
+                        putInt(99)
+                        putInt(0)
+                    }.array(),
+                )
+                cmdOut.flush()
+
+                // Accept event socket, read InitEventRequest, then drop connection without replying.
+                val (evtSock, evtIn) = acceptNonProbeSocket(srv)
+                readFullPacket(evtIn)
+                evtSock.close()
+                cmdSock.close()
+            }
+        }
+
+        val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = port)
+        try {
+            session.openRemoteEndpoint(
+                WifiPtpConfig(host = "127.0.0.1", useAccessAuthenSsh = false, socketFactory = trackingFactory),
+            )
+            fail("Expected openRemoteEndpoint to fail when InitEventAck is dropped")
+        } catch (_: Throwable) {
+            // Expected
+        } finally {
+            serverThread.join(1_000)
+        }
+
+        assertTrue("Expected at least cmd and evt sockets to be created", createdSockets.size >= 2)
+        assertTrue(
+            "All created sockets (including evtSocket) must be closed on handshake failure",
+            createdSockets.all { it.isClosed },
+        )
+    }
+
+    @Test
     fun `first SSH connection pins host key and second connection with same key passes host verification`() {
         val knownHosts = createTempKnownHostsFile()
         try {

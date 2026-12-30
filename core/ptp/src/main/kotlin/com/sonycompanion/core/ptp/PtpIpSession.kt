@@ -502,6 +502,7 @@ class PtpIpSession internal constructor(
             }
             try {
                 session.connect(8_000)
+                sshSession = session
                 _lastTransportMode.value = PtpIpTransportMode.SSH_TUNNEL
                 diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "SSH", "Port 22 tunnel established to ${config.host} (TOFU verified)")
             } catch (e: JSchException) {
@@ -518,9 +519,6 @@ class PtpIpSession internal constructor(
                 }
                 error("SSH Access Authen. failed for '${config.sshUsername}' at ${config.host}: ${e.message}")
             }
-            targetPort = session.setPortForwardingL("127.0.0.1", 0, "localhost", ptpPort)
-            targetHost = "127.0.0.1"
-            sshSession = session
         } else {
             _lastTransportMode.value = PtpIpTransportMode.DIRECT_PTPIP
             val detail = if (config.useAccessAuthenSsh && !port22Open) {
@@ -531,19 +529,26 @@ class PtpIpSession internal constructor(
             diagnosticsSink.record(DiagChannel.PTP_IP, DiagSeverity.INFO, "Transport", detail)
         }
 
-        val factory = if (sshSession == null && config.socketFactory != null) {
-            config.socketFactory
-        } else {
-            SocketFactory.getDefault()
-        }
-
-        val cmdSocket = factory.createSocket()
-        cmdSocket.connect(InetSocketAddress(targetHost, targetPort), 6_000)
-        cmdSocket.soTimeout = 15_000
-
+        var cmdSocket: Socket? = null
+        var evtSocket: Socket? = null
         return try {
-            val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
-            val cmdOut: OutputStream = cmdSocket.getOutputStream()
+            if (sshSession != null) {
+                targetPort = sshSession.setPortForwardingL("127.0.0.1", 0, "localhost", ptpPort)
+                targetHost = "127.0.0.1"
+            }
+
+            val factory = if (sshSession == null && config.socketFactory != null) {
+                config.socketFactory
+            } else {
+                SocketFactory.getDefault()
+            }
+
+            val cmd = factory.createSocket().also { cmdSocket = it }
+            cmd.connect(InetSocketAddress(targetHost, targetPort), 6_000)
+            cmd.soTimeout = 15_000
+
+            val cmdIn = DataInputStream(BufferedInputStream(cmd.getInputStream()))
+            val cmdOut: OutputStream = cmd.getOutputStream()
 
             val guidBytes = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN).apply {
                 val id = UUID.nameUUIDFromBytes("SonyCompanion".toByteArray())
@@ -569,11 +574,11 @@ class PtpIpSession internal constructor(
             }
             val connectionNumber = ByteBuffer.wrap(ackPayload, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-            val evtSocket = factory.createSocket()
-            evtSocket.connect(InetSocketAddress(targetHost, targetPort), 6_000)
-            evtSocket.soTimeout = 15_000
-            val evtOut = evtSocket.getOutputStream()
-            val evtIn = DataInputStream(BufferedInputStream(evtSocket.getInputStream()))
+            val evt = factory.createSocket().also { evtSocket = it }
+            evt.connect(InetSocketAddress(targetHost, targetPort), 6_000)
+            evt.soTimeout = 15_000
+            val evtOut = evt.getOutputStream()
+            val evtIn = DataInputStream(BufferedInputStream(evt.getInputStream()))
 
             val initEvt = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
                 putInt(12)
@@ -585,14 +590,14 @@ class PtpIpSession internal constructor(
 
             val (_, evtAckType, _) = readPacket(evtIn)
             if (evtAckType != PKT_INIT_EVENT_ACK) {
-                evtSocket.close()
                 error("PTP/IP InitEvent failed (type=$evtAckType)")
             }
-            evtSocket.soTimeout = 0
+            evt.soTimeout = 0
 
-            OpenIpConnection(cmdSocket, evtSocket, cmdIn, evtIn, sshSession)
+            OpenIpConnection(cmd, evt, cmdIn, evtIn, sshSession)
         } catch (t: Throwable) {
-            runCatching { cmdSocket.close() }
+            runCatching { evtSocket?.close() }
+            runCatching { cmdSocket?.close() }
             runCatching { sshSession?.disconnect() }
             throw t
         }
