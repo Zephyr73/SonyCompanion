@@ -77,17 +77,17 @@ class PtpIpSession internal constructor(
     private inner class OpenIpConnection(
         val cmdSocket: Socket,
         val evtSocket: Socket,
+        val cmdIn: DataInputStream,
+        evtIn: DataInputStream,
         val sshSession: Session? = null,
     ) : AutoCloseable {
         val usedSsh: Boolean get() = sshSession != null
-        val cmdIn = DataInputStream(BufferedInputStream(cmdSocket.getInputStream()))
         val cmdOut: OutputStream = cmdSocket.getOutputStream()
         @Volatile
         var eventListener: ((Int) -> Unit)? = null
 
         private val evtThread: Thread = Thread {
             runCatching {
-                val evtIn = DataInputStream(BufferedInputStream(evtSocket.getInputStream()))
                 val header = ByteArray(8)
                 while (!evtSocket.isClosed) {
                     evtIn.readFully(header)
@@ -578,8 +578,9 @@ class PtpIpSession internal constructor(
                 evtSocket.close()
                 error("PTP/IP InitEvent failed (type=$evtAckType)")
             }
+            evtSocket.soTimeout = 0
 
-            OpenIpConnection(cmdSocket, evtSocket, sshSession)
+            OpenIpConnection(cmdSocket, evtSocket, cmdIn, evtIn, sshSession)
         } catch (t: Throwable) {
             runCatching { cmdSocket.close() }
             runCatching { sshSession?.disconnect() }

@@ -150,6 +150,86 @@ class PtpIpSessionTest {
     }
 
     @Test
+    fun `openRemoteEndpoint resets event socket soTimeout to 0 after handshake`() {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val createdSockets = java.util.Collections.synchronizedList(mutableListOf<Socket>())
+        val trackingFactory = object : SocketFactory() {
+            override fun createSocket(): Socket = Socket().also { createdSockets.add(it) }
+            override fun createSocket(host: String, port: Int): Socket = Socket(host, port).also { createdSockets.add(it) }
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+                Socket(host, port, localHost, localPort).also { createdSockets.add(it) }
+            override fun createSocket(host: InetAddress, port: Int): Socket = Socket(host, port).also { createdSockets.add(it) }
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+                Socket(address, port, localAddress, localPort).also { createdSockets.add(it) }
+        }
+
+        val serverThread = thread(isDaemon = true) {
+            server.use { srv ->
+                val (cmdSock, cmdIn) = acceptNonProbeSocket(srv)
+                val cmdOut = cmdSock.getOutputStream()
+                readFullPacket(cmdIn)
+                cmdOut.write(
+                    ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(16)
+                        putInt(2) // PKT_INIT_COMMAND_ACK
+                        putInt(7)
+                        putInt(0)
+                    }.array(),
+                )
+                cmdOut.flush()
+
+                val (evtSock, evtIn) = acceptNonProbeSocket(srv)
+                val evtOut = evtSock.getOutputStream()
+                readFullPacket(evtIn)
+                evtOut.write(
+                    ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(8)
+                        putInt(4) // PKT_INIT_EVENT_ACK
+                    }.array(),
+                )
+                evtOut.flush()
+
+                try {
+                    while (!cmdSock.isClosed) {
+                        val (pktType, payload) = readFullPacket(cmdIn)
+                        if (pktType == 6) {
+                            val txId = ByteBuffer.wrap(payload, 6, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            cmdOut.write(
+                                ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN).apply {
+                                    putInt(14)
+                                    putInt(7) // PKT_CMD_RESPONSE
+                                    putShort(PtpConstants.RESP_OK.toShort())
+                                    putInt(txId)
+                                }.array(),
+                            )
+                            cmdOut.flush()
+                        }
+                    }
+                } catch (_: IOException) {
+                } finally {
+                    cmdSock.close()
+                    evtSock.close()
+                }
+            }
+        }
+
+        val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = port)
+        val (endpoint, _) = session.openRemoteEndpoint(
+            WifiPtpConfig(host = "127.0.0.1", useAccessAuthenSsh = false, socketFactory = trackingFactory),
+        )
+        try {
+            val openSockets = createdSockets.filter { !it.isClosed }
+            assertEquals("Expected cmd and evt sockets to remain open", 2, openSockets.size)
+            val evtSocket = openSockets.last()
+            assertEquals("Event socket soTimeout must be reset to 0 after InitEventAck", 0, evtSocket.soTimeout)
+        } finally {
+            endpoint.close()
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
     fun `first SSH connection pins host key and second connection with same key passes host verification`() {
         val knownHosts = createTempKnownHostsFile()
         try {
