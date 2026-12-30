@@ -60,7 +60,10 @@ internal fun WifiTransferPromptDialog(
             qrStatus = message
         },
     )
-    val isAutoDiscovery = hostIp.equals("auto", ignoreCase = true) || hostIp.isBlank()
+    val trimmedHostIp = hostIp.trim()
+    val isAutoDiscovery = trimmedHostIp.equals("auto", ignoreCase = true) || trimmedHostIp.isEmpty()
+    val isSharedWifiMode = ssid.isBlank() &&
+        !trimmedHostIp.equals(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, ignoreCase = true)
     val sshCredentialsIncomplete = useSsh && (sshUser.trim().isEmpty() || sshPw.isEmpty())
 
     AlphaModal(
@@ -113,7 +116,7 @@ internal fun WifiTransferPromptDialog(
 
             AlphaSegmentedToggle(
                 options = persistentListOf("Shared Wi-Fi", "Camera Hotspot"),
-                selectedIndex = if (isAutoDiscovery && ssid.isBlank()) 0 else 1,
+                selectedIndex = if (isSharedWifiMode) 0 else 1,
                 onSelect = { idx ->
                     if (idx == 0) {
                         hostIp = "auto"
@@ -126,7 +129,7 @@ internal fun WifiTransferPromptDialog(
             )
 
             Text(
-                text = if (isAutoDiscovery && ssid.isBlank()) {
+                text = if (isSharedWifiMode) {
                     "Enable PC Remote and connect camera to your hotspot or router."
                 } else {
                     "Enable PC Remote with Wi-Fi Direct, or scan the camera QR code."

@@ -16,12 +16,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.sonycompanion.app.camera.WifiDirectSection
 import com.sonycompanion.app.looks.PictureProfileBlockerModal
 import com.sonycompanion.app.looks.PictureProfileEditorDialog
 import com.sonycompanion.app.settings.AdvancedDiagnosticsView
 import com.sonycompanion.app.settings.DiagnosticsActions
+import com.sonycompanion.app.transfer.WifiTransferPromptDialog
 import com.sonycompanion.app.ui.rememberPermissionFlow
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.model.CreativeLookBase
@@ -621,5 +624,60 @@ class ComposeUiSmokeTest {
         composeRule.onNodeWithContentDescription("App Guide").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Toggle Rule of Thirds Grid").assertDoesNotExist()
         composeRule.onNodeWithText("Connection timed out.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `WifiTransferPromptDialog keeps Shared Wi-Fi mode when entering a manual LAN IP`() {
+        composeRule.setContent {
+            SonyCompanionTheme {
+                WifiTransferPromptDialog(
+                    initial = TransferSettings(
+                        wifiSsid = "",
+                        wifiHostIp = "auto",
+                    ),
+                    onDismiss = {},
+                    onConnect = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("auto").performTextReplacement("192.168.1.50")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(
+            "Enable PC Remote and connect camera to your hotspot or router.",
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun `WifiDirectSection shows Connect Wi-Fi button when BLE-paired with static LAN IP`() {
+        var connectClicked = false
+        composeRule.setContent {
+            SonyCompanionTheme {
+                WifiDirectSection(
+                    connection = ConnectionUiState(
+                        savedCameraAddress = "AA:BB:CC:DD:EE:FF",
+                    ),
+                    bleConnection = BleConnectionState(
+                        isConnected = true,
+                    ),
+                    transferSettings = TransferSettings(
+                        wifiSsid = "",
+                        wifiHostIp = "192.168.1.50",
+                    ),
+                    qrFeedback = null,
+                    onQrFeedbackChange = {},
+                    onRunWithBleConnect = {},
+                    onWakeWifiViaBle = {},
+                    onConnectConfiguredWifi = { connectClicked = true },
+                    onDisconnectWifi = {},
+                    onConnectWifiQr = {},
+                    onOpenWifiSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Connect Wi-Fi").assertIsDisplayed().performClick()
+        assertTrue(connectClicked)
     }
 }

@@ -42,6 +42,7 @@ import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.app.qr.rememberWifiQrScanner
 import com.sonycompanion.core.ble.BleConnectionState
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
+import com.sonycompanion.core.ptp.PtpConstants
 import kotlinx.collections.immutable.ImmutableList
 
 @SuppressLint("MissingPermission")
@@ -430,12 +431,18 @@ internal fun WifiDirectSection(
 ) {
     val isWifiActive = connection.activeWifiSsid != null
     val canBleWake = connection.savedCameraAddress != null || (bleConnection.isConnected && bleConnection.isBonded)
-    val isSharedAuto = transferSettings.wifiHostIp.equals("auto", ignoreCase = true) &&
+    val trimmedHostIp = transferSettings.wifiHostIp.trim()
+    val isSharedAuto = trimmedHostIp.equals("auto", ignoreCase = true) &&
         transferSettings.wifiSsid.isBlank()
+    val isSharedStaticIp = transferSettings.wifiSsid.isBlank() &&
+        trimmedHostIp.isNotEmpty() &&
+        !trimmedHostIp.equals("auto", ignoreCase = true) &&
+        !trimmedHostIp.equals(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, ignoreCase = true)
     val wifiTitle = when {
         connection.activeWifiSsid != null -> connection.activeWifiSsid
         transferSettings.wifiSsid.isNotBlank() -> transferSettings.wifiSsid
-        transferSettings.wifiHostIp.equals("auto", ignoreCase = true) -> "Shared Wi-Fi"
+        isSharedAuto -> "Shared Wi-Fi"
+        isSharedStaticIp -> "Shared Wi-Fi ($trimmedHostIp)"
         else -> "Camera Hotspot"
     }
     val wifiFeedback = qrFeedback ?: connection.wifiStatusText.takeIf { it.isNotBlank() }
@@ -542,7 +549,9 @@ internal fun WifiDirectSection(
                     onFeedback = onQrFeedbackChange,
                 )
 
-                val showConnectBtn = isSharedAuto || transferSettings.wifiSsid.isNotBlank() || !canBleWake
+                val showConnectBtn = trimmedHostIp.isNotEmpty() ||
+                    transferSettings.wifiSsid.isNotBlank() ||
+                    !canBleWake
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
