@@ -549,7 +549,8 @@ internal fun WifiDirectSection(
                     onFeedback = onQrFeedbackChange,
                 )
 
-                val showConnectBtn = trimmedHostIp.isNotEmpty() ||
+                val showConnectBtn = isSharedAuto ||
+                    isSharedStaticIp ||
                     transferSettings.wifiSsid.isNotBlank() ||
                     !canBleWake
                 Row(

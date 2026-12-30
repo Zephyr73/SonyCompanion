@@ -40,6 +40,7 @@ import com.sonycompanion.core.model.PictureProfileSlot
 import com.sonycompanion.core.ptp.PictureProfileBlocker
 import com.sonycompanion.core.ptp.PictureProfileBlockerCode
 import com.sonycompanion.core.ptp.PictureProfileCameraReadiness
+import com.sonycompanion.core.ptp.PtpConstants
 import com.sonycompanion.core.ptp.SonyRemoteStatus
 import com.sonycompanion.core.ptp.SonyPropOption
 import kotlinx.collections.immutable.persistentListOf
@@ -679,5 +680,36 @@ class ComposeUiSmokeTest {
 
         composeRule.onNodeWithText("Connect Wi-Fi").assertIsDisplayed().performClick()
         assertTrue(connectClicked)
+    }
+
+    @Test
+    fun `WifiDirectSection hides Connect Wi-Fi button when BLE-paired with default direct IP and no SSID`() {
+        composeRule.setContent {
+            SonyCompanionTheme {
+                WifiDirectSection(
+                    connection = ConnectionUiState(
+                        savedCameraAddress = "AA:BB:CC:DD:EE:FF",
+                    ),
+                    bleConnection = BleConnectionState(
+                        isConnected = true,
+                    ),
+                    transferSettings = TransferSettings(
+                        wifiSsid = "",
+                        wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+                    ),
+                    qrFeedback = null,
+                    onQrFeedbackChange = {},
+                    onRunWithBleConnect = {},
+                    onWakeWifiViaBle = {},
+                    onConnectConfiguredWifi = {},
+                    onDisconnectWifi = {},
+                    onConnectWifiQr = {},
+                    onOpenWifiSettings = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Connect Wi-Fi").assertDoesNotExist()
+        composeRule.onNodeWithText("Shared Wi-Fi").assertDoesNotExist()
     }
 }

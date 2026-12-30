@@ -14,6 +14,21 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Camera Readiness Feedback & Diagnostics Polish (`LooksController`, `LooksScreen`, `DiagnosticsComponents`, `CameraSetupGuideDialog`, `AlphaComponents`)**: Manual **Check Camera Status** now confirms when the camera is ready (e.g., `Camera ready · Mode A · PP Off`); disabled JetBrains Mono ligatures in monospace log viewers so `===` renders literally; fixed pluralization (`1 file` / `N files`); updated Setup Guide button label (`Pair another camera`) and Wi-Fi Direct vs. Shared Wi-Fi SSH guidance; tightened `AlphaModal` header/footer padding on compact landscape heights.
 
 ### Fixed
+- **SSH Access Authentication & TOFU Host-Key Pinning (`PtpIpSession`)**:
+  - Rejected changed SSH host keys on previously pinned cameras instead of accepting them during TOFU verification, preventing credentials from being sent to an impostor (A1).
+  - Implemented `UIKeyboardInteractive` for Sony SSH Access Authentication so `keyboard-interactive` password prompts complete properly on α6700 cameras (A49).
+  - Forwarded SSH `direct-tcpip` tunnels to `"localhost"` instead of `"127.0.0.1"` to satisfy Sony's `PermitOpen localhost:15740` rule (A50).
+- **PTP/IP Session, Event Sync & Discovery Hardening (`PtpIpSession`, `PtpIpDiscovery`)**:
+  - Reset `evtSocket.soTimeout` to `0` after the PTP/IP event-channel handshake (and removed throwaway `BufferedInputStream` wrappers) so asynchronous Live View updates stay active after 15 seconds of idle time (A6).
+  - Tracked `activeConnection` inside `withRemoteTransport` and `turnOffCameraWifi` (cleared in `finally`) so `abortActiveSession()` immediately cancels stalled Wi-Fi probes and disconnect timeouts (A10).
+  - Closed `sshSession`, `cmdSocket`, and `evtSocket` cleanly when `openPtpIp` fails during port forwarding, connection, or the event handshake, preventing leaked sockets and `type=5` retry failures (A12).
+  - Treated EOF/blank SSH banners as non-Sony hosts in `PtpIpDiscovery.readSshBanner` / `isLikelySonyHost` so Shared Wi-Fi auto-discovery does not stop on unrelated LAN hosts closing port 22 (A11).
+- **Malformed PTP Response Guards (`SonyRemoteTransferParser`, `PtpObjectParser`)**:
+  - Prevented a 32-bit integer overflow in `parseCapturedDateList` when calculating byte length from untrusted `0x923B` counts, avoiding `OutOfMemoryError` crashes (A5).
+  - Guarded negative counts in `PtpObjectParser.parseUint32Array` so malformed Legacy PTP payloads no longer crash `List(-1)` before falling back to SDIO (A9).
+- **Shared LAN IP Preservation & Manual IP UI (`CameraConnectionHelpers`, `TransferDialogs`, `ConnectionCards`)**:
+  - Preserved a user's static Shared LAN Camera IP (when Hotspot SSID is blank and the IP is not `192.168.122.1`) across BLE credential merges on connect/reconnect (A18).
+  - Kept the **Shared Wi-Fi** toggle selected when entering a manual LAN IP in `WifiTransferPromptDialog`, displayed `Shared Wi-Fi (<ip>)` on the Connect card, and showed **Connect Wi-Fi** only for Shared Wi-Fi auto, Shared Wi-Fi static IP, a saved SSID, or when BLE wake is unavailable.
 - **Landscape Live View Clipping (`LiveViewLandscapeLayout`, `LiveViewComponents`)**: Widened the right control rail (`152.dp → 196.dp`), made disconnected status text scrollable, removed leading-space button padding, and added overflow guards so `SHUTTER`, `AF`, `PHOTO`/`VIDEO`, and long property values (`Color Temp`) never wrap or clip in landscape.
 - **Live View Stuck Loading After Tab Switch (`LiveViewController`, `MainViewModel`)**: Guaranteed `isBusy` and `isActionBusy` clear cleanly inside `cancelJobs()` and ownership-checked `finally` blocks when leaving the Live tab during a Wi-Fi Direct join, and triggered auto-connect via `onWifiBecameAvailable()` as soon as Wi-Fi comes up.
 - **QA Hardening Sweep (16 Findings)**:
