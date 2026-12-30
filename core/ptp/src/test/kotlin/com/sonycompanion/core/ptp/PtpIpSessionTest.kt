@@ -263,6 +263,8 @@ class PtpIpSessionTest {
                 )
                 assertEquals("pw", server.receivedKeyboardInteractivePassword.get())
                 assertTrue("Expected mock SSH server to report auth success", server.authSucceeded.get())
+                assertEquals("localhost", server.requestedForwardHost.get())
+                assertEquals(15740, server.requestedForwardPort.get())
                 assertEquals(PtpIpTransportMode.SSH_TUNNEL, session.lastTransportMode.value)
                 val pinned = knownHosts.readText()
                 assertTrue("Expected host key to be pinned for 127.0.0.1, got: '$pinned'", pinned.contains("127.0.0.1"))
@@ -349,6 +351,8 @@ class PtpIpSessionTest {
         val newKeysCount = AtomicInteger(0)
         val authSucceeded = AtomicBoolean(false)
         val receivedKeyboardInteractivePassword = AtomicReference<String?>(null)
+        val requestedForwardHost = AtomicReference<String?>(null)
+        val requestedForwardPort = AtomicInteger(-1)
 
         @Volatile
         private var closed = false
@@ -515,9 +519,22 @@ class PtpIpSessionTest {
                         if (response == expectedPassword) {
                             channel.writePacket(byteArrayOf(SSH_MSG_USERAUTH_SUCCESS.toByte()))
                             authSucceeded.set(true)
-                            // Keep socket open briefly so client completes session.connect() cleanly.
-                            Thread.sleep(250L)
-                            return
+                            // Wait for client's direct-tcpip SSH_MSG_CHANNEL_OPEN (90) to inspect forwarded target.
+                            while (true) {
+                                val next = channel.readPacket() ?: return
+                                val nextType = next.firstOrNull()?.toInt()?.and(0xFF) ?: return
+                                if (nextType == SSH_MSG_CHANNEL_OPEN) {
+                                    val (chanTypeBytes, afterType) = readSshString(next, offset = 1)
+                                    val chanType = String(chanTypeBytes, Charsets.US_ASCII)
+                                    if (chanType == "direct-tcpip") {
+                                        val (hostBytes, afterHost) = readSshString(next, offset = afterType + 12)
+                                        val port = ByteBuffer.wrap(next, afterHost, 4).order(ByteOrder.BIG_ENDIAN).int
+                                        requestedForwardHost.set(String(hostBytes, Charsets.US_ASCII))
+                                        requestedForwardPort.set(port)
+                                    }
+                                    return
+                                }
+                            }
                         } else {
                             val fail = ByteArrayOutputStream().apply {
                                 write(SSH_MSG_USERAUTH_FAILURE)
@@ -832,6 +849,7 @@ class PtpIpSessionTest {
             const val SSH_MSG_USERAUTH_SUCCESS = 52
             const val SSH_MSG_USERAUTH_INFO_REQUEST = 60
             const val SSH_MSG_USERAUTH_INFO_RESPONSE = 61
+            const val SSH_MSG_CHANNEL_OPEN = 90
         }
     }
 

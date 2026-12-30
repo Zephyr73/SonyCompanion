@@ -508,7 +508,7 @@ class PtpIpSession internal constructor(
                 }
                 error("SSH Access Authen. failed for '${config.sshUsername}' at ${config.host}: ${e.message}")
             }
-            targetPort = session.setPortForwardingL(0, "127.0.0.1", ptpPort)
+            targetPort = session.setPortForwardingL("127.0.0.1", 0, "localhost", ptpPort)
             targetHost = "127.0.0.1"
             sshSession = session
         } else {
