@@ -26,6 +26,39 @@ class CameraConnectionControllerTest {
     }
 
     @Test
+    fun `mergeBleHotspotCredentials preserves static Shared LAN IP when hotspot SSID is blank`() {
+        val staticLan = TransferSettings(
+            wifiSsid = "",
+            wifiPassword = "",
+            wifiHostIp = "192.168.1.50",
+            useAccessAuthenSsh = true,
+        )
+        val merged = CameraConnectionController.mergeBleHotspotCredentials(
+            current = staticLan,
+            ssid = "DIRECT-SONY-6700",
+            password = "secret-password",
+        )
+        assertEquals(staticLan, merged)
+    }
+
+    @Test
+    fun `mergeBleHotspotCredentials populates credentials when default Direct AP IP has blank SSID`() {
+        val defaultDirect = TransferSettings(
+            wifiSsid = "",
+            wifiPassword = "",
+            wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+        )
+        val merged = CameraConnectionController.mergeBleHotspotCredentials(
+            current = defaultDirect,
+            ssid = "DIRECT-SONY-6700",
+            password = "secret-password",
+        )
+        assertEquals("DIRECT-SONY-6700", merged.wifiSsid)
+        assertEquals("secret-password", merged.wifiPassword)
+        assertEquals(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, merged.wifiHostIp)
+    }
+
+    @Test
     fun `mergeBleHotspotCredentials populates direct hotspot credentials and default camera IP`() {
         val direct = TransferSettings(
             wifiSsid = "DIRECT-OLD",

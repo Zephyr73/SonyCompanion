@@ -18,9 +18,11 @@ internal object CameraConnectionHelpers {
         ssid: String?,
         password: String?,
     ): TransferSettings {
-        val isSharedAuto = current.wifiHostIp.equals("auto", ignoreCase = true) &&
-            current.wifiSsid.isBlank()
-        return if (isSharedAuto) {
+        val hostIp = current.wifiHostIp.trim()
+        val isSharedWifi = current.wifiSsid.isBlank() &&
+            hostIp.isNotEmpty() &&
+            !hostIp.equals(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, ignoreCase = true)
+        return if (isSharedWifi) {
             current
         } else {
             current.copy(
