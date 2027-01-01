@@ -2,7 +2,7 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
-## [Unreleased]
+## [0.1.83] - 2027-01-01
 
 ### Added
 - **Support on Ko-fi (`SettingsScreen`)**: Added an optional **Support on Ko-fi** row in Settings opening `https://ko-fi.com/tasrif` in the browser.
