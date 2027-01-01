@@ -145,10 +145,16 @@ internal fun AdvancedDiagnosticsView(
         }
     }
 
-    fun copyToClipboard(label: String, text: String) {
+    fun copyToClipboard(label: String, text: String, redact: Boolean = redactSensitive) {
+        val payload = if (redact) DiagnosticsRecorder.redact(text) else text
         val cm = context.getSystemService(ClipboardManager::class.java)
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        cm?.setPrimaryClip(ClipData.newPlainText(label, payload))
         actions.onShowBanner("Copied $label.")
+    }
+
+    fun copyInlineToClipboard(label: String, text: String) {
+        val mode = if (redactSensitive) "redacted" else "raw"
+        copyToClipboard("$label ($mode)", text, redact = redactSensitive)
     }
 
     fun launchExport(category: DiagnosticsCategory) {
@@ -205,7 +211,7 @@ internal fun AdvancedDiagnosticsView(
                     onClick = {
                         val report = actions.onBuildDiagnosticsReport(selectedCategory, redactSensitive)
                         val mode = if (redactSensitive) "redacted" else "raw"
-                        copyToClipboard("${selectedCategory.label} diagnostics ($mode)", report)
+                        copyToClipboard("${selectedCategory.label} diagnostics ($mode)", report, redact = false)
                     },
                 )
                 AlphaIconButton(
@@ -291,8 +297,9 @@ internal fun AdvancedDiagnosticsView(
                     liveViewStatusLabel = liveViewStatusLabel,
                     cacheMb = cacheMb,
                     isProbeBusy = isProbeBusy,
+                    redactSensitive = redactSensitive,
                     actions = actions,
-                    onCopyText = ::copyToClipboard,
+                    onCopyText = ::copyInlineToClipboard,
                 )
                 DiagnosticsCategory.BLE -> BleDiagnosticsSection(
                     bleConnection = bleConnection,
@@ -300,8 +307,9 @@ internal fun AdvancedDiagnosticsView(
                     diagnostics = diagnostics,
                     bleEntries = bleEntries,
                     totalBufferCount = entries.size,
+                    redactSensitive = redactSensitive,
                     actions = actions,
-                    onCopyText = ::copyToClipboard,
+                    onCopyText = ::copyInlineToClipboard,
                 )
                 DiagnosticsCategory.USB -> UsbDiagnosticsSection(
                     connection = connection,
@@ -311,8 +319,9 @@ internal fun AdvancedDiagnosticsView(
                     hasActiveMediaSession = hasActiveMediaSession,
                     liveViewStatusLabel = liveViewStatusLabel,
                     isProbeBusy = isProbeBusy,
+                    redactSensitive = redactSensitive,
                     actions = actions,
-                    onCopyText = ::copyToClipboard,
+                    onCopyText = ::copyInlineToClipboard,
                 )
                 DiagnosticsCategory.WIFI_PTP -> WifiDiagnosticsSection(
                     connection = connection,
@@ -324,8 +333,9 @@ internal fun AdvancedDiagnosticsView(
                     liveViewStatusLabel = liveViewStatusLabel,
                     cacheMb = cacheMb,
                     isProbeBusy = isProbeBusy,
+                    redactSensitive = redactSensitive,
                     actions = actions,
-                    onCopyText = ::copyToClipboard,
+                    onCopyText = ::copyInlineToClipboard,
                 )
             }
         }
@@ -356,6 +366,7 @@ private fun AllDiagnosticsSection(
     liveViewStatusLabel: String,
     cacheMb: Double,
     isProbeBusy: Boolean,
+    redactSensitive: Boolean,
     actions: DiagnosticsActions,
     onCopyText: (String, String) -> Unit,
 ) {
@@ -433,6 +444,7 @@ private fun AllDiagnosticsSection(
             totalBufferCount = entries.size,
             emptyText = "No diagnostics events recorded in this session.",
             onCopyText = { text -> onCopyText("Unified event stream", text) },
+            redactSensitive = redactSensitive,
         )
 
         if (bleConnection.discoveredServicesSummary.isNotBlank()) {
@@ -466,6 +478,7 @@ private fun BleDiagnosticsSection(
     diagnostics: DiagnosticsUiState,
     bleEntries: ImmutableList<DiagEntry>,
     totalBufferCount: Int,
+    redactSensitive: Boolean,
     actions: DiagnosticsActions,
     onCopyText: (String, String) -> Unit,
 ) {
@@ -518,6 +531,7 @@ private fun BleDiagnosticsSection(
             totalBufferCount = totalBufferCount,
             emptyText = "No BLE protocol events recorded in this session.",
             onCopyText = { text -> onCopyText("BLE events", text) },
+            redactSensitive = redactSensitive,
         )
 
         if (bleConnection.discoveredServicesSummary.isNotBlank()) {
@@ -549,6 +563,7 @@ private fun UsbDiagnosticsSection(
     hasActiveMediaSession: Boolean,
     liveViewStatusLabel: String,
     isProbeBusy: Boolean,
+    redactSensitive: Boolean,
     actions: DiagnosticsActions,
     onCopyText: (String, String) -> Unit,
 ) {
@@ -580,6 +595,7 @@ private fun UsbDiagnosticsSection(
             totalBufferCount = totalBufferCount,
             emptyText = "No USB diagnostics recorded in this session.",
             onCopyText = { text -> onCopyText("USB events", text) },
+            redactSensitive = redactSensitive,
         )
         DiagExpandableLogViewer(
             title = "USB Probe Output",
@@ -603,6 +619,7 @@ private fun WifiDiagnosticsSection(
     liveViewStatusLabel: String,
     cacheMb: Double,
     isProbeBusy: Boolean,
+    redactSensitive: Boolean,
     actions: DiagnosticsActions,
     onCopyText: (String, String) -> Unit,
 ) {
@@ -650,6 +667,7 @@ private fun WifiDiagnosticsSection(
             totalBufferCount = totalBufferCount,
             emptyText = "No Wi-Fi / PTP / Live / Media diagnostics recorded in this session.",
             onCopyText = { text -> onCopyText("Wi-Fi / Media / Live events", text) },
+            redactSensitive = redactSensitive,
         )
         DiagExpandableLogViewer(
             title = "Wi-Fi / PTP Probe Output",

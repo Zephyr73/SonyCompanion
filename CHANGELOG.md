@@ -8,6 +8,7 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **GPS Coordinate Formatting & Redaction on Comma-Decimal Locales (`SonyBleLocationChannel`, `DiagnosticsRecorder`)**: Formatted BLE GPS coordinates with `Locale.US` and updated `DiagnosticsRecorder.redact()` to also mask comma-decimal coordinates so exported redacted diagnostics never leak GPS locations on locales such as `de_DE` or `fr_FR` (A25).
 - **BLE CC06 Direct Wi-Fi SSID Hex Leak (`SonyBleWifiWakeController`, `BleCredentialParser`, `DiagnosticsRecorder`)**: Stopped logging raw hex previews of `CC06` Wi-Fi SSID bytes during BLE wake and masked ASCII-hex `DIRECT-` payloads in `DiagnosticsRecorder.redact()` (A26).
 - **SSH Access Authentication Username Leak (`DiagnosticsController`, `PtpIpSession`, `DiagnosticsRecorder`)**: Omitted the SSH username from **Test Wi-Fi Host** diagnostics output and SSH auth failure messages, and added username redaction rules to `DiagnosticsRecorder.redact()` (A27).
+- **Inline Diagnostics Copy Redaction (`AdvancedDiagnosticsView`, `DiagnosticsComponents`)**: Inline **Copy** links on Event Stream and Probe Output cards in Advanced Diagnostics now honor the **Redact sensitive data** setting (enabled by default), masking MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs before copying to the clipboard (A28).
 
 ## [0.1.83] - 2027-01-01
 

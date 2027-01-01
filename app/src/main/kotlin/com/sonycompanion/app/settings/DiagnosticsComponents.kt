@@ -141,6 +141,7 @@ internal fun DiagEventStreamSection(
     emptyText: String,
     onCopyText: (String) -> Unit,
     modifier: Modifier = Modifier,
+    redactSensitive: Boolean = true,
 ) {
     var severityFilter by rememberSaveable(title) { mutableStateOf(DiagSeverityFilter.ALL) }
     var searchQuery by rememberSaveable(title) { mutableStateOf("") }
@@ -158,6 +159,9 @@ internal fun DiagEventStreamSection(
     }
     val formattedText = remember(filteredEntries) {
         DiagnosticsRecorder.formatEntryList(filteredEntries)
+    }
+    val copyText = remember(filteredEntries, redactSensitive) {
+        DiagnosticsRecorder.formatEntryList(filteredEntries, redactSensitive = redactSensitive)
     }
 
     Column(
@@ -182,7 +186,7 @@ internal fun DiagEventStreamSection(
                 AlphaTextLink(
                     text = "Copy",
                     accent = true,
-                    onClick = { onCopyText(formattedText) },
+                    onClick = { onCopyText(copyText) },
                 )
             }
         }
