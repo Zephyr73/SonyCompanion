@@ -545,15 +545,35 @@ class PtpIpSessionTest {
         }
     }
 
+    @Test
+    fun `SSH auth failure error message omits sshUsername`() {
+        val knownHosts = createTempKnownHostsFile()
+        try {
+            val edKey = generateEd25519KeyPair()
+            MockSshKexServer("ssh-ed25519", edKey).use { server ->
+                val err = attemptSshConnect(server.port, knownHosts, sshUsername = "secret-alice")
+                val msg = err.message.orEmpty()
+                assertTrue("Expected SSH failure prefix, got: $msg", msg.startsWith("SSH Access Authen. failed at 127.0.0.1:"))
+                assertFalse("Error message must not leak sshUsername: $msg", msg.contains("secret-alice"))
+            }
+        } finally {
+            knownHosts.delete()
+        }
+    }
+
     private fun createTempKnownHostsFile(): File =
         File.createTempFile("sonycompanion-ssh-known-hosts-", ".tmp")
 
-    private fun attemptSshConnect(sshPort: Int, knownHosts: File): Throwable {
+    private fun attemptSshConnect(
+        sshPort: Int,
+        knownHosts: File,
+        sshUsername: String = "sony",
+    ): Throwable {
         val session = PtpIpSession(DiagnosticsSink.NoOp, ptpPort = 15740)
         val config = WifiPtpConfig(
             host = "127.0.0.1",
             useAccessAuthenSsh = true,
-            sshUsername = "sony",
+            sshUsername = sshUsername,
             sshPassword = "pw",
             socketFactory = RedirectingSshSocketFactory(sshPort = sshPort, refusedPort = 15740),
             knownHostsFile = knownHosts,

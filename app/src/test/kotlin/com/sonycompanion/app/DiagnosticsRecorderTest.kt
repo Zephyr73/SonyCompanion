@@ -1,6 +1,7 @@
 package com.sonycompanion.app
 
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
+import com.sonycompanion.app.viewmodel.DiagnosticsController
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import org.junit.Assert.assertEquals
@@ -81,5 +82,26 @@ class DiagnosticsRecorderTest {
         assertFalse(redacted.contains("44 49 52 45 43 54"))
         assertFalse(redacted.contains("6B 4A 55 31"))
         assertTrue(redacted.contains("<DIRECT hex redacted>"))
+    }
+
+    @Test
+    fun `redact masks SSH username patterns and formatSshAuthenSummary omits username`() {
+        val raw = "SSH Access Authen: Enabled (user=alice_cam)\n" +
+            "SSH Access Authen. failed for 'alice_cam' at 192.168.1.50: Auth fail\n" +
+            "SSH Access Authen: Off (user=<empty>)"
+        val redacted = DiagnosticsRecorder.redact(raw)
+
+        assertFalse(redacted.contains("alice_cam"))
+        assertTrue(redacted.contains("user=<redacted>"))
+        assertTrue(redacted.contains("failed for '<redacted>'"))
+        assertTrue(redacted.contains("user=<empty>"))
+
+        val setSummary = DiagnosticsController.formatSshAuthenSummary(useSsh = true, sshUsername = "alice_cam")
+        assertFalse(setSummary.contains("alice_cam"))
+        assertEquals("SSH Access Authen: Enabled (user set)", setSummary)
+        assertEquals(
+            "SSH Access Authen: Off (no user)",
+            DiagnosticsController.formatSshAuthenSummary(useSsh = false, sshUsername = "  "),
+        )
     }
 }

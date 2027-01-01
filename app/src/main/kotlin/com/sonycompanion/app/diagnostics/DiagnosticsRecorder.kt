@@ -96,6 +96,8 @@ class DiagnosticsRecorder(
         private val DIRECT_SSID_HEX_REGEX =
             Regex("""(?:\b[0-9A-Fa-f]{2}\s+){0,3}44\s+49\s+52\s+45\s+43\s+54\s+2[Dd](?:\s+[0-9A-Fa-f]{2})+""")
         private val LAN_IP_REGEX = Regex("""\b(?!192\.168\.122\.1\b|127\.0\.0\.1\b)(\d{1,3}\.\d{1,3}\.\d{1,3}\.)\d{1,3}\b""")
+        private val SSH_USER_KV_REGEX = Regex("""\buser=(?!<empty>|<redacted>)([^\s)]+)""")
+        private val SSH_USER_FAILED_REGEX = Regex("""\b(failed for ')[^']+(')""")
 
         fun redact(text: String): String = text
             .replace(MAC_REGEX, "XX:XX:XX:XX:XX:XX")
@@ -103,5 +105,7 @@ class DiagnosticsRecorder(
             .replace(DIRECT_SSID_REGEX, "DIRECT-<redacted>")
             .replace(DIRECT_SSID_HEX_REGEX, "<DIRECT hex redacted>")
             .replace(LAN_IP_REGEX) { m -> "${m.groupValues[1]}xxx" }
+            .replace(SSH_USER_KV_REGEX, "user=<redacted>")
+            .replace(SSH_USER_FAILED_REGEX) { m -> "${m.groupValues[1]}<redacted>${m.groupValues[2]}" }
     }
 }

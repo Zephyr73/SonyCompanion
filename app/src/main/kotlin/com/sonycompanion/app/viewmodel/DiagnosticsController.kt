@@ -304,7 +304,7 @@ internal class DiagnosticsController(
             val summary = buildString {
                 appendLine("Resolved Host: ${config.host} (${elapsed} ms)")
                 appendLine("Discovery Probe: ${discovered ?: "<none responded on probe>"}")
-                appendLine("SSH Access Authen: ${if (config.useAccessAuthenSsh) "Enabled" else "Off"} (user=${config.sshUsername.ifBlank { "<empty>" }})")
+                appendLine(formatSshAuthenSummary(config.useAccessAuthenSsh, config.sshUsername))
                 append("Network SocketFactory: ${if (config.socketFactory != null) "Bound Wi-Fi Network" else "System Default"}")
             }
             appendPtpLog(summary)
@@ -543,5 +543,10 @@ internal class DiagnosticsController(
         private const val MAX_DIAG_LOG_CHARS = 40_000
         private val logTimeFormatter: DateTimeFormatter =
             DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault())
+
+        internal fun formatSshAuthenSummary(useSsh: Boolean, sshUsername: String): String {
+            val userTag = if (sshUsername.isNotBlank()) "user set" else "no user"
+            return "SSH Access Authen: ${if (useSsh) "Enabled" else "Off"} ($userTag)"
+        }
     }
 }

@@ -517,7 +517,7 @@ class PtpIpSession internal constructor(
                             "Use 'Forget Saved Camera' in Settings if you switched cameras.",
                     )
                 }
-                error("SSH Access Authen. failed for '${config.sshUsername}' at ${config.host}: ${e.message}")
+                error("SSH Access Authen. failed at ${config.host}: ${e.message}")
             }
         } else {
             _lastTransportMode.value = PtpIpTransportMode.DIRECT_PTPIP
