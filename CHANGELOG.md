@@ -6,6 +6,7 @@ All notable changes to **SonyCompanion** are documented in this file.
 
 ### Fixed
 - **GPS Coordinate Formatting & Redaction on Comma-Decimal Locales (`SonyBleLocationChannel`, `DiagnosticsRecorder`)**: Formatted BLE GPS coordinates with `Locale.US` and updated `DiagnosticsRecorder.redact()` to also mask comma-decimal coordinates so exported redacted diagnostics never leak GPS locations on locales such as `de_DE` or `fr_FR` (A25).
+- **BLE CC06 Direct Wi-Fi SSID Hex Leak (`SonyBleWifiWakeController`, `BleCredentialParser`, `DiagnosticsRecorder`)**: Stopped logging raw hex previews of `CC06` Wi-Fi SSID bytes during BLE wake and masked ASCII-hex `DIRECT-` payloads in `DiagnosticsRecorder.redact()` (A26).
 
 ## [0.1.83] - 2027-01-01
 

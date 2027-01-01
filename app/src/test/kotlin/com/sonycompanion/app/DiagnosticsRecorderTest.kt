@@ -72,4 +72,14 @@ class DiagnosticsRecorderTest {
         assertTrue(redacted.contains("Last Coords: <lat, lon redacted>"))
         assertTrue(redacted.contains("GPS packet ACKed (<lat, lon redacted>)"))
     }
+
+    @Test
+    fun `redact masks ASCII-hex encoded DIRECT SSID payloads`() {
+        val raw = "Read# 1: CC06=0x00(0)(26B=01 00 17 44 49 52 45 43 54 2D 6B 4A 55 31 3A 49 4C 43 45 2D 36 37 30 30 …(+2)), CC07=0x00(0)(8B)"
+        val redacted = DiagnosticsRecorder.redact(raw)
+
+        assertFalse(redacted.contains("44 49 52 45 43 54"))
+        assertFalse(redacted.contains("6B 4A 55 31"))
+        assertTrue(redacted.contains("<DIRECT hex redacted>"))
+    }
 }

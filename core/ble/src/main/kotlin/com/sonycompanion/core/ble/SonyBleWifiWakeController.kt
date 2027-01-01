@@ -189,8 +189,13 @@ internal class SonyBleWifiWakeController(
             lastSsidStatus = sSt
             lastPwStatus = pSt
             appendWakeLog(
-                "Read# ${attempt + 1}: CC06=${BleCredentialParser.formatGattStatus(sSt)}(${sBytes?.size ?: 0}B=${sBytes?.toHexPreview() ?: "-"}), " +
-                    "CC07=${BleCredentialParser.formatGattStatus(pSt)}(${pBytes?.size ?: 0}B)",
+                BleCredentialParser.formatCredentialReadSummary(
+                    attempt = attempt,
+                    ssidStatus = sSt,
+                    ssidBytes = sBytes,
+                    pwStatus = pSt,
+                    pwBytes = pBytes,
+                ),
             )
             if (sSt == BluetoothGatt.GATT_SUCCESS && sBytes != null) {
                 ssid = BleCredentialParser.parseSonyCredentialString(sBytes)

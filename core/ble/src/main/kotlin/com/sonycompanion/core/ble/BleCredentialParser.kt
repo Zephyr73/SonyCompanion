@@ -48,6 +48,16 @@ internal object BleCredentialParser {
     fun formatGattStatus(status: Int?): String =
         if (status == null) "timeout" else "0x%02X(%d)".format(status, status)
 
+    fun formatCredentialReadSummary(
+        attempt: Int,
+        ssidStatus: Int?,
+        ssidBytes: ByteArray?,
+        pwStatus: Int?,
+        pwBytes: ByteArray?,
+    ): String =
+        "Read# ${attempt + 1}: CC06=${formatGattStatus(ssidStatus)}(${ssidBytes?.size ?: 0}B), " +
+            "CC07=${formatGattStatus(pwStatus)}(${pwBytes?.size ?: 0}B)"
+
     fun ByteArray.toHexPreview(limit: Int = 24): String {
         val head = take(limit).joinToString(" ") { "%02X".format(it) }
         return if (size > limit) "$head …(+${size - limit})" else head

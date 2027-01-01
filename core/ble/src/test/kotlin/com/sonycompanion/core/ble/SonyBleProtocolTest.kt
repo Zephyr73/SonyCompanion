@@ -100,4 +100,21 @@ class SonyBleProtocolTest {
             Locale.setDefault(originalLocale)
         }
     }
+
+    @Test
+    fun `formatCredentialReadSummary omits CC06 and CC07 raw byte previews`() {
+        val ssidBytes = byteArrayOf(0x01, 0x00, 0x15) + "DIRECT-kJU1:ILCE-6700".toByteArray(Charsets.UTF_8)
+        val pwBytes = "secretPass".toByteArray(Charsets.UTF_8)
+        val summary = BleCredentialParser.formatCredentialReadSummary(
+            attempt = 0,
+            ssidStatus = 0,
+            ssidBytes = ssidBytes,
+            pwStatus = 0,
+            pwBytes = pwBytes,
+        )
+
+        assertEquals("Read# 1: CC06=0x00(0)(24B), CC07=0x00(0)(10B)", summary)
+        assertFalse(summary.contains("44 49 52 45 43 54"))
+        assertFalse(summary.contains("DIRECT"))
+    }
 }

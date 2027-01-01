@@ -93,12 +93,15 @@ class DiagnosticsRecorder(
         private val MAC_REGEX = Regex("""\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b""")
         private val COORD_REGEX = Regex("""-?\d{1,3}[.,]\d{4,},\s*-?\d{1,3}[.,]\d{4,}""")
         private val DIRECT_SSID_REGEX = Regex("""DIRECT-[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?""")
+        private val DIRECT_SSID_HEX_REGEX =
+            Regex("""(?:\b[0-9A-Fa-f]{2}\s+){0,3}44\s+49\s+52\s+45\s+43\s+54\s+2[Dd](?:\s+[0-9A-Fa-f]{2})+""")
         private val LAN_IP_REGEX = Regex("""\b(?!192\.168\.122\.1\b|127\.0\.0\.1\b)(\d{1,3}\.\d{1,3}\.\d{1,3}\.)\d{1,3}\b""")
 
         fun redact(text: String): String = text
             .replace(MAC_REGEX, "XX:XX:XX:XX:XX:XX")
             .replace(COORD_REGEX, "<lat, lon redacted>")
             .replace(DIRECT_SSID_REGEX, "DIRECT-<redacted>")
+            .replace(DIRECT_SSID_HEX_REGEX, "<DIRECT hex redacted>")
             .replace(LAN_IP_REGEX) { m -> "${m.groupValues[1]}xxx" }
     }
 }
