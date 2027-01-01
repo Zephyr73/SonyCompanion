@@ -95,10 +95,10 @@ object HeifContainer {
                 size = ByteBuffer.wrap(b, p + 8, 8).long
                 header = 16
             } else if (size == 0L) {
-                size = (to - p).toLong()
+                size = (limit - p).toLong()
             }
-            if (size < header) break
-            val end = (p + size).coerceAtMost(to.toLong()).toInt()
+            if (size < header || size > limit.toLong() - p) break
+            val end = (p + size).toInt()
             out += Box(String(b, p + 4, 4, Charsets.ISO_8859_1), p, p + header, end)
             p = end
         }

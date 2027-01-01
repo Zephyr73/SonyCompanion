@@ -110,4 +110,25 @@ class HeifContainerTest {
         assertFalse(HeifContainer.isHeif(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE1.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)))
         assertNull(HeifContainer.parse(ByteArray(64)))
     }
+
+    @Test
+    fun `huge 64-bit box size is rejected without overflow or infinite loop`() {
+        val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
+        val pitm = fullBox("pitm", 0, 0, u16(5))
+        val ispe = fullBox("ispe", 0, 0, u32(6192) + u32(4128))
+        val ipco = box("ipco", ispe)
+        val ipma = fullBox("ipma", 0, 0, u32(1) + u16(5) + byteArrayOf(1, 1))
+        val iprp = box("iprp", ipco + ipma)
+        val meta = fullBox("meta", 0, 0, pitm + iprp)
+        val prefix = ftyp + meta
+        val hugeSize = Long.MAX_VALUE - prefix.size + 1L
+        val hugeBox = ByteBuffer.allocate(16)
+            .putInt(1)
+            .put("free".toByteArray(Charsets.ISO_8859_1))
+            .putLong(hugeSize)
+            .array()
+        val info = HeifContainer.parse(prefix + hugeBox)
+        assertNotNull(info)
+        assertEquals(6192, info!!.width)
+    }
 }
