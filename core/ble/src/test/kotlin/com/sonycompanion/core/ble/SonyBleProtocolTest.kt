@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class SonyBleProtocolTest {
 
@@ -86,5 +87,17 @@ class SonyBleProtocolTest {
 
         assertEquals("timeout", BleCredentialParser.formatGattStatus(null))
         assertEquals("0x85(133)", BleCredentialParser.formatGattStatus(133))
+    }
+
+    @Test
+    fun `formatCoordinates uses dot decimal separator even in comma-decimal locales`() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.GERMANY)
+            assertEquals("48.85661, 2.35222", SonyBleLocationChannel.formatCoordinates(48.85661, 2.35222))
+            assertEquals("-33.86882, 151.20929", SonyBleLocationChannel.formatCoordinates(-33.86882, 151.20929))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
     }
 }

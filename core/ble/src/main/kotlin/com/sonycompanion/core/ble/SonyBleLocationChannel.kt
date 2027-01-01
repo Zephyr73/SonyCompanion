@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -74,7 +75,7 @@ internal class SonyBleLocationChannel(
             includeTimezoneAndDst = requireTimezoneAndDst,
         )
 
-        val coordText = "%.5f, %.5f".format(latitude, longitude)
+        val coordText = formatCoordinates(latitude, longitude)
         state.update {
             it.copy(
                 lastCoordinatesText = coordText,
@@ -106,5 +107,10 @@ internal class SonyBleLocationChannel(
             }
         }
         return true
+    }
+
+    companion object {
+        internal fun formatCoordinates(latitude: Double, longitude: Double): String =
+            "%.5f, %.5f".format(Locale.US, latitude, longitude)
     }
 }

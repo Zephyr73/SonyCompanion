@@ -2,6 +2,11 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **GPS Coordinate Formatting & Redaction on Comma-Decimal Locales (`SonyBleLocationChannel`, `DiagnosticsRecorder`)**: Formatted BLE GPS coordinates with `Locale.US` and updated `DiagnosticsRecorder.redact()` to also mask comma-decimal coordinates so exported redacted diagnostics never leak GPS locations on locales such as `de_DE` or `fr_FR` (A25).
+
 ## [0.1.83] - 2027-01-01
 
 ### Added

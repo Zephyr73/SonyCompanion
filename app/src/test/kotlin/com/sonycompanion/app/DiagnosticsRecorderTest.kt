@@ -58,4 +58,18 @@ class DiagnosticsRecorderTest {
         assertTrue(redacted.contains("192.168.122.1"))
         assertTrue(redacted.contains("127.0.0.1"))
     }
+
+    @Test
+    fun `redact masks comma-decimal GPS coordinates`() {
+        val raw = "GPS Writes: 2 | Last Coords: 48,85661, 2,35222\n" +
+            "BLE Status: GPS packet ACKed (-33,86882, 151,20929)"
+        val redacted = DiagnosticsRecorder.redact(raw)
+
+        assertFalse(redacted.contains("48,85661"))
+        assertFalse(redacted.contains("2,35222"))
+        assertFalse(redacted.contains("-33,86882"))
+        assertFalse(redacted.contains("151,20929"))
+        assertTrue(redacted.contains("Last Coords: <lat, lon redacted>"))
+        assertTrue(redacted.contains("GPS packet ACKed (<lat, lon redacted>)"))
+    }
 }

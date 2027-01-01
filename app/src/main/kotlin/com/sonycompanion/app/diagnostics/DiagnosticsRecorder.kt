@@ -91,7 +91,7 @@ class DiagnosticsRecorder(
         }
 
         private val MAC_REGEX = Regex("""\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b""")
-        private val COORD_REGEX = Regex("""-?\d{1,3}\.\d{4,},\s*-?\d{1,3}\.\d{4,}""")
+        private val COORD_REGEX = Regex("""-?\d{1,3}[.,]\d{4,},\s*-?\d{1,3}[.,]\d{4,}""")
         private val DIRECT_SSID_REGEX = Regex("""DIRECT-[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?""")
         private val LAN_IP_REGEX = Regex("""\b(?!192\.168\.122\.1\b|127\.0\.0\.1\b)(\d{1,3}\.\d{1,3}\.\d{1,3}\.)\d{1,3}\b""")
 
