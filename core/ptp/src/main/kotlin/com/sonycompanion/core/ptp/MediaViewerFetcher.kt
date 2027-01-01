@@ -13,6 +13,8 @@ internal object MediaViewerFetcher {
     private const val MAX_REMOTE_FULL_JPEG_BYTES = 35L * 1024 * 1024
     private const val MAX_LEGACY_FULL_JPEG_BYTES = 40L * 1024 * 1024
     private const val HEADER_READ_BYTES = 524_288L
+    private const val RAW_HEADER_READ_BYTES = 4L * 1024 * 1024
+    private const val MIN_EMBEDDED_JPEG_BYTES = 32_768
 
     fun fetch(
         endpoint: PtpEndpoint,
@@ -48,7 +50,10 @@ internal object MediaViewerFetcher {
                     intArrayOf(item.remoteContentId, fileParam, PtpConstants.SONY_COMPRESSED_SCREENNAIL),
                 )
             }.getOrNull()
-            if (screenResp?.responseCode == PtpConstants.RESP_OK && screenResp.data != null && screenResp.data.isNotEmpty()) {
+            // A 4:2:2 HEIF shot returns an HEVC screennail that Android cannot decode; skip HEIF screennails.
+            if (screenResp?.responseCode == PtpConstants.RESP_OK && screenResp.data != null &&
+                isUsableScreennail(screenResp.data)
+            ) {
                 previewBytes = screenResp.data
                 onQuickPreview(screenResp.data)
             } else if (Log.isLoggable(TAG, Log.DEBUG)) {
@@ -82,7 +87,8 @@ internal object MediaViewerFetcher {
         if (isCancelled()) return null
 
         if (exifBytes == null && item.kind != CameraMediaKind.VIDEO && item.sizeBytes > 0L) {
-            val headerLen = minOf(item.sizeBytes, HEADER_READ_BYTES)
+            val headerBytes = if (item.kind == CameraMediaKind.RAW && previewBytes == null) RAW_HEADER_READ_BYTES else HEADER_READ_BYTES
+            val headerLen = minOf(item.sizeBytes, headerBytes)
             val out = ByteArrayOutputStream()
             val ok = runCatching {
                 MediaDownloadRunner.streamRemoteTransferRange(
@@ -193,24 +199,25 @@ internal object MediaViewerFetcher {
         return previewBytes to extractMeta(item, exifBytes)
     }
 
-    private fun extractLargestEmbeddedJpeg(bytes: ByteArray): ByteArray? {
+    internal fun isUsableScreennail(bytes: ByteArray): Boolean =
+        bytes.isNotEmpty() && !HeifContainer.isHeif(bytes)
+
+    /** Largest complete JPEG (>= 32 KB) embedded in [bytes], e.g. the 1616x1080 preview inside an ARW. */
+    internal fun extractLargestEmbeddedJpeg(bytes: ByteArray): ByteArray? {
         var best: ByteArray? = null
         var i = 0
         while (i + 3 < bytes.size) {
             if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD8.toByte() && bytes[i + 2] == 0xFF.toByte()) {
-                var j = i + 3
-                while (j + 1 < bytes.size) {
-                    if (bytes[j] == 0xFF.toByte() && bytes[j + 1] == 0xD9.toByte()) {
-                        val len = (j + 2) - i
-                        if (len >= 32_768 && (best == null || len > best.size)) {
-                            best = bytes.copyOfRange(i, j + 2)
-                        }
-                        i = j + 2
-                        break
-                    }
-                    j++
+                val end = jpegEnd(bytes, i)
+                if (end < 0) {
+                    i++
+                    continue
                 }
-                if (j + 1 >= bytes.size) break
+                val len = end - i
+                if (len >= MIN_EMBEDDED_JPEG_BYTES && (best == null || len > best.size)) {
+                    best = bytes.copyOfRange(i, end)
+                }
+                i = end
             } else {
                 i++
             }
@@ -218,6 +225,37 @@ internal object MediaViewerFetcher {
         return best
     }
 
+    /** Walks marker segments so an EXIF thumbnail nested in APP1 does not end the outer JPEG early. */
+    private fun jpegEnd(b: ByteArray, start: Int): Int {
+        var p = start + 2
+        while (p + 4 <= b.size) {
+            if (b[p] != 0xFF.toByte()) return -1
+            val marker = b[p + 1].toInt() and 0xFF
+            if (marker == 0xFF) {
+                p++
+                continue
+            }
+            if (marker == 0xDA) return scanEntropy(b, p)
+            val segLen = ((b[p + 2].toInt() and 0xFF) shl 8) or (b[p + 3].toInt() and 0xFF)
+            if (segLen < 2) return -1
+            p += 2 + segLen
+        }
+        return -1
+    }
+
+    private fun scanEntropy(b: ByteArray, sos: Int): Int {
+        val segLen = ((b[sos + 2].toInt() and 0xFF) shl 8) or (b[sos + 3].toInt() and 0xFF)
+        var p = sos + 2 + segLen
+        while (p + 1 < b.size) {
+            if (b[p] == 0xFF.toByte()) {
+                val m = b[p + 1].toInt() and 0xFF
+                if (m == 0xD9) return p + 2
+                if (m != 0x00 && m !in 0xD0..0xD7 && m != 0xFF) return -1
+            }
+            p++
+        }
+        return -1
+    }
     private fun extractMeta(item: CameraMediaItem, exifBytes: ByteArray?): MediaExifMetadata {
         return if (exifBytes != null) {
             MediaMetadataExtractor.extract(exifBytes, item.width, item.height)

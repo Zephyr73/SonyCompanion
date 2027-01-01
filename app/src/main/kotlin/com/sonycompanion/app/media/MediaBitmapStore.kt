@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
 import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.ptp.CameraMediaItem
+import com.sonycompanion.core.ptp.HeifContainer
 import com.sonycompanion.core.ptp.MediaThumbnailCache
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -181,10 +182,15 @@ class MediaBitmapStore(
             inSampleSize = sampleSize
         }
         val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
-        val orientation = runCatching {
-            ExifInterface(ByteArrayInputStream(bytes))
-                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        // BitmapFactory's HEIF decoder already applies the primary item's `irot`; re-applying EXIF would rotate twice.
+        val orientation = if (HeifContainer.isHeif(bytes)) {
+            ExifInterface.ORIENTATION_NORMAL
+        } else {
+            runCatching {
+                ExifInterface(ByteArrayInputStream(bytes))
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        }
 
         applyExifOrientation(rawBitmap, orientation).asImageBitmap()
     }.getOrNull()

@@ -41,6 +41,27 @@ data class CameraMediaItem(
     val remoteFileId: Int = 0,
 ) {
     val isRemoteTransfer: Boolean get() = remoteContentId != 0
+
+    /**
+     * Short format tag for badges (`JPG`, `HIF`, `ARW`, `MP4`, ...), taken from the file extension first
+     * so HEIF is not reported as JPEG, then from the PTP object format, then from [kind].
+     */
+    val formatLabel: String
+        get() {
+            val ext = filename.substringAfterLast('.', "").uppercase()
+            return when {
+                ext == "JPEG" -> "JPG"
+                ext == "HEIC" || ext == "HEIF" -> ext
+                ext.length in 2..4 && ext.all { it.isLetterOrDigit() } -> ext
+                objectFormat == PtpConstants.FORMAT_HEIF || objectFormat == PtpConstants.FORMAT_SONY_HEIF -> "HIF"
+                else -> when (kind) {
+                    CameraMediaKind.RAW -> "RAW"
+                    CameraMediaKind.JPEG -> "JPG"
+                    CameraMediaKind.VIDEO -> "VIDEO"
+                    CameraMediaKind.OTHER -> "FILE"
+                }
+            }
+        }
 }
 
 /**

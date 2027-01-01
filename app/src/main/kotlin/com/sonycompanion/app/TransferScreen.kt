@@ -598,7 +598,7 @@ private fun MediaThumbTile(
 
         if (!compact && (item.kind == CameraMediaKind.RAW || item.kind == CameraMediaKind.VIDEO)) {
             Text(
-                text = if (item.kind == CameraMediaKind.VIDEO) "MP4" else "RAW",
+                text = item.formatLabel,
                 fontSize = 9.sp,
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.SemiBold,

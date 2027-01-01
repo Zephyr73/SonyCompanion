@@ -334,7 +334,7 @@ internal fun MediaViewerOverlay(
                     filename = currentItem.filename,
                     pageIndex = pagerState.currentPage + 1,
                     totalCount = items.size,
-                    kindTag = formatKindTag(currentItem.kind),
+                    kindTag = currentItem.formatLabel,
                     isImported = isImported,
                     isLoading = isLoading,
                     onDismiss = onDismiss,
@@ -577,7 +577,7 @@ private fun ViewerDetailsSheet(
         metadata?.exposureBias?.takeIf { it.isNotBlank() }?.let { "Exposure" to formatExposureBiasLabel(it) },
         metadata?.whiteBalance?.takeIf { it.isNotBlank() }?.let { "White Balance" to it },
         formatResolutionWithMegapixels(metadata?.dimensions, item.width, item.height)?.let { "Resolution" to it },
-        "File" to "${formatFileSize(item.sizeBytes)}  ${formatKindTag(item.kind)}",
+        "File" to "${formatFileSize(item.sizeBytes)}  ${item.formatLabel}",
         metadata?.gpsCoordinates?.takeIf { it.isNotBlank() }?.let { "Location" to it },
     )
 
@@ -839,13 +839,6 @@ private fun importButtonLabel(isDownloading: Boolean, isImported: Boolean): Stri
     isDownloading -> "Saving…"
     isImported -> "Import Again"
     else -> "Import"
-}
-
-private fun formatKindTag(kind: CameraMediaKind): String = when (kind) {
-    CameraMediaKind.RAW -> "RAW"
-    CameraMediaKind.JPEG -> "JPG"
-    CameraMediaKind.VIDEO -> "VIDEO"
-    CameraMediaKind.OTHER -> "FILE"
 }
 
 private fun formatFileSize(bytes: Long): String {

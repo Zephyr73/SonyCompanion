@@ -34,6 +34,25 @@ object MediaMetadataExtractor {
 
     fun extract(bytes: ByteArray, fallbackWidth: Int = 0, fallbackHeight: Int = 0): MediaExifMetadata {
         if (bytes.isEmpty()) return MediaExifMetadata()
+        if (HeifContainer.isHeif(bytes)) return extractHeif(bytes, fallbackWidth, fallbackHeight)
+        return extractExifBytes(bytes, fallbackWidth, fallbackHeight)
+    }
+
+    /**
+     * HEIF never goes through `ExifInterface`'s container path (it needs `MediaMetadataRetriever`, which
+     * fails for Sony 4:2:2 10-bit HIF and for truncated header reads). The `Exif` item's TIFF payload and
+     * the primary `ispe`/`irot` are read directly instead.
+     */
+    private fun extractHeif(bytes: ByteArray, fallbackWidth: Int, fallbackHeight: Int): MediaExifMetadata {
+        val heif = HeifContainer.parse(bytes)
+        val w = heif?.displayWidth?.takeIf { it > 0 } ?: fallbackWidth
+        val h = heif?.displayHeight?.takeIf { it > 0 } ?: fallbackHeight
+        val tiff = heif?.exifTiff ?: return MediaExifMetadata(dimensions = if (w > 0 && h > 0) "$w × $h" else null)
+        val meta = extractExifBytes(tiff, w, h)
+        return if (w > 0 && h > 0) meta.copy(dimensions = "$w × $h") else meta
+    }
+
+    private fun extractExifBytes(bytes: ByteArray, fallbackWidth: Int, fallbackHeight: Int): MediaExifMetadata {
         val exifMeta = runCatching {
             extractWithExifInterface(bytes, fallbackWidth, fallbackHeight)
         }.getOrDefault(MediaExifMetadata())
