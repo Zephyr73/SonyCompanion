@@ -88,6 +88,59 @@ class SonyRemotePropCodecTest {
     }
 
     @Test
+    fun `resolveApertureProp and resolveExposureCompProp prefer 0x5007 and 0x5010 over bogus 0xD20C and 0xD20E`() {
+        val displayOnlyF = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_F_NUMBER,
+            dataType = SonyExtPropParser.DTC_UINT16,
+            getSet = 1,
+            isEnabled = PtpConstants.PROP_ENABLE_DISPLAY_ONLY,
+            currentValue = 280L,
+            enumValues = listOf(280L, 400L),
+        )
+        val bogusD20C = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_SONY_F_NUMBER,
+            dataType = SonyExtPropParser.DTC_UINT16,
+            getSet = 0,
+            isEnabled = PtpConstants.PROP_ENABLE_TRUE,
+            currentValue = 1L,
+        )
+        val modernEv = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_EXPOSURE_COMP,
+            dataType = SonyExtPropParser.DTC_INT16,
+            getSet = 1,
+            isEnabled = PtpConstants.PROP_ENABLE_TRUE,
+            currentValue = -300L,
+            enumValues = listOf(-300L, 0L, 300L),
+        )
+        val bogusD20E = SonyExtPropDesc(
+            propCode = PtpConstants.DPC_SONY_EXPOSURE_COMP,
+            dataType = SonyExtPropParser.DTC_UINT8,
+            getSet = 0,
+            isEnabled = PtpConstants.PROP_ENABLE_TRUE,
+            currentValue = 13L,
+        )
+
+        val modernMap = mapOf(
+            PtpConstants.DPC_F_NUMBER to displayOnlyF,
+            PtpConstants.DPC_SONY_F_NUMBER to bogusD20C,
+            PtpConstants.DPC_EXPOSURE_COMP to modernEv,
+            PtpConstants.DPC_SONY_EXPOSURE_COMP to bogusD20E,
+        )
+        assertEquals(displayOnlyF, SonyRemotePropCodec.resolveApertureProp(modernMap))
+        assertEquals(modernEv, SonyRemotePropCodec.resolveExposureCompProp(modernMap))
+
+        // Bogus 0xD20C (cur=1) and UINT8 0xD20E alone must not masquerade as F0 / EV +0.0
+        assertNull(SonyRemotePropCodec.resolveApertureProp(mapOf(PtpConstants.DPC_SONY_F_NUMBER to bogusD20C)))
+        assertNull(SonyRemotePropCodec.resolveExposureCompProp(mapOf(PtpConstants.DPC_SONY_EXPOSURE_COMP to bogusD20E)))
+
+        // Legacy bodies with real 0xD20C (F2.8) and INT16 0xD20E still work when 0x5007/0x5010 are absent
+        val legacyF = bogusD20C.copy(currentValue = 280L)
+        val legacyEv = bogusD20E.copy(dataType = SonyExtPropParser.DTC_INT16, currentValue = 700L)
+        assertEquals(legacyF, SonyRemotePropCodec.resolveApertureProp(mapOf(PtpConstants.DPC_SONY_F_NUMBER to legacyF)))
+        assertEquals(legacyEv, SonyRemotePropCodec.resolveExposureCompProp(mapOf(PtpConstants.DPC_SONY_EXPOSURE_COMP to legacyEv)))
+    }
+
+    @Test
     fun `mode detection and switching selects still vs movie targets`() {
         assertFalse(SonyRemotePropCodec.isMovieMode(0x0001L))
         assertTrue(SonyRemotePropCodec.isMovieMode(0x8053L))

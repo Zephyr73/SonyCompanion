@@ -63,6 +63,7 @@ internal class LiveViewController(
             var prevRecValue: Long? = null
             var lastPropsRef: Map<Int, SonyExtPropDesc>? = null
             var lastOptimisticVersion = -1L
+            var lastHalfPressActive = false
             var cachedHud: CachedHudItems? = null
 
             remoteSession.state.collect { remote ->
@@ -79,23 +80,32 @@ internal class LiveViewController(
                 val props = remote.extProps
                 val optVersion = optimisticVersion.get()
                 val isRemoteConnected = remote.status == SonyRemoteStatus.CONNECTED || remote.status == SonyRemoteStatus.STREAMING
-                if (props !== lastPropsRef || optVersion != lastOptimisticVersion || cachedHud == null) {
+                if (props !== lastPropsRef || optVersion != lastOptimisticVersion ||
+                    remote.isHalfPressActive != lastHalfPressActive || cachedHud == null
+                ) {
                     lastPropsRef = props
                     lastOptimisticVersion = optVersion
+                    lastHalfPressActive = remote.isHalfPressActive
                     val modeDesc = props[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM] ?: props[PtpConstants.DPC_SONY_EXPOSURE_MODE]
                     val modeCur = modeDesc?.currentValue
                     val cameraVideoMode = modeCur?.let { SonyRemotePropCodec.isMovieMode(it) }
                     val canSwitch = SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = true) != null &&
                         SonyRemotePropCodec.findModeSwitchTarget(modeDesc, toVideo = false) != null
-                    val apertureDesc = listOfNotNull(
-                        props[PtpConstants.DPC_SONY_F_NUMBER],
-                        props[PtpConstants.DPC_F_NUMBER],
-                    ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
 
-                    val apertureItem = buildHudItem(applyOptimistic(apertureDesc), "F", SonyRemotePropCodec::formatAperture, modeCur)
+                    val apertureItem = buildHudItem(
+                        applyOptimistic(SonyRemotePropCodec.resolveApertureProp(props)),
+                        "F",
+                        SonyRemotePropCodec::formatAperture,
+                        modeCur,
+                    )
                     val shutterItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_SHUTTER_SPEED]), "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
                     val isoItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_ISO]), "ISO", SonyRemotePropCodec::formatIso, modeCur)
-                    val evItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_EXPOSURE_COMP]), "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
+                    val evItem = buildHudItem(
+                        applyOptimistic(SonyRemotePropCodec.resolveExposureCompProp(props)),
+                        "EV",
+                        SonyRemotePropCodec::formatExposureComp,
+                        modeCur,
+                    )
                     val focusModeItem = buildHudItem(
                         applyOptimistic(SonyRemotePropCodec.resolveFocusModeProp(props)),
                         "AF",
@@ -128,10 +138,13 @@ internal class LiveViewController(
                         whiteBalance = wbItem,
                         editablePropCodes = editablePropCodes,
                     )
-                    // Keep the last non-empty HUD while connected so transient 0x9209 dips (e.g. during S1/AF) never flicker the HUD strip.
                     val prevHud = cachedHud
-                    if (!isRemoteConnected || editablePropCodes.isNotEmpty() || prevHud == null || prevHud.editablePropCodes.isEmpty()) {
-                        cachedHud = candidateHud
+                    cachedHud = when {
+                        props.isEmpty() && isRemoteConnected && prevHud != null -> prevHud
+                        remote.isHalfPressActive && editablePropCodes.isEmpty() &&
+                            prevHud != null && prevHud.editablePropCodes.isNotEmpty() ->
+                            mergeHalfPressEditability(prevHud, candidateHud)
+                        else -> candidateHud
                     }
                 }
 
@@ -214,20 +227,6 @@ internal class LiveViewController(
             }
         }
     }
-
-    private data class CachedHudItems(
-        val modeCur: Long?,
-        val cameraVideoMode: Boolean?,
-        val canSwitch: Boolean,
-        val aperture: RemotePropHudItem?,
-        val shutterSpeed: RemotePropHudItem?,
-        val iso: RemotePropHudItem?,
-        val exposureComp: RemotePropHudItem?,
-        val focusMode: RemotePropHudItem?,
-        val focusArea: RemotePropHudItem?,
-        val whiteBalance: RemotePropHudItem?,
-        val editablePropCodes: Set<Int>,
-    )
 
     private fun observeLiveViewFrames() {
         host.scope.launch(host.dispatchers.default) {
@@ -520,17 +519,14 @@ internal class LiveViewController(
             ?: remoteProps[PtpConstants.DPC_SONY_EXPOSURE_MODE])?.currentValue
         _state.update { cur ->
             val patched = when (propCode) {
-                PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> {
-                    val desc = listOfNotNull(remoteProps[PtpConstants.DPC_SONY_F_NUMBER], remoteProps[PtpConstants.DPC_F_NUMBER])
-                        .let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
-                    cur.copy(aperture = buildHudItem(desc, "F", SonyRemotePropCodec::formatAperture, modeCur) ?: cur.aperture)
-                }
+                PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER ->
+                    cur.copy(aperture = buildHudItem(SonyRemotePropCodec.resolveApertureProp(remoteProps), "F", SonyRemotePropCodec::formatAperture, modeCur) ?: cur.aperture)
                 PtpConstants.DPC_SONY_SHUTTER_SPEED ->
                     cur.copy(shutterSpeed = buildHudItem(remoteProps[propCode], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur) ?: cur.shutterSpeed)
                 PtpConstants.DPC_SONY_ISO ->
                     cur.copy(iso = buildHudItem(remoteProps[propCode], "ISO", SonyRemotePropCodec::formatIso, modeCur) ?: cur.iso)
-                PtpConstants.DPC_SONY_EXPOSURE_COMP ->
-                    cur.copy(exposureComp = buildHudItem(remoteProps[propCode], "EV", SonyRemotePropCodec::formatExposureComp, modeCur) ?: cur.exposureComp)
+                PtpConstants.DPC_EXPOSURE_COMP, PtpConstants.DPC_SONY_EXPOSURE_COMP ->
+                    cur.copy(exposureComp = buildHudItem(SonyRemotePropCodec.resolveExposureCompProp(remoteProps), "EV", SonyRemotePropCodec::formatExposureComp, modeCur) ?: cur.exposureComp)
                 PtpConstants.DPC_FOCUS_MODE, PtpConstants.DPC_SONY_FOCUS_MODE ->
                     cur.copy(focusMode = buildHudItem(SonyRemotePropCodec.resolveFocusModeProp(remoteProps), "AF", SonyRemotePropCodec::formatFocusMode, modeCur) ?: cur.focusMode)
                 PtpConstants.DPC_SONY_FOCUS_AREA ->
@@ -715,4 +711,48 @@ internal class LiveViewController(
     companion object {
         internal const val STANDBY_STATUS_TEXT = "Connect over Wi-Fi or USB-C in PC Remote mode."
     }
+}
+
+private data class CachedHudItems(
+    val modeCur: Long?,
+    val cameraVideoMode: Boolean?,
+    val canSwitch: Boolean,
+    val aperture: RemotePropHudItem?,
+    val shutterSpeed: RemotePropHudItem?,
+    val iso: RemotePropHudItem?,
+    val exposureComp: RemotePropHudItem?,
+    val focusMode: RemotePropHudItem?,
+    val focusArea: RemotePropHudItem?,
+    val whiteBalance: RemotePropHudItem?,
+    val editablePropCodes: Set<Int>,
+)
+
+private fun mergeHalfPressEditability(prev: CachedHudItems, next: CachedHudItems): CachedHudItems {
+    fun keepEditable(item: RemotePropHudItem?): RemotePropHudItem? =
+        if (item != null && item.propCode in prev.editablePropCodes && item.options.size > 1) {
+            item.copy(isEditable = true)
+        } else {
+            item
+        }
+    val ap = keepEditable(next.aperture)
+    val ss = keepEditable(next.shutterSpeed)
+    val iso = keepEditable(next.iso)
+    val ev = keepEditable(next.exposureComp)
+    val fm = keepEditable(next.focusMode)
+    val fa = keepEditable(next.focusArea)
+    val wb = keepEditable(next.whiteBalance)
+    val editableCodes = listOfNotNull(ap, ss, iso, ev, fm, fa, wb)
+        .filter { it.isEditable }
+        .map { it.propCode }
+        .toSet()
+    return next.copy(
+        aperture = ap,
+        shutterSpeed = ss,
+        iso = iso,
+        exposureComp = ev,
+        focusMode = fm,
+        focusArea = fa,
+        whiteBalance = wb,
+        editablePropCodes = editableCodes,
+    )
 }

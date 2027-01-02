@@ -56,7 +56,13 @@ fun LiveViewScreen(
     val readOnlySummary = remember(hudItems) {
         hudItems
             .filter { !it.isEditable }
-            .joinToString(" · ") { "${it.label} ${it.displayValue}" }
+            .joinToString(" · ") { item ->
+                if (item.displayValue.startsWith(item.label, ignoreCase = true)) {
+                    item.displayValue
+                } else {
+                    "${item.label} ${item.displayValue}"
+                }
+            }
     }
     val activePickerItem = remember(editableItems, state.activePickerPropCode) {
         editableItems.firstOrNull { it.propCode == state.activePickerPropCode }

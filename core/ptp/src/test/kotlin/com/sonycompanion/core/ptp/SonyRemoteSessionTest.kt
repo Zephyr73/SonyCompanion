@@ -653,4 +653,73 @@ class SonyRemoteSessionTest {
             remote.shutdown()
         }
     }
+
+    @Test
+    fun `streaming periodic 0x9209 sync updates changed exposure properties without 0xC203 events`() = runBlocking {
+        val jpegFrame = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x11, 0x22, 0xFF.toByte(), 0xD9.toByte())
+        var shutterRaw = 0x0001_0028 // 1/40
+        var apertureRaw = 280 // F2.8
+
+        fun propsBytes(): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(2).putInt(0).array())
+            out.write(
+                ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_F_NUMBER.toShort())
+                    putShort(SonyExtPropParser.DTC_UINT16.toShort())
+                    put(1); put(2) // DisplayOnly
+                    putShort(apertureRaw.toShort()); putShort(apertureRaw.toShort())
+                    put(0)
+                }.array(),
+            )
+            out.write(
+                ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_SONY_SHUTTER_SPEED.toShort())
+                    putShort(SonyExtPropParser.DTC_UINT32.toShort())
+                    put(1); put(2) // DisplayOnly
+                    putInt(shutterRaw); putInt(shutterRaw)
+                    put(0)
+                }.array(),
+            )
+            return out.toByteArray()
+        }
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "FakeMetering"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                when (opCode) {
+                    PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO -> PtpResult(PtpConstants.RESP_OK, propsBytes())
+                    PtpConstants.OP_GET_OBJECT -> PtpResult(PtpConstants.RESP_OK, jpegFrame)
+                    else -> PtpResult(PtpConstants.RESP_OK, null)
+                }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int = PtpConstants.RESP_OK
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val remote = SonyRemoteSession(diagnosticsSink = DiagnosticsSink.NoOp, streamPropSyncMs = 30L)
+        try {
+            assertTrue(remote.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+            assertTrue(remote.startLiveView().isSuccess)
+            assertEquals(280L, remote.state.value.extProps[PtpConstants.DPC_F_NUMBER]?.currentValue)
+
+            // Lighting changes without firing 0xC203 -> periodic streaming poll picks up F5.6 & 1/125
+            apertureRaw = 560
+            shutterRaw = 0x0001_007D
+            val deadline = System.currentTimeMillis() + 1_500L
+            while (System.currentTimeMillis() < deadline &&
+                remote.state.value.extProps[PtpConstants.DPC_F_NUMBER]?.currentValue != 560L
+            ) {
+                Thread.sleep(15L)
+            }
+            assertEquals(560L, remote.state.value.extProps[PtpConstants.DPC_F_NUMBER]?.currentValue)
+            assertEquals(0x0001_007DL, remote.state.value.extProps[PtpConstants.DPC_SONY_SHUTTER_SPEED]?.currentValue)
+        } finally {
+            remote.shutdown()
+        }
+    }
 }

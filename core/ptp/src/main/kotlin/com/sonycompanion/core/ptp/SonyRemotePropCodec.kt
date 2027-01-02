@@ -98,6 +98,21 @@ object SonyRemotePropCodec {
         else -> "0x%04X".format(raw and 0xFFFFL)
     }
 
+    fun resolveApertureProp(props: Map<Int, SonyExtPropDesc>): SonyExtPropDesc? {
+        props[PtpConstants.DPC_F_NUMBER]?.let { return it }
+        val legacy = props[PtpConstants.DPC_SONY_F_NUMBER] ?: return null
+        val cur = legacy.currentValue?.and(0xFFFFL)
+        val hasRealisticValue = (cur != null && cur in 70L..65_534L) ||
+            legacy.enumValues.any { (it and 0xFFFFL) in 70L..65_534L }
+        return if (hasRealisticValue) legacy else null
+    }
+
+    fun resolveExposureCompProp(props: Map<Int, SonyExtPropDesc>): SonyExtPropDesc? {
+        props[PtpConstants.DPC_EXPOSURE_COMP]?.let { return it }
+        val legacy = props[PtpConstants.DPC_SONY_EXPOSURE_COMP] ?: return null
+        return if (legacy.dataType == SonyExtPropParser.DTC_INT16) legacy else null
+    }
+
     fun resolveFocusModeProp(props: Map<Int, SonyExtPropDesc>): SonyExtPropDesc? =
         listOfNotNull(
             props[PtpConstants.DPC_FOCUS_MODE],

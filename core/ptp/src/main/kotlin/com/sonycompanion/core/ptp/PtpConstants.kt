@@ -93,6 +93,7 @@ object PtpConstants {
     const val DPC_SONY_CREATIVE_LOOK_SHARPNESS_RANGE = 0xD101
     const val DPC_SONY_CREATIVE_LOOK_CLARITY = 0xD102
     const val DPC_SONY_EXPOSURE_PROGRAM = 0x500E
+    const val DPC_EXPOSURE_COMP = 0x5010
     const val DPC_SONY_LOG_SELECT_LUT = 0xD03C
     const val DPC_SONY_PP_USER_LUT = 0xD0CC
     const val DPC_SONY_PP_BLACK_LEVEL = 0xD0E0

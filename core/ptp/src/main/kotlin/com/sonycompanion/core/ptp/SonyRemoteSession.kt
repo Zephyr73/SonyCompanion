@@ -794,7 +794,7 @@ class SonyRemoteSession internal constructor(
         private const val AF_MISSING_FALLBACK_MS = 250L
         private const val AF_POST_CHECK_DELAY_MS = 150L
         private const val SHUTTER_PULSE_MS = 80L
-        private const val STREAM_PROP_SYNC_MS = 3_500L
+        private const val STREAM_PROP_SYNC_MS = 1_000L
         private const val IDLE_PROP_SYNC_MS = 3_500L
         private const val IDLE_PROP_SYNC_NS = IDLE_PROP_SYNC_MS * 1_000_000L
         private const val TELEMETRY_UPDATE_INTERVAL_MS = 500L

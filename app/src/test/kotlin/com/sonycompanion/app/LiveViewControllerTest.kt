@@ -368,4 +368,181 @@ class LiveViewControllerTest {
             customController.shutdown()
         }
     }
+
+    @Test
+    fun `P mode shows real 0x5007 aperture and 0x5010 EV, switching to Auto updates without freeze, and EV revert restores 0x5010`() =
+        runBlocking {
+            var modeRaw = 0x0001_0002 // P
+            var fRaw = 280 // F2.8
+            var fEn = 2 // DisplayOnly in P
+            var ssRaw = 0x0001_0028 // 1/40
+            var ssEn = 2
+            var evRaw = 300 // +0.3
+            var evEn = 1 // Writable in P
+            var isoEn = 1
+            var rejectPropSet = false
+
+            fun putUint16Prop(out: ByteArrayOutputStream, code: Int, gs: Int, en: Int, cur: Int, enums: List<Int> = emptyList()) {
+                val size = 11 + if (enums.isNotEmpty()) 2 + enums.size * 2 else 0
+                out.write(
+                    ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putShort(code.toShort()); putShort(0x0004)
+                        put(gs.toByte()); put(en.toByte())
+                        putShort(cur.toShort()); putShort(cur.toShort())
+                        if (enums.isEmpty()) {
+                            put(0)
+                        } else {
+                            put(2); putShort(enums.size.toShort())
+                            enums.forEach { putShort(it.toShort()) }
+                        }
+                    }.array(),
+                )
+            }
+
+            fun putInt16Prop(out: ByteArrayOutputStream, code: Int, gs: Int, en: Int, cur: Int, enums: List<Int> = emptyList()) {
+                val size = 11 + if (enums.isNotEmpty()) 2 + enums.size * 2 else 0
+                out.write(
+                    ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putShort(code.toShort()); putShort(0x0003)
+                        put(gs.toByte()); put(en.toByte())
+                        putShort(cur.toShort()); putShort(cur.toShort())
+                        if (enums.isEmpty()) {
+                            put(0)
+                        } else {
+                            put(2); putShort(enums.size.toShort())
+                            enums.forEach { putShort(it.toShort()) }
+                        }
+                    }.array(),
+                )
+            }
+
+            fun putUint32Prop(out: ByteArrayOutputStream, code: Int, gs: Int, en: Int, cur: Int, enums: List<Int> = emptyList()) {
+                val size = 15 + if (enums.isNotEmpty()) 2 + enums.size * 4 else 0
+                out.write(
+                    ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putShort(code.toShort()); putShort(0x0006)
+                        put(gs.toByte()); put(en.toByte())
+                        putInt(cur); putInt(cur)
+                        if (enums.isEmpty()) {
+                            put(0)
+                        } else {
+                            put(2); putShort(enums.size.toShort())
+                            enums.forEach { putInt(it) }
+                        }
+                    }.array(),
+                )
+            }
+
+            fun propsBytes(): ByteArray {
+                val out = ByteArrayOutputStream()
+                out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(7).putInt(0).array())
+                putUint32Prop(out, PtpConstants.DPC_SONY_EXPOSURE_PROGRAM, 1, 2, modeRaw)
+                putUint16Prop(out, PtpConstants.DPC_F_NUMBER, 1, fEn, fRaw, listOf(280, 400, 560))
+                putUint16Prop(out, PtpConstants.DPC_SONY_F_NUMBER, 0, 1, 1) // bogus a6700 0xD20C = 1
+                putUint32Prop(out, PtpConstants.DPC_SONY_SHUTTER_SPEED, 1, ssEn, ssRaw, listOf(0x0001_0028, 0x0001_007D))
+                putInt16Prop(out, PtpConstants.DPC_EXPOSURE_COMP, 1, evEn, evRaw, listOf(-300, 0, 300, 700))
+                // bogus a6700 0xD20E = UINT8 13
+                out.write(
+                    ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putShort(PtpConstants.DPC_SONY_EXPOSURE_COMP.toShort()); putShort(0x0002)
+                        put(0); put(1); put(13); put(13); put(0)
+                    }.array(),
+                )
+                putUint32Prop(out, PtpConstants.DPC_SONY_ISO, 1, isoEn, 0x00FF_FFFF, listOf(0x00FF_FFFF, 400, 800))
+                return out.toByteArray()
+            }
+
+            val endpoint = object : PtpEndpoint {
+                override val label: String = "Wi-Fi"
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                    if (opCode == PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) {
+                        PtpResult(PtpConstants.RESP_OK, propsBytes())
+                    } else {
+                        PtpResult(PtpConstants.RESP_OK, null)
+                    }
+
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    if (rejectPropSet) PtpConstants.RESP_DEVICE_BUSY else PtpConstants.RESP_OK
+
+                override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                    PtpConstants.RESP_OK
+                override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+                override fun closeQuietly() = Unit
+                override fun close() = Unit
+            }
+
+            val session = SonyRemoteSession(fakeHost.diagnosticsRecorder)
+            val customController = LiveViewController(fakeHost, session)
+            try {
+                assertTrue(session.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+
+                // 1. P mode: DisplayOnly 0x5007 shows real F2.8 (NOT F0 from 0xD20C); 0x5010 EV is editable and shows +0.3
+                assertEquals("P", customController.state.value.modeLabel)
+                assertEquals("F2.8", customController.state.value.aperture?.displayValue)
+                assertEquals(PtpConstants.DPC_F_NUMBER, customController.state.value.aperture?.propCode)
+                assertFalse(customController.state.value.aperture?.isEditable ?: true)
+                assertEquals("+0.3", customController.state.value.exposureComp?.displayValue)
+                assertEquals(PtpConstants.DPC_EXPOSURE_COMP, customController.state.value.exposureComp?.propCode)
+                assertTrue(customController.state.value.exposureComp?.isEditable == true)
+
+                // 2. Rejected optimistic EV write on 0x5010 reverts cleanly back to +0.3
+                rejectPropSet = true
+                customController.setPropValue(PtpConstants.DPC_EXPOSURE_COMP, 0x0003, 700L)
+                val revDeadline = System.currentTimeMillis() + 2_000L
+                while (System.currentTimeMillis() < revDeadline && customController.state.value.errorText == null) {
+                    Thread.sleep(15L)
+                }
+                assertEquals("+0.3", customController.state.value.exposureComp?.displayValue)
+                assertTrue(customController.state.value.errorText.orEmpty().contains("0x2019"))
+
+                // 3. Dial switched P -> Auto where ALL props are DisplayOnly (editablePropCodes empty):
+                // HUD must NOT freeze on P / F2.8 / 1/40!
+                modeRaw = 0x0004_8000 // Auto
+                fRaw = 560 // F5.6
+                ssRaw = 0x0001_007D // 1/125
+                evRaw = 0
+                evEn = 2
+                isoEn = 2
+                assertTrue(session.refreshProperties().isSuccess)
+                val autoDeadline = System.currentTimeMillis() + 1_500L
+                while (System.currentTimeMillis() < autoDeadline && customController.state.value.modeLabel != "Auto") {
+                    Thread.sleep(15L)
+                }
+                assertEquals("Auto", customController.state.value.modeLabel)
+                assertEquals("F5.6", customController.state.value.aperture?.displayValue)
+                assertEquals("1/125", customController.state.value.shutterSpeed?.displayValue)
+                assertEquals("±0.0", customController.state.value.exposureComp?.displayValue)
+                assertFalse(customController.state.value.exposureComp?.isEditable ?: true)
+                assertFalse(customController.state.value.iso?.isEditable ?: true)
+
+                // 4. While S1 half-press is active and props dip to DisplayOnly, strip keeps editability AND live values still update!
+                modeRaw = 0x0001_0002 // back to P (editable EV/ISO)
+                evEn = 1
+                isoEn = 1
+                fRaw = 280
+                assertTrue(session.refreshProperties().isSuccess)
+                val pAgainDeadline = System.currentTimeMillis() + 1_500L
+                while (System.currentTimeMillis() < pAgainDeadline && customController.state.value.modeLabel != "P") {
+                    Thread.sleep(15L)
+                }
+                assertTrue(customController.state.value.iso?.isEditable == true)
+
+                rejectPropSet = false
+                assertTrue(session.setHalfPress(true).isSuccess)
+                evEn = 2
+                isoEn = 2
+                fRaw = 400 // F4 metered during S1
+                assertTrue(session.refreshProperties().isSuccess)
+                val s1Deadline = System.currentTimeMillis() + 1_500L
+                while (System.currentTimeMillis() < s1Deadline &&
+                    customController.state.value.aperture?.displayValue != "F4"
+                ) {
+                    Thread.sleep(15L)
+                }
+                assertEquals("F4", customController.state.value.aperture?.displayValue)
+                assertTrue("Editable strip must not flicker off during S1 half-press", customController.state.value.iso?.isEditable == true)
+            } finally {
+                customController.shutdown()
+            }
+        }
 }
