@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -209,6 +210,19 @@ fun CameraHomeScreen(
     }
 
     val isBleActive = bleConnection.connectedAddress != null
+
+    LaunchedEffect(
+        isBleActive,
+        bleConnection.isBonded,
+        connection.gpsSyncEnabled,
+        hasAnyLocation,
+        hasFineLocation,
+        locationServicesOn,
+    ) {
+        if (isBleActive && bleConnection.isBonded && connection.gpsSyncEnabled && hasAnyLocation) {
+            LocationSyncService.setGpsEnabled(context, true)
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

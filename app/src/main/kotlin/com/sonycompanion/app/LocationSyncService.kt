@@ -40,6 +40,9 @@ class LocationSyncService : Service() {
     private var wasLocationReady = false
     private var gpsEnabled = true
     private var isLocationRegistered = false
+    private var foregroundStarted = false
+    private var foregroundHasLocationType = false
+    private var registeredWithFineLocation = false
     private var locationManager: LocationManager? = null
     private var lastNotificationText: String? = null
     private var lastNotificationElapsedMs: Long = 0L
@@ -75,10 +78,31 @@ class LocationSyncService : Service() {
         }
 
         if (intent?.action == ACTION_SET_GPS_ENABLED) {
+            if (connector.state.value.connectedAddress == null || !foregroundStarted) {
+                stopLocationUpdates()
+                stopSelf()
+                return START_NOT_STICKY
+            }
             gpsEnabled = intent.getBooleanExtra(EXTRA_GPS_ENABLED, true)
-            startForegroundCompat(connector.state.value.statusMessage)
-            if (gpsEnabled && hasLocationPermission()) {
-                startLocationUpdates()
+            val wantLocType = gpsEnabled && hasLocationPermission()
+            if (foregroundHasLocationType != wantLocType) {
+                if (!startForegroundCompat(connector.state.value.statusMessage)) {
+                    stopLocationUpdates()
+                    periodicJob?.cancel()
+                    periodicJob = null
+                    lastLocation = null
+                    if (foregroundStarted) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+            if (wantLocType) {
+                val hasFine = AppPermissions.hasFineLocationPermission(this)
+                if (!isLocationRegistered || registeredWithFineLocation != hasFine) {
+                    startLocationUpdates()
+                }
                 ensurePeriodicJobRunning()
             } else {
                 stopLocationUpdates()
@@ -221,6 +245,8 @@ class LocationSyncService : Service() {
             return false
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(contentText), serviceType)
+        foregroundStarted = true
+        foregroundHasLocationType = hasLocPerm
         lastNotificationText = contentText
         lastNotificationElapsedMs = SystemClock.elapsedRealtime()
         return true
@@ -259,6 +285,7 @@ class LocationSyncService : Service() {
         }
 
         // Subscribe to FUSED on API 31+ (or GPS + Network on older devices) with a 5m displacement filter
+        val hasFine = AppPermissions.hasFineLocationPermission(this)
         activeProviders.forEach { provider ->
             runCatching {
                 lm.requestLocationUpdates(
@@ -269,12 +296,14 @@ class LocationSyncService : Service() {
                     Looper.getMainLooper(),
                 )
                 isLocationRegistered = true
+                registeredWithFineLocation = hasFine
             }
         }
     }
 
     private fun stopLocationUpdates() {
         isLocationRegistered = false
+        registeredWithFineLocation = false
         runCatching { locationManager?.removeUpdates(locationListener) }
     }
 
