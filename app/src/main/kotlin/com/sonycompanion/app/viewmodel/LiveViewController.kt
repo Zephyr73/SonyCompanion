@@ -450,7 +450,7 @@ internal class LiveViewController(
         cancelJobs()
         host.scope.launch {
             if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
-                runCatching { remoteSession.disconnect() }
+                runCatchingCancellable { remoteSession.disconnect() }
             }
         }
     }

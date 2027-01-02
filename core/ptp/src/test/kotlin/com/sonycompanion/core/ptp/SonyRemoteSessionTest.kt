@@ -3,6 +3,9 @@ package com.sonycompanion.core.ptp
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +20,8 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -719,6 +724,132 @@ class SonyRemoteSessionTest {
             assertEquals(560L, remote.state.value.extProps[PtpConstants.DPC_F_NUMBER]?.currentValue)
             assertEquals(0x0001_007DL, remote.state.value.extProps[PtpConstants.DPC_SONY_SHUTTER_SPEED]?.currentValue)
         } finally {
+            remote.shutdown()
+        }
+    }
+
+    @Test
+    fun `cancelling coroutine awaiting disconnect does not run past disconnect and still closes endpoint`() = runBlocking {
+        val closeStarted = CountDownLatch(1)
+        val releaseClose = CountDownLatch(1)
+        val endpointClosed = AtomicBoolean(false)
+        val ranPastDisconnect = AtomicBoolean(false)
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "SlowDisconnect"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                if (opCode == PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) {
+                    PtpResult(PtpConstants.RESP_OK, ByteArray(8))
+                } else {
+                    PtpResult(PtpConstants.RESP_OK, null)
+                }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                PtpConstants.RESP_OK
+
+            override fun streamData(
+                opCode: Short,
+                params: IntArray,
+                destination: OutputStream,
+                onProgress: (Long) -> Unit,
+            ): Int = PtpConstants.RESP_OK
+
+            override fun closeQuietly() {
+                closeStarted.countDown()
+                releaseClose.await(5, TimeUnit.SECONDS)
+            }
+
+            override fun close() {
+                endpointClosed.set(true)
+            }
+        }
+
+        val remote = SonyRemoteSession(DiagnosticsSink.NoOp)
+        try {
+            assertTrue(remote.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+
+            val job = launch(Dispatchers.Default) {
+                remote.disconnect()
+                ranPastDisconnect.set(true)
+            }
+            assertTrue("closeQuietly did not start", closeStarted.await(5, TimeUnit.SECONDS))
+            job.cancel()
+            releaseClose.countDown()
+            job.join()
+
+            assertFalse("Cancelled coroutine must not run past disconnect()", ranPastDisconnect.get())
+            assertTrue("Expected cancelled job", job.isCancelled)
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline && !endpointClosed.get()) {
+                Thread.sleep(10L)
+            }
+            assertTrue("Expected endpoint close to still complete on actor thread", endpointClosed.get())
+            assertEquals(SonyRemoteStatus.DISCONNECTED, remote.state.value.status)
+        } finally {
+            releaseClose.countDown()
+            remote.shutdown()
+        }
+    }
+
+    @Test
+    fun `cancelling coroutine awaiting refreshProperties rethrows CancellationException`() = runBlocking {
+        val opStarted = CountDownLatch(1)
+        val releaseOp = CountDownLatch(1)
+        val blockRefresh = AtomicBoolean(false)
+        val returnedResult = AtomicBoolean(false)
+        val caughtCancellation = AtomicBoolean(false)
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "SlowRefresh"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                if (opCode == PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) {
+                    if (blockRefresh.get()) {
+                        opStarted.countDown()
+                        releaseOp.await(5, TimeUnit.SECONDS)
+                    }
+                    return PtpResult(PtpConstants.RESP_OK, ByteArray(8))
+                }
+                return PtpResult(PtpConstants.RESP_OK, null)
+            }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                PtpConstants.RESP_OK
+
+            override fun streamData(
+                opCode: Short,
+                params: IntArray,
+                destination: OutputStream,
+                onProgress: (Long) -> Unit,
+            ): Int = PtpConstants.RESP_OK
+
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val remote = SonyRemoteSession(DiagnosticsSink.NoOp)
+        try {
+            assertTrue(remote.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+            blockRefresh.set(true)
+
+            val job = launch(Dispatchers.Default) {
+                try {
+                    remote.refreshProperties()
+                    returnedResult.set(true)
+                } catch (e: CancellationException) {
+                    caughtCancellation.set(true)
+                    throw e
+                }
+            }
+            assertTrue("refreshProperties did not reach endpoint", opStarted.await(5, TimeUnit.SECONDS))
+            job.cancel()
+            releaseOp.countDown()
+            job.join()
+
+            assertFalse("refreshProperties must not return Result.failure(CancellationException)", returnedResult.get())
+            assertTrue("Expected CancellationException to be rethrown", caughtCancellation.get())
+            assertTrue(job.isCancelled)
+        } finally {
+            releaseOp.countDown()
             remote.shutdown()
         }
     }

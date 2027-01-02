@@ -4,6 +4,7 @@ import android.util.Log
 import com.sonycompanion.core.model.DiagChannel
 import com.sonycompanion.core.model.DiagSeverity
 import com.sonycompanion.core.model.DiagnosticsSink
+import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -142,7 +143,7 @@ class SonyRemoteSession internal constructor(
     suspend fun connect(
         openEndpoint: () -> Pair<PtpEndpoint, SonyRemoteCapabilities>,
     ): Result<SonyRemoteCapabilities> = withContext(dispatcher) {
-        runCatching {
+        runCatchingCancellable {
             halfPressHeld.set(false)
             closeCurrentEndpointLocked()
             _liveViewFrames.value = null
@@ -486,7 +487,7 @@ class SonyRemoteSession internal constructor(
         val op = PendingOp(block)
         pendingOps.add(op)
         wakeup.trySend(Unit)
-        return runCatching { op.result.await() }
+        return runCatchingCancellable { op.result.await() }
     }
 
     private suspend fun runActorLoop() {
