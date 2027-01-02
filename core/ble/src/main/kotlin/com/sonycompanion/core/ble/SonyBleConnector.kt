@@ -185,7 +185,9 @@ class SonyBleConnector(
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
         val initialBondState = device.bondState
-        bondConfirmedForSession = initialBondState == BluetoothDevice.BOND_BONDED
+        synchronized(gattLifecycleLock) {
+            bondConfirmedForSession = initialBondState == BluetoothDevice.BOND_BONDED
+        }
         _state.update {
             it.copy(
                 connectedAddress = device.address,
@@ -283,10 +285,13 @@ class SonyBleConnector(
     }
 
     @SuppressLint("MissingPermission")
-    @Synchronized
     private fun onBondConfirmed(device: BluetoothDevice) {
-        if (bondConfirmedForSession) return
-        bondConfirmedForSession = true
+        val gatt: BluetoothGatt?
+        synchronized(gattLifecycleLock) {
+            if (bondConfirmedForSession) return
+            bondConfirmedForSession = true
+            gatt = activeGatt
+        }
         bondWatchJob?.cancel()
         _state.update {
             it.copy(
@@ -294,7 +299,6 @@ class SonyBleConnector(
                 statusMessage = "Paired! Initializing camera services…",
             )
         }
-        val gatt = activeGatt
         if (gatt != null && _state.value.isConnected) {
             ensureDiscoverServices(gatt)
         } else {
@@ -308,7 +312,14 @@ class SonyBleConnector(
             if (activeGatt !== gatt || servicesDiscoveryStarted) return
             servicesDiscoveryStarted = true
         }
-        gatt.discoverServices()
+        val started = runCatching { gatt.discoverServices() }.getOrDefault(false)
+        if (!started) {
+            synchronized(gattLifecycleLock) {
+                if (activeGatt === gatt) {
+                    servicesDiscoveryStarted = false
+                }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -440,6 +451,11 @@ class SonyBleConnector(
                         if (gatt !== activeGatt) return
                     }
                     if (status != BluetoothGatt.GATT_SUCCESS) {
+                        synchronized(gattLifecycleLock) {
+                            if (gatt === activeGatt) {
+                                servicesDiscoveryStarted = false
+                            }
+                        }
                         _state.update { it.copy(statusMessage = "Service discovery failed ($status)") }
                         return
                     }
@@ -450,25 +466,46 @@ class SonyBleConnector(
                             sb.appendLine("  Char: ${ch.uuid} (props=0x${ch.properties.toString(16)})")
                         }
                     }
-
-                    val locService = gatt.getService(SonyBleConstants.LOCATION_SERVICE_UUID)
-                    if (locService == null) {
-                        _state.update {
-                            it.copy(
-                                discoveredServicesSummary = sb.toString().trim(),
-                                statusMessage = "Connected, but 8000DD00 Location Service not found.",
-                            )
-                        }
-                        return
-                    }
+                    val servicesSummary = sb.toString().trim()
 
                     val currentBond = runCatching { gatt.device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
                     if (currentBond != BluetoothDevice.BOND_BONDED) {
                         _state.update {
                             it.copy(
                                 bondState = currentBond,
-                                discoveredServicesSummary = sb.toString().trim(),
+                                discoveredServicesSummary = servicesSummary,
                                 statusMessage = "Open Menu → Network → Bluetooth → Pairing on camera to confirm…",
+                            )
+                        }
+                        var shouldRediscover = false
+                        synchronized(gattLifecycleLock) {
+                            if (gatt !== activeGatt) return
+                            if (bondConfirmedForSession) {
+                                servicesDiscoveryStarted = true
+                                shouldRediscover = true
+                            } else {
+                                servicesDiscoveryStarted = false
+                            }
+                        }
+                        if (shouldRediscover) {
+                            val started = runCatching { gatt.discoverServices() }.getOrDefault(false)
+                            if (!started) {
+                                synchronized(gattLifecycleLock) {
+                                    if (activeGatt === gatt) {
+                                        servicesDiscoveryStarted = false
+                                    }
+                                }
+                            }
+                        }
+                        return
+                    }
+
+                    val locService = gatt.getService(SonyBleConstants.LOCATION_SERVICE_UUID)
+                    if (locService == null) {
+                        _state.update {
+                            it.copy(
+                                discoveredServicesSummary = servicesSummary,
+                                statusMessage = "Connected, but 8000DD00 Location Service not found.",
                             )
                         }
                         return
@@ -476,8 +513,8 @@ class SonyBleConnector(
 
                     _state.update {
                         it.copy(
-                            bondState = gatt.device.bondState,
-                            discoveredServicesSummary = sb.toString().trim(),
+                            bondState = currentBond,
+                            discoveredServicesSummary = servicesSummary,
                             statusMessage = "Initializing Location & Camera Control services…",
                         )
                     }
@@ -586,7 +623,9 @@ class SonyBleConnector(
     fun disconnect() {
         bondWatchJob?.cancel()
         reconnectJob?.cancel()
-        bondConfirmedForSession = false
+        synchronized(gattLifecycleLock) {
+            bondConfirmedForSession = false
+        }
         closeActiveGatt()
         appendWakeLog("BLE disconnected by user/app", severity = DiagSeverity.INFO)
         _state.update {

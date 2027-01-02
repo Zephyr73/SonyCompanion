@@ -1,0 +1,373 @@
+package com.sonycompanion.app
+
+import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.sonycompanion.core.ble.SonyBleConnector
+import com.sonycompanion.core.ble.SonyBleConstants
+import com.sonycompanion.core.model.AppDispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBluetoothDevice
+import org.robolectric.shadows.ShadowLooper
+import java.util.UUID
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    sdk = [34],
+    shadows = [
+        SonyBleConnectorTest.FakeBluetoothDeviceShadow::class,
+        SonyBleConnectorTest.FakeBluetoothGattShadow::class,
+    ],
+)
+class SonyBleConnectorTest {
+
+    private lateinit var app: SonyCompanionApp
+    private lateinit var btManager: BluetoothManager
+
+    @Before
+    fun setUp() {
+        FakeBluetoothState.reset()
+        app = ApplicationProvider.getApplicationContext()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        btManager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    }
+
+    private fun testDispatchers(scope: TestScope): AppDispatchers {
+        val dispatcher = StandardTestDispatcher(scope.testScheduler)
+        return AppDispatchers(io = dispatcher, default = dispatcher, main = dispatcher)
+    }
+
+    private fun createCameraServices(): List<BluetoothGattService> {
+        val locSvc = BluetoothGattService(
+            SonyBleConstants.LOCATION_SERVICE_UUID,
+            BluetoothGattService.SERVICE_TYPE_PRIMARY,
+        ).apply {
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.LOCATION_CONFIG_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ),
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.LOCATION_LOCK_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE,
+                ),
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.LOCATION_ENABLE_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE,
+                ),
+            )
+        }
+        val ccSvc = BluetoothGattService(
+            SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID,
+            BluetoothGattService.SERVICE_TYPE_PRIMARY,
+        ).apply {
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.MODEL_NAME_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ),
+            )
+        }
+        return listOf(locSvc, ccSvc)
+    }
+
+    @Test
+    fun `unbonded service discovery before pairing resets flag and rediscovers after bond`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:01")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+        FakeBluetoothState.services = createCameraServices()
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+
+            // GATT connects while device is still bonding; MTU request declines so discovery starts immediately.
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDING
+            FakeBluetoothState.requestMtuResult = false
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertEquals(1, FakeBluetoothState.discoverServicesCalls)
+
+            // First onServicesDiscovered finishes before the user confirms pairing on the camera.
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            assertEquals(BluetoothDevice.BOND_BONDING, connector.state.value.bondState)
+
+            // User confirms pairing; bond broadcast transitions device to BOND_BONDED.
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+            app.sendBroadcast(
+                Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                    .putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+                    .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_BONDED),
+            )
+            ShadowLooper.idleMainLooper()
+
+            assertEquals(2, FakeBluetoothState.discoverServicesCalls)
+
+            // Second onServicesDiscovered now initializes 8000DD00 (Location) and 8000CC00 (Camera Control).
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            advanceUntilIdle()
+
+            assertTrue(connector.state.value.isLocationReady)
+            assertEquals("ILCE-6700", connector.state.value.cameraModel)
+            assertTrue(FakeBluetoothState.readUuids.contains(SonyBleConstants.LOCATION_CONFIG_CHAR_UUID))
+            assertTrue(FakeBluetoothState.writeUuids.contains(SonyBleConstants.LOCATION_ENABLE_CHAR_UUID))
+            assertTrue(FakeBluetoothState.readUuids.contains(SonyBleConstants.MODEL_NAME_CHAR_UUID))
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `unbonded onServicesDiscovered checks bond before missing location service and handles race`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:02")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+        FakeBluetoothState.services = emptyList()
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+
+            FakeBluetoothState.requestMtuResult = false
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertEquals(1, FakeBluetoothState.discoverServicesCalls)
+
+            // Simulate bond confirming while the first discovery is still in flight (stale unbonded read inside callback).
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+            app.sendBroadcast(
+                Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                    .putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+                    .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_BONDED),
+            )
+            ShadowLooper.idleMainLooper()
+            assertEquals(1, FakeBluetoothState.discoverServicesCalls)
+
+            // Now stale unbonded callback finishes (with empty services): must rediscover instead of failing on missing 8000DD00.
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDING
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            assertEquals(2, FakeBluetoothState.discoverServicesCalls)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `discoverServices failure and non-success status allow retry`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:03")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = createCameraServices()
+        FakeBluetoothState.discoverServicesResult = false
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+
+            FakeBluetoothState.requestMtuResult = false
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertEquals(1, FakeBluetoothState.discoverServicesCalls)
+
+            // Retry after discoverServices() returned false succeeds once GATT accepts it.
+            FakeBluetoothState.discoverServicesResult = true
+            callback.onMtuChanged(gatt, 185, BluetoothGatt.GATT_SUCCESS)
+            assertEquals(2, FakeBluetoothState.discoverServicesCalls)
+
+            // Non-success discovery resets flag so a subsequent call runs again.
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_FAILURE)
+            callback.onMtuChanged(gatt, 185, BluetoothGatt.GATT_SUCCESS)
+            assertEquals(3, FakeBluetoothState.discoverServicesCalls)
+
+            advanceTimeBy(100)
+        } finally {
+            connector.release()
+        }
+    }
+
+    object FakeBluetoothState {
+        var bondState: Int = BluetoothDevice.BOND_NONE
+        var services: List<BluetoothGattService> = emptyList()
+        var requestMtuResult: Boolean = false
+        var lastRequestedMtu: Int? = null
+        var discoverServicesResult: Boolean = true
+        var discoverServicesCalls: Int = 0
+        var lastCallback: BluetoothGattCallback? = null
+        var lastGatt: BluetoothGatt? = null
+        val readUuids = mutableListOf<UUID>()
+        val writeUuids = mutableListOf<UUID>()
+        val writtenPayloads = mutableMapOf<UUID, Pair<ByteArray, Int>>()
+        val writtenDescriptors = mutableMapOf<UUID, ByteArray>()
+        val notifiedUuids = mutableSetOf<UUID>()
+        var setNotificationResult: Boolean = true
+        var closedCount: Int = 0
+
+        fun reset() {
+            bondState = BluetoothDevice.BOND_NONE
+            services = emptyList()
+            requestMtuResult = false
+            lastRequestedMtu = null
+            discoverServicesResult = true
+            discoverServicesCalls = 0
+            lastCallback = null
+            lastGatt = null
+            readUuids.clear()
+            writeUuids.clear()
+            writtenPayloads.clear()
+            writtenDescriptors.clear()
+            notifiedUuids.clear()
+            setNotificationResult = true
+            closedCount = 0
+        }
+    }
+
+    @Implements(BluetoothDevice::class)
+    class FakeBluetoothDeviceShadow : ShadowBluetoothDevice() {
+        @RealObject
+        lateinit var deviceObj: BluetoothDevice
+
+        @Implementation
+        override fun getBondState(): Int = FakeBluetoothState.bondState
+
+        @Implementation
+        override fun createBond(): Boolean = true
+
+        @Implementation
+        override fun connectGatt(
+            context: Context,
+            autoConnect: Boolean,
+            callback: BluetoothGattCallback,
+            transport: Int,
+        ): BluetoothGatt {
+            FakeBluetoothState.lastCallback = callback
+            val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
+            val shadowGatt = Shadow.extract<FakeBluetoothGattShadow>(gatt)
+            shadowGatt.deviceRef = deviceObj
+            shadowGatt.callbackRef = callback
+            FakeBluetoothState.lastGatt = gatt
+            return gatt
+        }
+    }
+
+    @Implements(BluetoothGatt::class)
+    class FakeBluetoothGattShadow {
+        @RealObject
+        lateinit var realGatt: BluetoothGatt
+        var deviceRef: BluetoothDevice? = null
+        var callbackRef: BluetoothGattCallback? = null
+
+        @Implementation
+        fun getDevice(): BluetoothDevice? = deviceRef
+
+        @Implementation
+        fun requestMtu(mtu: Int): Boolean {
+            FakeBluetoothState.lastRequestedMtu = mtu
+            return FakeBluetoothState.requestMtuResult
+        }
+
+        @Implementation
+        fun discoverServices(): Boolean {
+            FakeBluetoothState.discoverServicesCalls++
+            return FakeBluetoothState.discoverServicesResult
+        }
+
+        @Implementation
+        fun getServices(): List<BluetoothGattService> = FakeBluetoothState.services
+
+        @Implementation
+        fun getService(uuid: UUID): BluetoothGattService? =
+            FakeBluetoothState.services.firstOrNull { it.uuid == uuid }
+
+        @Implementation
+        fun readCharacteristic(characteristic: BluetoothGattCharacteristic): Boolean {
+            FakeBluetoothState.readUuids.add(characteristic.uuid)
+            val payload = when (characteristic.uuid) {
+                SonyBleConstants.LOCATION_CONFIG_CHAR_UUID -> byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00)
+                SonyBleConstants.MODEL_NAME_CHAR_UUID -> "ILCE-6700".toByteArray(Charsets.UTF_8)
+                else -> byteArrayOf()
+            }
+            callbackRef?.onCharacteristicRead(realGatt, characteristic, payload, BluetoothGatt.GATT_SUCCESS)
+            return true
+        }
+
+        @Implementation
+        fun writeCharacteristic(
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            writeType: Int,
+        ): Int {
+            FakeBluetoothState.writeUuids.add(characteristic.uuid)
+            FakeBluetoothState.writtenPayloads[characteristic.uuid] = value.copyOf() to writeType
+            callbackRef?.onCharacteristicWrite(realGatt, characteristic, BluetoothGatt.GATT_SUCCESS)
+            return 0 // BluetoothStatusCodes.SUCCESS
+        }
+
+        @Implementation
+        fun writeCharacteristic(characteristic: BluetoothGattCharacteristic): Boolean {
+            FakeBluetoothState.writeUuids.add(characteristic.uuid)
+            callbackRef?.onCharacteristicWrite(realGatt, characteristic, BluetoothGatt.GATT_SUCCESS)
+            return true
+        }
+
+        @Implementation
+        fun writeDescriptor(descriptor: BluetoothGattDescriptor, value: ByteArray): Int {
+            FakeBluetoothState.writtenDescriptors[descriptor.characteristic.uuid] = value.copyOf()
+            callbackRef?.onDescriptorWrite(realGatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+            return 0
+        }
+
+        @Implementation
+        fun setCharacteristicNotification(characteristic: BluetoothGattCharacteristic, enable: Boolean): Boolean {
+            if (enable) {
+                FakeBluetoothState.notifiedUuids.add(characteristic.uuid)
+            } else {
+                FakeBluetoothState.notifiedUuids.remove(characteristic.uuid)
+            }
+            return FakeBluetoothState.setNotificationResult
+        }
+
+        @Implementation
+        fun disconnect() = Unit
+
+        @Implementation
+        fun close() {
+            FakeBluetoothState.closedCount++
+        }
+    }
+}
