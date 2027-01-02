@@ -267,6 +267,97 @@ class LocationSyncServiceTest {
         controller.destroy()
     }
 
+    @Test
+    fun `auto-stop cancels throttled notification job and leaves no orphaned notification`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val nm: ShadowNotificationManager = shadowOf(
+            app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager,
+        )
+
+        val controller = Robolectric.buildService(LocationSyncService::class.java).create()
+        val service = controller.get()
+        val shadowService: ShadowService = shadowOf(service)
+
+        service.onStartCommand(startIntent(gpsEnabled = true), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+
+        // Within the 400ms throttle window, trigger a state change that schedules pendingNotifyJob.
+        setBleState(
+            app.bleConnector.state.value.copy(
+                gpsWriteCount = 1,
+                statusMessage = "Updated",
+            ),
+        )
+        testDispatcher.scheduler.runCurrent()
+        val scheduledNotify = getField<Job?>(service, "pendingNotifyJob")
+        assertNotNull(scheduledNotify)
+        assertTrue(scheduledNotify!!.isActive)
+
+        // Transition connectedAddress to null to trigger auto-stop before the 400ms timer fires.
+        setBleState(
+            app.bleConnector.state.value.copy(
+                connectedAddress = null,
+                isConnected = false,
+                isLocationReady = false,
+            ),
+        )
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(shadowService.isStoppedBySelf)
+        assertNull(getField<Job?>(service, "pendingNotifyJob"))
+        assertFalse(getField<Boolean>(service, "foregroundStarted"))
+        assertFalse(getField<Boolean>(service, "foregroundHasLocationType"))
+
+        // Advance well past the 400ms throttle interval and confirm no notification is re-posted.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1_000L))
+        testDispatcher.scheduler.advanceTimeBy(1_000L)
+        testDispatcher.scheduler.runCurrent()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull(nm.getNotification(1001))
+        assertTrue(nm.allNotifications.isEmpty())
+
+        // Even a direct postNotification call after stop must be ignored.
+        val postMethod = LocationSyncService::class.java.getDeclaredMethod("postNotification", String::class.java)
+        postMethod.isAccessible = true
+        postMethod.invoke(service, "late notification")
+        assertNull(nm.getNotification(1001))
+
+        controller.destroy()
+    }
+
+    @Test
+    fun `ACTION_STOP resets foreground tracking and removes notification`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val nm: ShadowNotificationManager = shadowOf(
+            app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager,
+        )
+
+        val controller = Robolectric.buildService(LocationSyncService::class.java).create()
+        val service = controller.get()
+        val shadowService: ShadowService = shadowOf(service)
+
+        service.onStartCommand(startIntent(gpsEnabled = true), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(getField<Boolean>(service, "foregroundStarted"))
+
+        service.onStartCommand(
+            Intent(app, LocationSyncService::class.java).setAction(LocationSyncService.ACTION_STOP),
+            0,
+            2,
+        )
+        testDispatcher.scheduler.advanceTimeBy(1_000L)
+        testDispatcher.scheduler.runCurrent()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(shadowService.isStoppedBySelf)
+        assertFalse(getField<Boolean>(service, "foregroundStarted"))
+        assertFalse(getField<Boolean>(service, "foregroundHasLocationType"))
+        assertNull(nm.getNotification(1001))
+
+        controller.destroy()
+    }
+
     private fun createLocationGatt(): BluetoothGatt {
         val btManager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:FF")

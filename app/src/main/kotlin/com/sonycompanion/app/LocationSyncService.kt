@@ -46,6 +46,7 @@ class LocationSyncService : Service() {
     private var foregroundStarted = false
     private var foregroundHasLocationType = false
     private var registeredWithFineLocation = false
+    private var isStopping = false
     private var locationManager: LocationManager? = null
     private var lastNotificationText: String? = null
     private var lastNotificationElapsedMs: Long = 0L
@@ -92,19 +93,31 @@ class LocationSyncService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_STOP) {
+            isStopping = true
             stopLocationUpdates()
-            pendingNotifyJob?.cancel()
-            pendingNotifyJob = null
-            lastNotificationText = null
+            periodicJob?.cancel()
+            periodicJob = null
+            cancelPendingNotification(removePosted = true)
             connector.disconnect()
             stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+            foregroundHasLocationType = false
             stopSelf()
             return START_NOT_STICKY
         }
 
         if (intent?.action == ACTION_SET_GPS_ENABLED) {
             if (connector.state.value.connectedAddress == null || !foregroundStarted) {
+                isStopping = true
                 stopLocationUpdates()
+                periodicJob?.cancel()
+                periodicJob = null
+                cancelPendingNotification(removePosted = foregroundStarted)
+                if (foregroundStarted) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
+                    foregroundHasLocationType = false
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -112,12 +125,16 @@ class LocationSyncService : Service() {
             val wantLocType = gpsEnabled && hasLocationPermission()
             if (foregroundHasLocationType != wantLocType) {
                 if (!startForegroundCompat(connector.state.value.statusMessage)) {
+                    isStopping = true
                     stopLocationUpdates()
                     periodicJob?.cancel()
                     periodicJob = null
                     lastLocation = null
+                    cancelPendingNotification(removePosted = foregroundStarted)
                     if (foregroundStarted) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
+                        foregroundStarted = false
+                        foregroundHasLocationType = false
                     }
                     stopSelf()
                     return START_NOT_STICKY
@@ -146,7 +163,11 @@ class LocationSyncService : Service() {
         }
 
         if (!startForegroundCompat("Connecting to $cameraName…")) {
+            isStopping = true
             stopLocationUpdates()
+            cancelPendingNotification(removePosted = false)
+            foregroundStarted = false
+            foregroundHasLocationType = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -156,11 +177,16 @@ class LocationSyncService : Service() {
             connectStarted = connector.connectByAddress(cameraAddress, cameraName, autoConnect = true) || connectStarted
         }
         if (!connectStarted && connector.state.value.connectedAddress == null) {
+            isStopping = true
             stopLocationUpdates()
+            cancelPendingNotification(removePosted = true)
             stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+            foregroundHasLocationType = false
             stopSelf()
             return START_NOT_STICKY
         }
+        isStopping = false
 
         if (gpsEnabled && hasLocationPermission()) {
             startLocationUpdates()
@@ -178,10 +204,14 @@ class LocationSyncService : Service() {
                 if (bleState.connectedAddress != null) {
                     sawActiveAddress = true
                 } else if (sawActiveAddress) {
+                    isStopping = true
                     stopLocationUpdates()
                     periodicJob?.cancel()
                     periodicJob = null
+                    cancelPendingNotification(removePosted = true)
                     stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
+                    foregroundHasLocationType = false
                     stopSelf()
                     return@collect
                 }
@@ -215,6 +245,7 @@ class LocationSyncService : Service() {
     }
 
     private fun refreshNotification(bleState: com.sonycompanion.core.ble.BleConnectionState) {
+        if (isStopping) return
         val camLabel = bleState.connectedName ?: "Sony Camera"
         val text = when {
             !gpsEnabled && bleState.isConnected ->
@@ -252,10 +283,21 @@ class LocationSyncService : Service() {
     }
 
     private fun postNotification(text: String) {
+        if (isStopping) return
         lastNotificationText = text
         lastNotificationElapsedMs = SystemClock.elapsedRealtime()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    private fun cancelPendingNotification(removePosted: Boolean = false) {
+        pendingNotifyJob?.cancel()
+        pendingNotifyJob = null
+        lastNotificationText = null
+        if (removePosted) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(NOTIFICATION_ID)
+        }
     }
 
     private fun hasLocationPermission(): Boolean = AppPermissions.hasAnyLocationPermission(this)
@@ -388,11 +430,14 @@ class LocationSyncService : Service() {
     }
 
     override fun onDestroy() {
+        isStopping = true
         runCatching { unregisterReceiver(locationModeReceiver) }
         stopLocationUpdates()
-        pendingNotifyJob?.cancel()
-        pendingNotifyJob = null
-        lastNotificationText = null
+        periodicJob?.cancel()
+        periodicJob = null
+        cancelPendingNotification(removePosted = true)
+        foregroundStarted = false
+        foregroundHasLocationType = false
         scope.cancel()
         super.onDestroy()
     }
