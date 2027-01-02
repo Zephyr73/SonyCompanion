@@ -144,6 +144,7 @@ class MediaSessionActor(
     }
 
     private val immediateQueue = ConcurrentLinkedQueue<ImmediateTask>()
+    private val activeImmediateTask = AtomicReference<ImmediateTask?>(null)
     private val visibleItemsRef = AtomicReference<List<CameraMediaItem>>(emptyList())
     private val thumbAttempts = ConcurrentHashMap<Int, Int>()
     private val failedThumbHandles = ConcurrentHashMap.newKeySet<Int>()
@@ -168,7 +169,23 @@ class MediaSessionActor(
 
     init {
         scope.launch {
-            runActorLoop()
+            try {
+                runActorLoop()
+            } finally {
+                closeActiveEndpoint()
+                cancelPendingImmediateTasks()
+                scope.cancel()
+                runCatching { dispatcher.close() }
+                runCatching { executor.shutdown() }
+            }
+        }
+    }
+
+    private fun cancelPendingImmediateTasks() {
+        activeImmediateTask.get()?.done?.cancel()
+        while (true) {
+            val task = immediateQueue.poll() ?: break
+            task.done.cancel()
         }
     }
 
@@ -182,19 +199,22 @@ class MediaSessionActor(
             val imm = immediateQueue.poll()
             if (imm != null) {
                 if (imm.done.isCancelled) continue
+                activeImmediateTask.set(imm)
                 try {
                     imm.run(activeEndpoint, activeDevInfo)
                 } catch (t: Throwable) {
                     if (!imm.done.isCompleted) {
                         imm.done.completeExceptionally(t)
                     }
+                } finally {
+                    activeImmediateTask.set(null)
                 }
                 continue
             }
 
             val endpoint = activeEndpoint
             if (endpoint == null) {
-                wakeup.receive()
+                if (wakeup.receiveCatching().isClosed) break
                 continue
             }
 
@@ -223,7 +243,7 @@ class MediaSessionActor(
                 continue
             }
 
-            wakeup.receive()
+            if (wakeup.receiveCatching().isClosed) break
         }
     }
 
@@ -343,6 +363,9 @@ class MediaSessionActor(
                 done = deferred,
             ),
         )
+        if (shutdownRequested.get()) {
+            cancelPendingImmediateTasks()
+        }
         wakeup.trySend(Unit)
         deferred.await()
     }
@@ -370,6 +393,9 @@ class MediaSessionActor(
                 done = deferred,
             ),
         )
+        if (shutdownRequested.get()) {
+            cancelPendingImmediateTasks()
+        }
         wakeup.trySend(Unit)
         deferred.await()
     }
@@ -387,6 +413,9 @@ class MediaSessionActor(
     ): Result<Pair<ByteArray?, MediaExifMetadata>> {
         val deferred = CompletableDeferred<Any?>()
         immediateQueue.add(ViewerTask(item, fetchFullJpeg, thumbnailCache, onQuickPreview, deferred))
+        if (shutdownRequested.get()) {
+            cancelPendingImmediateTasks()
+        }
         wakeup.trySend(Unit)
         return try {
             Result.success(deferred.await() as Pair<ByteArray?, MediaExifMetadata>)
@@ -406,6 +435,9 @@ class MediaSessionActor(
     ): Pair<Int, String?> {
         val deferred = CompletableDeferred<Any?>()
         immediateQueue.add(DownloadBatchTask(items, onItemStart, saveItem, deferred))
+        if (shutdownRequested.get()) {
+            cancelPendingImmediateTasks()
+        }
         wakeup.trySend(Unit)
         return try {
             deferred.await() as Pair<Int, String?>
@@ -440,6 +472,9 @@ class MediaSessionActor(
             done = deferred,
         )
         immediateQueue.add(task)
+        if (shutdownRequested.get()) {
+            cancelPendingImmediateTasks()
+        }
         wakeup.trySend(Unit)
         kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
             deferred.await()
@@ -449,14 +484,10 @@ class MediaSessionActor(
     fun shutdown() {
         if (!shutdownRequested.compareAndSet(false, true)) return
         sessionGeneration.incrementAndGet()
-        sessionOpenFlag.set(false)
         visibleItemsRef.set(emptyList())
         closeRequested.set(true)
+        cancelPendingImmediateTasks()
         wakeup.close()
-        runCatching { closeActiveEndpoint() }
-        scope.cancel()
-        runCatching { dispatcher.close() }
-        runCatching { executor.shutdownNow() }
     }
 
     companion object {
