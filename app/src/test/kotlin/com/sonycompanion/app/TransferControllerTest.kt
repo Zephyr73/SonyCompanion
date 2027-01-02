@@ -1,5 +1,7 @@
 package com.sonycompanion.app
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
@@ -13,6 +15,8 @@ import com.sonycompanion.core.ble.SonyBleConnector
 import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.ptp.CameraMediaItem
 import com.sonycompanion.core.ptp.CameraMediaKind
+import com.sonycompanion.core.ptp.HeifContainer
+import com.sonycompanion.core.ptp.HeifInfo
 import com.sonycompanion.core.ptp.MediaSessionActor
 import com.sonycompanion.core.ptp.MediaSessionSource
 import com.sonycompanion.core.ptp.PtpConstants
@@ -32,6 +36,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -39,6 +44,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
@@ -444,6 +450,227 @@ class TransferControllerTest {
         assertTrue("Expected socket close to finish before closeSessionAndWait returned", socketClosed.get())
     }
 
+    @Test
+    fun `loadViewerDetails falls back to paired ARW embedded JPEG when 422 HIF cannot decode under JPEG_ONLY filter`() = runBlocking {
+        val hifBytes = buildSynthetic422Heif()
+        val paddedJpeg = buildPaddedValidJpeg()
+        val arwBytes = ByteArray(512) + paddedJpeg + ByteArray(512)
+        val devInfoBytes = buildRemoteTransferDeviceInfo()
+        val dateBytes = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(1)
+            putLong(1764618000000L)
+        }.array()
+        val pageBytes = buildRemoteTransferPairPage(hifBytes.size.toLong(), arwBytes.size.toLong())
+        val heifScreennail = byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()) +
+            "heix".toByteArray() + ByteArray(16)
+
+        val customBitmapStore = MediaBitmapStore(
+            thumbnailCache = app.container.bitmapStore.thumbnailCache,
+            dispatchers = dispatchers,
+            bitmapDecoder = { bytes, _ ->
+                if (HeifContainer.isHeif(bytes)) {
+                    null
+                } else {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            },
+        )
+        val localActor = MediaSessionActor(customBitmapStore.thumbnailCache, app.container.diagnosticsRecorder)
+        val localHost = object : CameraSessionHost by fakeHost {
+            override val bitmapStore: MediaBitmapStore = customBitmapStore
+            override val hasActiveMediaSession: Boolean get() = localActor.hasActiveSession
+        }
+        val localController = TransferController(localHost, localActor)
+
+        try {
+            LoopbackPtpServer(
+                onGetDeviceInfo = { devInfoBytes },
+                onCustomCommand = { opCode, params ->
+                    when (opCode) {
+                        PtpConstants.OP_SONY_SDIO_CONNECT,
+                        PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO,
+                        -> PtpConstants.RESP_OK to null
+                        PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST -> {
+                            if (params.firstOrNull() == 1) {
+                                PtpConstants.RESP_OK to dateBytes
+                            } else {
+                                PtpConstants.RESP_INVALID_PARAMETER to null
+                            }
+                        }
+                        PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST -> PtpConstants.RESP_OK to pageBytes
+                        PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA -> PtpConstants.RESP_OK to heifScreennail
+                        PtpConstants.OP_SONY_GET_CONTENTS_DATA -> {
+                            val fileId = params.getOrElse(1) { 0 } and 0xFFFF
+                            val src = if (fileId == 1) hifBytes else arwBytes
+                            val offset = params.getOrElse(2) { 0 }
+                            val want = params.getOrElse(4) { 0 } and 0x7FFFFFFF
+                            val end = minOf(src.size, offset + want)
+                            PtpConstants.RESP_OK to src.copyOfRange(offset, end)
+                        }
+                        else -> null
+                    }
+                },
+            ).use { server ->
+                resolveGate.complete(loopbackConfig(server.port))
+                localController.scanSdCardViaWifi(
+                    TransferSettings(wifiHostIp = "127.0.0.1", importFormat = ImportFormatPreference.JPEG_ONLY),
+                )
+                awaitCondition { !localController.state.value.isScanning && localController.state.value.items.size == 2 }
+                assertEquals(1, localController.state.value.filteredItems.size)
+                val hifItem = localController.state.value.filteredItems.single()
+                assertEquals("A6702794.HIF", hifItem.filename)
+
+                localController.loadViewerDetails(hifItem.objectHandle)
+                awaitCondition {
+                    !localController.state.value.isViewerLoading &&
+                        hifItem.objectHandle in localController.state.value.viewerMetadata
+                }
+
+                assertNotNull(localController.state.value.viewerPreviewVersions[hifItem.objectHandle])
+                assertNotNull(customBitmapStore.peekViewerPreview(hifItem.objectHandle))
+                val meta = checkNotNull(localController.state.value.viewerMetadata[hifItem.objectHandle])
+                assertEquals("SONY ILCE-6700", meta.cameraModel)
+                assertEquals("6192 × 4128", meta.dimensions)
+            }
+        } finally {
+            localController.shutdown()
+        }
+    }
+
+    private fun buildPaddedValidJpeg(): ByteArray {
+        val rawBmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        assertTrue(rawBmp.compress(Bitmap.CompressFormat.JPEG, 90, out))
+        rawBmp.recycle()
+        val base = out.toByteArray()
+        val comPayload = ByteArray(40_000) { 0x41 }
+        val comLen = comPayload.size + 2
+        return byteArrayOf(
+            base[0],
+            base[1],
+            0xFF.toByte(),
+            0xFE.toByte(),
+            (comLen shr 8).toByte(),
+            comLen.toByte(),
+        ) + comPayload + base.copyOfRange(2, base.size)
+    }
+
+    private fun buildSynthetic422Heif(): ByteArray {
+        fun box(type: String, payload: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(ByteBuffer.allocate(4).putInt(8 + payload.size).array())
+            out.write(type.toByteArray(Charsets.ISO_8859_1))
+            out.write(payload)
+            return out.toByteArray()
+        }
+        fun fullBox(type: String, version: Int, flags: Int, payload: ByteArray): ByteArray =
+            box(type, byteArrayOf(version.toByte(), 0, 0, flags.toByte()) + payload)
+        fun u16(v: Int) = ByteBuffer.allocate(2).putShort(v.toShort()).array()
+        fun u32(v: Int) = ByteBuffer.allocate(4).putInt(v).array()
+
+        val tiff = ByteArray(64)
+        val tb = ByteBuffer.wrap(tiff).order(ByteOrder.LITTLE_ENDIAN)
+        tb.put(0, 'I'.code.toByte()); tb.put(1, 'I'.code.toByte()); tb.putShort(2, 0x2A); tb.putInt(4, 8)
+        tb.putShort(8, 2)
+        val make = "SONY\u0000".toByteArray(Charsets.US_ASCII)
+        val model = "ILCE-6700\u0000".toByteArray(Charsets.US_ASCII)
+        System.arraycopy(make, 0, tiff, 40, make.size)
+        System.arraycopy(model, 0, tiff, 48, model.size)
+        tb.putShort(10, 0x010F); tb.putShort(12, 2); tb.putInt(14, make.size); tb.putInt(18, 40)
+        tb.putShort(22, 0x0110); tb.putShort(24, 2); tb.putInt(26, model.size); tb.putInt(30, 48)
+
+        val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
+        val pitm = fullBox("pitm", 0, 0, u16(5))
+        fun infe(id: Int, type: String) = fullBox("infe", 2, 0, u16(id) + u16(0) + type.toByteArray())
+        val iinf = fullBox("iinf", 0, 0, u16(3) + infe(1, "hvc1") + infe(5, "grid") + infe(9, "Exif"))
+        val iref = fullBox("iref", 0, 0, box("dimg", u16(5) + u16(1) + u16(1)))
+        val ispe = fullBox("ispe", 0, 0, u32(6192) + u32(4128))
+        val hvcc = ByteArray(23).apply { this[16] = HeifInfo.CHROMA_422.toByte(); this[17] = 2; this[18] = 2 }
+        val ipco = box("ipco", ispe + box("hvcC", hvcc))
+        val ipma = fullBox("ipma", 0, 0, u32(2) + u16(1) + byteArrayOf(1, 2) + u16(5) + byteArrayOf(1, 1))
+        val iprp = box("iprp", ipco + ipma)
+        val exifItem = u32(0) + tiff
+        fun ilocBody(exifOffset: Int): ByteArray =
+            u16(0x4400) + u16(1) + u16(9) + u16(0) + u16(1) + u32(exifOffset) + u32(exifItem.size)
+        val metaLen = 12 + pitm.size + iinf.size + iref.size + (8 + 4 + ilocBody(0).size) + iprp.size
+        val iloc = fullBox("iloc", 0, 0, ilocBody(ftyp.size + metaLen))
+        val meta = fullBox("meta", 0, 0, pitm + iinf + iref + iloc + iprp)
+        return ftyp + meta + exifItem
+    }
+
+    private fun buildRemoteTransferDeviceInfo(): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun writePtpString(text: String) {
+            val withNull = "$text\u0000"
+            out.write(withNull.length)
+            out.write(withNull.toByteArray(Charsets.UTF_16LE))
+        }
+        fun writeUint16Array(values: List<Int>) {
+            val buf = ByteBuffer.allocate(4 + values.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(values.size)
+            values.forEach { buf.putShort(it.toShort()) }
+            out.write(buf.array())
+        }
+        out.write(
+            ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(100)
+                putInt(0x00000011)
+                putShort(100)
+            }.array(),
+        )
+        writePtpString("Sony Corporation")
+        out.write(byteArrayOf(0, 0))
+        writeUint16Array(listOf(0x1001, 0x1002, 0x9201, 0x923B, 0x923C, 0x923D, 0x923E))
+        writeUint16Array(emptyList())
+        writeUint16Array(emptyList())
+        writeUint16Array(emptyList())
+        writeUint16Array(emptyList())
+        writePtpString("Sony")
+        writePtpString("ILCE-6700")
+        writePtpString("1.03")
+        return out.toByteArray()
+    }
+
+    private fun buildRemoteTransferPairPage(hifSize: Long, arwSize: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(ByteArray(0x90))
+        val body = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(1) // contentCount
+            putInt(1) // type = still
+            putInt(0x00020001) // contentId
+            putInt(100) // dirNumber
+            putInt(1) // fileNumber
+            putInt(0); putInt(0); putInt(1)
+            putLong(1764618000000L); putLong(1764618000000L)
+            putLong(1764618000000L); putLong(1764618000000L)
+            putInt(0); putInt(0); putInt(0); putInt(0)
+            putInt(2) // fileCount
+
+            putInt(1) // fileId = HIF
+            val hifPath = "A:/DCIM/100MSDCF/A6702794.HIF\u0000".toByteArray(Charsets.UTF_8)
+            putInt(hifPath.size); put(hifPath)
+            putInt(PtpConstants.FORMAT_SONY_HEIF)
+            putLong(hifSize)
+            put(ByteArray(32))
+            putInt(1); putInt(160); putInt(120)
+            putInt(0); putInt(0)
+
+            putInt(2) // fileId = ARW
+            val arwPath = "A:/DCIM/100MSDCF/A6702794.ARW\u0000".toByteArray(Charsets.UTF_8)
+            putInt(arwPath.size); put(arwPath)
+            putInt(PtpConstants.FORMAT_SONY_RAW)
+            putLong(arwSize)
+            put(ByteArray(32))
+            putInt(1); putInt(6192); putInt(4128)
+            putInt(0); putInt(0)
+        }
+        val bytes = ByteArray(body.position())
+        body.flip()
+        body.get(bytes)
+        out.write(bytes)
+        return out.toByteArray()
+    }
+
     private fun launchBlockingHolder(
         actor: MediaSessionActor,
         entered: CountDownLatch,
@@ -516,6 +743,8 @@ class TransferControllerTest {
     private class LoopbackPtpServer(
         private val onGetObjectInfo: () -> ByteArray? = { null },
         private val onGetObject: () -> ByteArray? = { null },
+        private val onGetDeviceInfo: () -> ByteArray? = { null },
+        private val onCustomCommand: ((opCode: Short, params: IntArray) -> Pair<Int, ByteArray?>?)? = null,
     ) : AutoCloseable {
         private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = server.localPort
@@ -561,12 +790,30 @@ class TransferControllerTest {
                     buf.int // dataPhaseInfo
                     val opCode = buf.short
                     val txId = buf.int
+                    val params = IntArray(buf.remaining() / 4) { buf.int }
+                    val custom = onCustomCommand?.invoke(opCode, params)
+                    if (custom != null) {
+                        val (code, data) = custom
+                        if (data != null) {
+                            sendDataAndResponse(activeOut, txId, data, code)
+                        } else {
+                            sendCmdResponse(activeOut, txId, code)
+                        }
+                        continue
+                    }
                     when (opCode) {
                         PtpConstants.OP_OPEN_SESSION,
                         PtpConstants.OP_CLOSE_SESSION,
                         PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE,
                         -> sendCmdResponse(activeOut, txId, PtpConstants.RESP_OK)
-                        PtpConstants.OP_GET_DEVICE_INFO -> sendCmdResponse(activeOut, txId, PtpConstants.RESP_OPERATION_NOT_SUPPORTED)
+                        PtpConstants.OP_GET_DEVICE_INFO -> {
+                            val data = onGetDeviceInfo()
+                            if (data != null) {
+                                sendDataAndResponse(activeOut, txId, data, PtpConstants.RESP_OK)
+                            } else {
+                                sendCmdResponse(activeOut, txId, PtpConstants.RESP_OPERATION_NOT_SUPPORTED)
+                            }
+                        }
                         PtpConstants.OP_GET_STORAGE_IDS -> {
                             val data = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                                 .putInt(1).putInt(0x00010001).array()

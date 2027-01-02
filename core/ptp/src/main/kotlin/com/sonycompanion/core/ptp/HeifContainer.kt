@@ -12,12 +12,25 @@ data class HeifInfo(
     val height: Int,
     /** Primary item `irot` rotation in quarter turns (counter-clockwise), 0..3. */
     val rotationQuarterTurns: Int,
+    /** HEVC `chroma_format_idc` from the primary item's (or its `dimg` tile's) `hvcC`, or [CHROMA_UNKNOWN]. */
+    val chromaFormat: Int = CHROMA_UNKNOWN,
 ) {
     /** Displayed width after applying [rotationQuarterTurns]. */
     val displayWidth: Int get() = if (rotationQuarterTurns % 2 == 1) height else width
 
     /** Displayed height after applying [rotationQuarterTurns]. */
     val displayHeight: Int get() = if (rotationQuarterTurns % 2 == 1) width else height
+
+    /** True when the primary image uses 4:2:2 chroma subsampling. */
+    val is422: Boolean get() = chromaFormat == CHROMA_422
+
+    companion object {
+        const val CHROMA_UNKNOWN = -1
+        const val CHROMA_MONOCHROME = 0
+        const val CHROMA_420 = 1
+        const val CHROMA_422 = 2
+        const val CHROMA_444 = 3
+    }
 }
 
 /**
@@ -29,6 +42,8 @@ data class HeifInfo(
 object HeifContainer {
 
     private val HEIF_BRANDS = setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "avif")
+    private const val HVCC_CHROMA_OFFSET = 16
+    private const val HVCC_MIN_BYTES = 23
 
     private class Box(val type: String, val start: Int, val payload: Int, val end: Int)
 
@@ -54,6 +69,7 @@ object HeifContainer {
         val primary = children.firstOrNull { it.type == "pitm" }?.let { readPrimaryId(bytes, it) }
         val items = children.firstOrNull { it.type == "iinf" }?.let { readItems(bytes, it) }.orEmpty()
         val locations = children.firstOrNull { it.type == "iloc" }?.let { readLocations(bytes, it) }.orEmpty()
+        val derivedRefs = children.firstOrNull { it.type == "iref" }?.let { readDerivedImageRefs(bytes, it) }.orEmpty()
 
         val exifItem = items.firstOrNull { it.type == "Exif" }
         val exifTiff = exifItem?.let { extractExif(bytes, locations[it.id]) }
@@ -61,6 +77,7 @@ object HeifContainer {
         var width = 0
         var height = 0
         var quarterTurns = 0
+        var chromaFormat = HeifInfo.CHROMA_UNKNOWN
         val iprp = children.firstOrNull { it.type == "iprp" }
         if (iprp != null && primary != null) {
             val props = boxes(bytes, iprp.payload, iprp.end)
@@ -68,7 +85,8 @@ object HeifContainer {
             val ipma = props.firstOrNull { it.type == "ipma" }
             if (ipco != null && ipma != null) {
                 val propertyBoxes = boxes(bytes, ipco.payload, ipco.end)
-                for (index in readAssociations(bytes, ipma)[primary].orEmpty()) {
+                val associations = readAssociations(bytes, ipma)
+                for (index in associations[primary].orEmpty()) {
                     val box = propertyBoxes.getOrNull(index - 1) ?: continue
                     when (box.type) {
                         "ispe" -> if (box.end - box.payload >= 12) {
@@ -78,9 +96,14 @@ object HeifContainer {
                         "irot" -> if (box.end - box.payload >= 1) quarterTurns = bytes[box.payload].toInt() and 3
                     }
                 }
+                chromaFormat = readPrimaryChromaFormat(bytes, primary, derivedRefs, associations, propertyBoxes)
             }
         }
-        if (exifTiff == null && width <= 0 && height <= 0) null else HeifInfo(exifTiff, width, height, quarterTurns)
+        if (exifTiff == null && width <= 0 && height <= 0 && chromaFormat == HeifInfo.CHROMA_UNKNOWN) {
+            null
+        } else {
+            HeifInfo(exifTiff, width, height, quarterTurns, chromaFormat)
+        }
     }.getOrNull()
 
     private fun boxes(b: ByteArray, from: Int, to: Int): List<Box> {
@@ -153,6 +176,65 @@ object HeifContainer {
             if (method == 0) result[id] = extents
         }
         return result
+    }
+
+    private fun readDerivedImageRefs(b: ByteArray, iref: Box): Map<Int, List<Int>> {
+        if (iref.end - iref.payload < 4) return emptyMap()
+        val version = b[iref.payload].toInt() and 0xFF
+        val idSize = if (version == 0) 2 else 4
+        val out = HashMap<Int, MutableList<Int>>()
+        for (ref in boxes(b, iref.payload + 4, iref.end)) {
+            if (ref.type != "dimg") continue
+            var p = ref.payload
+            if (p + idSize + 2 > ref.end) continue
+            val fromId = if (version == 0) {
+                readU16(b, p).also { p += 2 }
+            } else {
+                readU32(b, p).toInt().also { p += 4 }
+            }
+            val count = readU16(b, p)
+            p += 2
+            val safeCount = minOf(count, (ref.end - p) / idSize)
+            val targets = out.getOrPut(fromId) { ArrayList(safeCount) }
+            repeat(safeCount) {
+                val toId = if (version == 0) {
+                    readU16(b, p).also { p += 2 }
+                } else {
+                    readU32(b, p).toInt().also { p += 4 }
+                }
+                targets += toId
+            }
+        }
+        return out
+    }
+
+    private fun readPrimaryChromaFormat(
+        bytes: ByteArray,
+        primary: Int,
+        derivedRefs: Map<Int, List<Int>>,
+        associations: Map<Int, List<Int>>,
+        propertyBoxes: List<Box>,
+    ): Int {
+        val candidates = listOf(primary) + derivedRefs[primary].orEmpty()
+        for (itemId in candidates) {
+            val chroma = readItemChromaFormat(bytes, associations[itemId].orEmpty(), propertyBoxes)
+            if (chroma != HeifInfo.CHROMA_UNKNOWN) return chroma
+        }
+        return HeifInfo.CHROMA_UNKNOWN
+    }
+
+    private fun readItemChromaFormat(
+        bytes: ByteArray,
+        indices: List<Int>,
+        propertyBoxes: List<Box>,
+    ): Int {
+        for (index in indices) {
+            val box = propertyBoxes.getOrNull(index - 1) ?: continue
+            if (box.type == "hvcC" && box.end - box.payload >= HVCC_MIN_BYTES) {
+                return bytes[box.payload + HVCC_CHROMA_OFFSET].toInt() and 0x03
+            }
+        }
+        return HeifInfo.CHROMA_UNKNOWN
     }
 
     private fun readAssociations(b: ByteArray, ipma: Box): Map<Int, List<Int>> {

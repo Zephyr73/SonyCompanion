@@ -41,6 +41,14 @@ class HeifContainerTest {
         return data
     }
 
+    private fun hvccBox(chromaFormat: Int): ByteArray {
+        val payload = ByteArray(23)
+        payload[16] = chromaFormat.toByte()
+        payload[17] = 2 // 10-bit luma
+        payload[18] = 2 // 10-bit chroma
+        return box("hvcC", payload)
+    }
+
     /** ftyp + meta(pitm=5, iinf, iloc, iprp) + Exif item data. Item 5 = grid primary, item 9 = Exif. */
     private fun buildHeif(rotation: Int = 0, padAfter: Int = 0): ByteArray {
         val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
@@ -109,6 +117,93 @@ class HeifContainerTest {
     fun `non heif bytes are not treated as heif`() {
         assertFalse(HeifContainer.isHeif(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE1.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)))
         assertNull(HeifContainer.parse(ByteArray(64)))
+    }
+
+    private fun buildGridHeifWithChroma(tileChroma: Int, thumbChroma: Int = 1): ByteArray {
+        val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
+        val pitm = fullBox("pitm", 0, 0, u16(5))
+        fun infe(id: Int, type: String) = fullBox("infe", 2, 0, u16(id) + u16(0) + type.toByteArray())
+        val iinf = fullBox("iinf", 0, 0, u16(4) + infe(1, "hvc1") + infe(5, "grid") + infe(7, "hvc1") + infe(9, "Exif"))
+        val dimg = box("dimg", u16(5) + u16(1) + u16(1))
+        val thmb = box("thmb", u16(7) + u16(1) + u16(5))
+        val iref = fullBox("iref", 0, 0, dimg + thmb)
+        val ispe = fullBox("ispe", 0, 0, u32(6192) + u32(4128))
+        val irot = box("irot", byteArrayOf(0))
+        val tileHvcc = hvccBox(tileChroma)
+        val thumbHvcc = hvccBox(thumbChroma)
+        // prop indices (1-based): 1=ispe, 2=irot, 3=tileHvcc, 4=thumbHvcc
+        val ipco = box("ipco", ispe + irot + tileHvcc + thumbHvcc)
+        val ipma = fullBox(
+            "ipma",
+            0,
+            0,
+            u32(3) +
+                u16(1) + byteArrayOf(1, 3) +
+                u16(5) + byteArrayOf(2, 1, 2) +
+                u16(7) + byteArrayOf(1, 4),
+        )
+        val iprp = box("iprp", ipco + ipma)
+        val exifItem = u32(0) + tiff()
+        fun ilocBody(exifOffset: Int): ByteArray =
+            u16(0x4400) + u16(1) +
+                u16(9) + u16(0) + u16(1) + u32(exifOffset) + u32(exifItem.size)
+        val metaLen = 12 + pitm.size + iinf.size + iref.size + (8 + 4 + ilocBody(0).size) + iprp.size
+        val exifOffset = ftyp.size + metaLen
+        val iloc = fullBox("iloc", 0, 0, ilocBody(exifOffset))
+        val meta = fullBox("meta", 0, 0, pitm + iinf + iref + iloc + iprp)
+        return ftyp + meta + exifItem
+    }
+
+    private fun buildSingleImageHeifWithChroma(primaryChroma: Int): ByteArray {
+        val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
+        val pitm = fullBox("pitm", 0, 0, u16(1))
+        val ispe = fullBox("ispe", 0, 0, u32(6192) + u32(4128))
+        val hvcc = hvccBox(primaryChroma)
+        val ipco = box("ipco", ispe + hvcc)
+        val ipma = fullBox("ipma", 0, 0, u32(1) + u16(1) + byteArrayOf(2, 1, 2))
+        val iprp = box("iprp", ipco + ipma)
+        val meta = fullBox("meta", 0, 0, pitm + iprp)
+        return ftyp + meta
+    }
+
+    @Test
+    fun `grid primary with 422 tile and 420 thumbnail reports chroma 422`() {
+        val info = checkNotNull(HeifContainer.parse(buildGridHeifWithChroma(tileChroma = 2, thumbChroma = 1)))
+        assertEquals(HeifInfo.CHROMA_422, info.chromaFormat)
+        assertTrue(info.is422)
+        assertEquals(6192, info.width)
+        assertEquals(4128, info.height)
+    }
+
+    @Test
+    fun `grid primary with 420 tile reports chroma 420 and is422 false`() {
+        val info = checkNotNull(HeifContainer.parse(buildGridHeifWithChroma(tileChroma = 1, thumbChroma = 1)))
+        assertEquals(HeifInfo.CHROMA_420, info.chromaFormat)
+        assertFalse(info.is422)
+    }
+
+    @Test
+    fun `single image primary with 422 hvcC reports is422 true`() {
+        val info = checkNotNull(HeifContainer.parse(buildSingleImageHeifWithChroma(primaryChroma = 2)))
+        assertEquals(HeifInfo.CHROMA_422, info.chromaFormat)
+        assertTrue(info.is422)
+    }
+
+    @Test
+    fun `malformed iref with oversized refCount does not throw or OOM`() {
+        val ftyp = box("ftyp", "heix".toByteArray() + u32(0) + "mif1heixmiaf".toByteArray())
+        val pitm = fullBox("pitm", 0, 0, u16(5))
+        val badDimg = box("dimg", u16(5) + u16(0xFFFF) + u16(1))
+        val iref = fullBox("iref", 0, 0, badDimg)
+        val ispe = fullBox("ispe", 0, 0, u32(6192) + u32(4128))
+        val ipco = box("ipco", ispe)
+        val ipma = fullBox("ipma", 0, 0, u32(1) + u16(5) + byteArrayOf(1, 1))
+        val iprp = box("iprp", ipco + ipma)
+        val meta = fullBox("meta", 0, 0, pitm + iref + iprp)
+        val info = checkNotNull(HeifContainer.parse(ftyp + meta))
+        assertEquals(6192, info.width)
+        assertEquals(4128, info.height)
+        assertEquals(HeifInfo.CHROMA_UNKNOWN, info.chromaFormat)
     }
 
     @Test

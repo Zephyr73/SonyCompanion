@@ -94,6 +94,8 @@ class MediaSessionActor(
         val fetchFullJpeg: Boolean,
         val cache: MediaThumbnailCache,
         val onQuickPreview: (ByteArray) -> Unit,
+        val pairedArw: CameraMediaItem?,
+        val canDecodeHeif: (ByteArray) -> Boolean,
         override val done: CompletableDeferred<Any?>,
     ) : ImmediateTask {
         override fun run(endpoint: PtpEndpoint?, devInfo: PtpDeviceInfo?) {
@@ -106,6 +108,8 @@ class MediaSessionActor(
                 cache = cache,
                 isCancelled = { done.isCancelled },
                 onQuickPreview = onQuickPreview,
+                pairedArw = pairedArw,
+                canDecodeHeif = canDecodeHeif,
             )
             if (result != null) {
                 done.complete(result)
@@ -410,9 +414,11 @@ class MediaSessionActor(
         item: CameraMediaItem,
         fetchFullJpeg: Boolean = true,
         onQuickPreview: (ByteArray) -> Unit = {},
+        pairedArw: CameraMediaItem? = null,
+        canDecodeHeif: (ByteArray) -> Boolean = { true },
     ): Result<Pair<ByteArray?, MediaExifMetadata>> {
         val deferred = CompletableDeferred<Any?>()
-        immediateQueue.add(ViewerTask(item, fetchFullJpeg, thumbnailCache, onQuickPreview, deferred))
+        immediateQueue.add(ViewerTask(item, fetchFullJpeg, thumbnailCache, onQuickPreview, pairedArw, canDecodeHeif, deferred))
         if (shutdownRequested.get()) {
             cancelPendingImmediateTasks()
         }

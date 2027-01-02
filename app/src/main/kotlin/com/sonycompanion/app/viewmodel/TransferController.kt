@@ -442,6 +442,7 @@ internal class TransferController(
                     return@launch
                 }
                 var fullDecodedReady = false
+                val pairedArw = item.findMatchingArw(_state.value.items)
                 val res = mediaActor.fetchViewerData(
                     item = item,
                     fetchFullJpeg = true,
@@ -460,6 +461,8 @@ internal class TransferController(
                             }
                         }
                     },
+                    pairedArw = pairedArw,
+                    canDecodeHeif = host.bitmapStore::canDecode,
                 )
                 res.onSuccess { (previewBytes, meta) ->
                     fullDecodedReady = true

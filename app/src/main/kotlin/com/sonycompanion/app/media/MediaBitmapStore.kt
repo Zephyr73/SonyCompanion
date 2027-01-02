@@ -36,6 +36,7 @@ sealed interface GridThumbState {
 class MediaBitmapStore(
     val thumbnailCache: MediaThumbnailCache,
     private val dispatchers: AppDispatchers = AppDispatchers.default(),
+    private val bitmapDecoder: (ByteArray, Int) -> Bitmap? = ::decodeBitmapWithFactory,
 ) {
     private val gridCache = object : LruCache<Int, ImageBitmap>(GRID_CACHE_BYTES) {
         override fun sizeOf(key: Int, value: ImageBitmap): Int =
@@ -167,21 +168,14 @@ class MediaBitmapStore(
         return version
     }
 
+    fun canDecode(bytes: ByteArray): Boolean = runCatching {
+        val bmp = bitmapDecoder(bytes, VIEWER_MAX_EDGE_PX) ?: return@runCatching false
+        bmp.recycle()
+        true
+    }.getOrDefault(false)
+
     private fun decodeSampledOriented(bytes: ByteArray, maxEdgePx: Int): ImageBitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-        var sampleSize = 1
-        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        while ((maxDim / sampleSize) > maxEdgePx) {
-            sampleSize *= 2
-        }
-
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-        }
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+        val rawBitmap = bitmapDecoder(bytes, maxEdgePx) ?: return@runCatching null
         // BitmapFactory's HEIF decoder already applies the primary item's `irot`; re-applying EXIF would rotate twice.
         val orientation = if (HeifContainer.isHeif(bytes)) {
             ExifInterface.ORIENTATION_NORMAL
@@ -229,5 +223,22 @@ class MediaBitmapStore(
         private const val GRID_CACHE_BYTES = 24 * 1024 * 1024
         private const val GRID_MAX_EDGE_PX = 360
         private const val VIEWER_MAX_EDGE_PX = 2048
+
+        private fun decodeBitmapWithFactory(bytes: ByteArray, maxEdgePx: Int): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while ((maxDim / sampleSize) > maxEdgePx) {
+                sampleSize *= 2
+            }
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
     }
 }

@@ -24,21 +24,26 @@ internal object MediaViewerFetcher {
         cache: MediaThumbnailCache,
         isCancelled: () -> Boolean,
         onQuickPreview: (ByteArray) -> Unit,
+        pairedArw: CameraMediaItem? = null,
+        canDecodeHeif: (ByteArray) -> Boolean = { true },
     ): Pair<ByteArray?, MediaExifMetadata>? {
         return if (item.isRemoteTransfer) {
-            fetchRemoteTransfer(endpoint, item, fetchFullJpeg, cache, isCancelled, onQuickPreview)
+            fetchRemoteTransfer(endpoint, devInfo, item, fetchFullJpeg, cache, isCancelled, onQuickPreview, pairedArw, canDecodeHeif)
         } else {
-            fetchLegacy(endpoint, devInfo, item, fetchFullJpeg, cache, isCancelled)
+            fetchLegacy(endpoint, devInfo, item, fetchFullJpeg, cache, isCancelled, pairedArw, canDecodeHeif)
         }
     }
 
     private fun fetchRemoteTransfer(
         endpoint: PtpEndpoint,
+        devInfo: PtpDeviceInfo?,
         item: CameraMediaItem,
         fetchFullJpeg: Boolean,
         cache: MediaThumbnailCache,
         isCancelled: () -> Boolean,
         onQuickPreview: (ByteArray) -> Unit,
+        pairedArw: CameraMediaItem? = null,
+        canDecodeHeif: (ByteArray) -> Boolean = { true },
     ): Pair<ByteArray?, MediaExifMetadata>? {
         if (isCancelled()) return null
         val fileParam = (item.remoteSlot shl 24) or (item.remoteFileId and 0xFFFF)
@@ -111,6 +116,17 @@ internal object MediaViewerFetcher {
 
         if (isCancelled()) return null
 
+        previewBytes = resolveUndecodableHeifFallback(
+            endpoint = endpoint,
+            devInfo = devInfo,
+            previewBytes = previewBytes,
+            exifBytes = exifBytes,
+            pairedArw = pairedArw,
+            canDecodeHeif = canDecodeHeif,
+            isCancelled = isCancelled,
+        )
+        if (isCancelled()) return null
+
         if (previewBytes == null) {
             previewBytes = cache.get(item) ?: runCatching {
                 endpoint.execute(
@@ -139,6 +155,8 @@ internal object MediaViewerFetcher {
         fetchFullJpeg: Boolean,
         cache: MediaThumbnailCache,
         isCancelled: () -> Boolean,
+        pairedArw: CameraMediaItem? = null,
+        canDecodeHeif: (ByteArray) -> Boolean = { true },
     ): Pair<ByteArray?, MediaExifMetadata>? {
         if (isCancelled()) return null
         var previewBytes: ByteArray? = null
@@ -175,6 +193,17 @@ internal object MediaViewerFetcher {
 
         if (isCancelled()) return null
 
+        previewBytes = resolveUndecodableHeifFallback(
+            endpoint = endpoint,
+            devInfo = devInfo,
+            previewBytes = previewBytes,
+            exifBytes = exifBytes,
+            pairedArw = pairedArw,
+            canDecodeHeif = canDecodeHeif,
+            isCancelled = isCancelled,
+        )
+        if (isCancelled()) return null
+
         if (previewBytes == null) {
             val cached = cache.get(item)
             val thumbResp = if (cached == null) {
@@ -197,6 +226,62 @@ internal object MediaViewerFetcher {
         }
 
         return previewBytes to extractMeta(item, exifBytes)
+    }
+
+    private fun resolveUndecodableHeifFallback(
+        endpoint: PtpEndpoint,
+        devInfo: PtpDeviceInfo?,
+        previewBytes: ByteArray?,
+        exifBytes: ByteArray?,
+        pairedArw: CameraMediaItem?,
+        canDecodeHeif: (ByteArray) -> Boolean,
+        isCancelled: () -> Boolean,
+    ): ByteArray? {
+        if (pairedArw == null || isCancelled()) return previewBytes
+        val heifSource = exifBytes ?: previewBytes ?: return previewBytes
+        if (!HeifContainer.isHeif(heifSource)) return previewBytes
+        val hasDecodableHeif = previewBytes != null &&
+            HeifContainer.isHeif(previewBytes) &&
+            canDecodeHeif(previewBytes)
+        if (hasDecodableHeif) return previewBytes
+        val arwJpeg = fetchArwEmbeddedJpeg(endpoint, devInfo, pairedArw, isCancelled)
+        return arwJpeg ?: previewBytes
+    }
+
+    private fun fetchArwEmbeddedJpeg(
+        endpoint: PtpEndpoint,
+        devInfo: PtpDeviceInfo?,
+        arwItem: CameraMediaItem,
+        isCancelled: () -> Boolean,
+    ): ByteArray? {
+        if (isCancelled() || arwItem.sizeBytes <= 0L) return null
+        val headerBytes = if (arwItem.isRemoteTransfer) {
+            val out = ByteArrayOutputStream()
+            val headerLen = minOf(arwItem.sizeBytes, RAW_HEADER_READ_BYTES)
+            val ok = runCatching {
+                MediaDownloadRunner.streamRemoteTransferRange(
+                    endpoint = endpoint,
+                    item = arwItem,
+                    startOffset = 0L,
+                    length = headerLen,
+                    destination = out,
+                    isCancelled = isCancelled,
+                )
+            }.getOrDefault(false)
+            if (ok && out.size() > 0) out.toByteArray() else null
+        } else if (devInfo?.supportsPartialObject == true) {
+            val headerLen = minOf(arwItem.sizeBytes, RAW_HEADER_READ_BYTES).toInt().coerceAtLeast(1)
+            runCatching {
+                endpoint.execute(
+                    PtpConstants.OP_GET_PARTIAL_OBJECT,
+                    intArrayOf(arwItem.objectHandle, 0, headerLen),
+                )
+            }.getOrNull()?.takeIf { it.responseCode == PtpConstants.RESP_OK }?.data
+        } else {
+            null
+        }
+        if (isCancelled() || headerBytes == null) return null
+        return extractLargestEmbeddedJpeg(headerBytes)
     }
 
     internal fun isUsableScreennail(bytes: ByteArray): Boolean =

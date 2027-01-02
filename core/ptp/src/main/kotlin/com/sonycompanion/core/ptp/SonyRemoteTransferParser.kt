@@ -66,7 +66,7 @@ object SonyRemoteTransferParser {
             }
             buf.int // type (1=still, 4=movie)
             val contentId = buf.int
-            buf.int // dirNumber
+            val dirNumber = buf.int
             buf.int // fileNumber
             buf.int // groupType
             buf.int // groupId
@@ -102,7 +102,14 @@ object SonyRemoteTransferParser {
                 val pathBytes = ByteArray(pathLen)
                 buf.get(pathBytes)
                 val fullPath = String(pathBytes, Charsets.UTF_8).trimEnd('\u0000')
-                val filename = fullPath.substringAfterLast('/').substringAfterLast('\\').ifBlank {
+                val normalizedPath = fullPath.replace('\\', '/')
+                val parentDir = normalizedPath.substringBeforeLast('/', missingDelimiterValue = "")
+                val folder = when {
+                    parentDir.isNotEmpty() -> "slot$slot:$parentDir"
+                    dirNumber > 0 -> "slot$slot:dir$dirNumber"
+                    else -> ""
+                }
+                val filename = normalizedPath.substringAfterLast('/').ifBlank {
                     "IMG_${contentId}_$fileId"
                 }
 
@@ -174,6 +181,7 @@ object SonyRemoteTransferParser {
                         remoteSlot = slot,
                         remoteContentId = contentId,
                         remoteFileId = fileId,
+                        folder = folder,
                     ),
                 )
             }

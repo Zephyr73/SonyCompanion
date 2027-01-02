@@ -2,6 +2,7 @@ package com.sonycompanion.core.ptp
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 data class PtpDeviceInfo(
     val standardVersion: Int,
@@ -110,7 +111,7 @@ object PtpObjectParser {
     fun parseObjectInfo(handle: Int, data: ByteArray): CameraMediaItem? {
         if (data.size < 53) return null
         val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        buf.int // storageId
+        val storageId = buf.int
         val format = buf.short.toInt() and 0xFFFF
         buf.short // protection
         val compressedSize = buf.int.toLong() and 0xFFFFFFFFL
@@ -121,7 +122,7 @@ object PtpObjectParser {
         val imgW = buf.int
         val imgH = buf.int
         buf.int // bitDepth
-        buf.int // parent
+        val parentObject = buf.int
         buf.short // assocType
         buf.int // assocDesc
         buf.int // seqNum
@@ -154,6 +155,7 @@ object PtpObjectParser {
             height = imgH,
             captureDateRaw = captureDate,
             kind = kind,
+            folder = "%08X/%08X".format(Locale.US, storageId, parentObject),
         )
     }
 

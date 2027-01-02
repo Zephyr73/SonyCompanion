@@ -95,16 +95,25 @@ class PtpParsersTest {
 
     @Test
     fun `parseObjectInfo classifies JPEG RAW VIDEO and folders`() {
-        fun buildObjectInfo(format: Int, w: Int, h: Int, size: Int, name: String, date: String): ByteArray {
+        fun buildObjectInfo(
+            format: Int,
+            w: Int,
+            h: Int,
+            size: Int,
+            name: String,
+            date: String,
+            storageId: Int = 0x00010001,
+            parentObject: Int = 0,
+        ): ByteArray {
             val out = ByteArrayOutputStream()
             val fixed = ByteBuffer.allocate(52).order(ByteOrder.LITTLE_ENDIAN).apply {
-                putInt(0x00010001) // storageId
+                putInt(storageId)
                 putShort(format.toShort())
                 putShort(0)
                 putInt(size)
                 putShort(0); putInt(0); putInt(0); putInt(0)
                 putInt(w); putInt(h)
-                putInt(24); putInt(0); putShort(0); putInt(0); putInt(0)
+                putInt(24); putInt(parentObject); putShort(0); putInt(0); putInt(0)
             }.array()
             out.write(fixed)
             writePtpString(out, name)
@@ -118,8 +127,43 @@ class PtpParsersTest {
         )!!
         assertEquals(CameraMediaKind.RAW, arw.kind)
         assertEquals("DSC00100.ARW", arw.filename)
+        assertEquals("00010001/00000000", arw.folder)
         assertEquals(6192, arw.width)
         assertEquals("20261202T101500", arw.captureDateRaw)
+
+        val sameFolderHif = PtpObjectParser.parseObjectInfo(
+            44,
+            buildObjectInfo(PtpConstants.FORMAT_SONY_HEIF, 6192, 4128, 5_000_000, "DSC00100.HIF", "20261202T101500"),
+        )!!
+        assertEquals(arw.folder, sameFolderHif.folder)
+
+        val diffParent = PtpObjectParser.parseObjectInfo(
+            45,
+            buildObjectInfo(
+                PtpConstants.FORMAT_SONY_RAW,
+                6192,
+                4128,
+                30_000_000,
+                "DSC00100.ARW",
+                "20261202T101500",
+                parentObject = 0x00000010,
+            ),
+        )!!
+        assertTrue(diffParent.folder != arw.folder)
+
+        val diffStorage = PtpObjectParser.parseObjectInfo(
+            46,
+            buildObjectInfo(
+                PtpConstants.FORMAT_SONY_RAW,
+                6192,
+                4128,
+                30_000_000,
+                "DSC00100.ARW",
+                "20261202T101500",
+                storageId = 0x00020001,
+            ),
+        )!!
+        assertTrue(diffStorage.folder != arw.folder)
 
         val mp4 = PtpObjectParser.parseObjectInfo(
             43,

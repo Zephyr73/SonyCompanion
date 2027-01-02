@@ -40,8 +40,31 @@ data class CameraMediaItem(
     val remoteSlot: Int = 0,
     val remoteContentId: Int = 0,
     val remoteFileId: Int = 0,
+    val folder: String = "",
 ) {
     val isRemoteTransfer: Boolean get() = remoteContentId != 0
+
+    /**
+     * Finds a matching `.ARW` companion in [catalog] with the same folder, base filename,
+     * and capture timestamp (case-insensitive on folder and filename).
+     */
+    fun findMatchingArw(catalog: Iterable<CameraMediaItem>): CameraMediaItem? {
+        if (folder.isEmpty() || captureDateRaw.isEmpty()) return null
+        val targetBase = filename.substringBeforeLast('.', missingDelimiterValue = "")
+        if (targetBase.isEmpty()) return null
+        return catalog.firstOrNull { candidate ->
+            isMatchingArw(candidate, targetBase)
+        }
+    }
+
+    private fun isMatchingArw(candidate: CameraMediaItem, targetBase: String): Boolean {
+        if (candidate.objectHandle == objectHandle || candidate.kind != CameraMediaKind.RAW) return false
+        if (!candidate.filename.substringAfterLast('.', "").equals("arw", ignoreCase = true)) return false
+        if (!candidate.folder.equals(folder, ignoreCase = true)) return false
+        if (candidate.captureDateRaw != captureDateRaw) return false
+        return candidate.filename.substringBeforeLast('.', missingDelimiterValue = "")
+            .equals(targetBase, ignoreCase = true)
+    }
 
     /**
      * Short format tag for badges (`JPG`, `HIF`, `ARW`, `MP4`, ...), taken from the file extension first

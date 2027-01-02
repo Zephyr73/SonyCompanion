@@ -66,7 +66,7 @@ internal object MediaDownloadRunner {
         while (offset < end) {
             if (isCancelled()) return false
             val want = minOf(REMOTE_CHUNK_BYTES, end - offset).toInt()
-            val isLast = (offset + want) >= totalFileSize
+            val isLast = (offset + want) >= end
             val sizeParam = if (isLast) want or (1 shl 31) else want
             var copied = 0L
             val code = endpoint.streamData(

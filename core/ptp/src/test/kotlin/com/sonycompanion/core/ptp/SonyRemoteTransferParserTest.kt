@@ -107,6 +107,7 @@ class SonyRemoteTransferParserTest {
 
         val jpg = page.items[0]
         assertEquals("DSC00001.JPG", jpg.filename)
+        assertEquals("slot1:A:/DCIM/100MSDCF", jpg.folder)
         assertEquals(CameraMediaKind.JPEG, jpg.kind)
         assertEquals(12_345_678L, jpg.sizeBytes)
         assertEquals(6192, jpg.width)
@@ -115,6 +116,7 @@ class SonyRemoteTransferParserTest {
 
         val arw = page.items[1]
         assertEquals("DSC00001.ARW", arw.filename)
+        assertEquals("slot1:A:/DCIM/100MSDCF", arw.folder)
         assertEquals(CameraMediaKind.RAW, arw.kind)
         assertEquals(32_000_000L, arw.sizeBytes)
         assertEquals(2, arw.remoteFileId)
@@ -150,6 +152,9 @@ class SonyRemoteTransferParserTest {
         val slot1Item = SonyRemoteTransferParser.parseContentsInfoList(singleItemPayload(0x1234, 1), slot = 1).items.single()
         val slot2Item = SonyRemoteTransferParser.parseContentsInfoList(singleItemPayload(0x1234, 1), slot = 2).items.single()
         assertTrue(slot1Item.objectHandle != slot2Item.objectHandle)
+        assertEquals("slot1:A:/DCIM/100MSDCF", slot1Item.folder)
+        assertEquals("slot2:A:/DCIM/100MSDCF", slot2Item.folder)
+        assertTrue(slot1Item.folder != slot2Item.folder)
 
         // Corrupt contentCount = 0x7FFF_FFFF with minimal buffer must not OOM or throw
         val corrupt = ByteArray(0x90 + 4).apply {
