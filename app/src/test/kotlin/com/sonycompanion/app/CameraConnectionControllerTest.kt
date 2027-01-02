@@ -1,5 +1,10 @@
 package com.sonycompanion.app
 
+import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
@@ -9,6 +14,7 @@ import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.viewmodel.CameraConnectionController
 import com.sonycompanion.app.viewmodel.CameraSessionHost
+import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.ble.SonyBleConnector
 import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagnosticsSink
@@ -19,15 +25,22 @@ import com.sonycompanion.core.ptp.UsbPtpSession
 import com.sonycompanion.core.ptp.WifiPtpConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowNetwork
 import java.io.DataInputStream
 import java.io.IOException
@@ -40,8 +53,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(
+    sdk = [34],
+    shadows = [
+        SonyBleConnectorTest.FakeBluetoothDeviceShadow::class,
+        SonyBleConnectorTest.FakeBluetoothGattShadow::class,
+    ],
+)
 class CameraConnectionControllerTest {
 
     @Test
@@ -249,6 +269,124 @@ class CameraConnectionControllerTest {
             scope.cancel()
             runCatching { server.close() }
             serverThread.join(1_000)
+        }
+    }
+
+    private fun createStubHost(
+        app: SonyCompanionApp,
+        scope: CoroutineScope,
+        dispatchers: AppDispatchers,
+        bleConnector: SonyBleConnector = app.container.bleConnector,
+        ptpIpSession: PtpIpSession = app.container.ptpIpSession,
+    ): CameraSessionHost = object : CameraSessionHost {
+        override val app: SonyCompanionApp = app
+        override val scope: CoroutineScope = scope
+        override val dispatchers: AppDispatchers = dispatchers
+        override val preferencesStore: CameraPreferencesStore = app.container.preferencesStore
+        override val diagnosticsRecorder: DiagnosticsRecorder = app.container.diagnosticsRecorder
+        override val bitmapStore: MediaBitmapStore = app.container.bitmapStore
+        override val bleConnector: SonyBleConnector = bleConnector
+        override val usbProbe: UsbPtpProbe = app.container.usbProbe
+        override val usbSession: UsbPtpSession = app.container.usbSession
+        override val ptpIpSession: PtpIpSession = ptpIpSession
+        override val activeWifiNetwork: Network? = null
+        override val hasActiveWifi: Boolean = true
+        override val isUsbCameraConnected: Boolean = false
+        override val hasActiveMediaSession: Boolean = false
+        override val liveViewStatusLabel: String = "DISCONNECTED"
+
+        override fun closeMediaSessionIfOpen() = Unit
+        override suspend fun closeMediaSessionAndWait() = Unit
+        override suspend fun ensureRemoteSessionClosed() = Unit
+        override fun refreshUsbDeviceState() = Unit
+        override fun onUsbDetached() = Unit
+        override fun requestUsbPermission(
+            usbManager: UsbManager,
+            device: UsbDevice,
+            onGranted: (() -> Unit)?,
+            onDenied: (() -> Unit)?,
+        ) = Unit
+
+        override suspend fun resolveWifiPtpConfig(
+            settings: TransferSettings,
+            onProgress: (String) -> Unit,
+        ): WifiPtpConfig = WifiPtpConfig(host = "127.0.0.1")
+
+        override fun invalidateResolvedWifiHost() = Unit
+        override fun getTransferSettings(): TransferSettings = TransferSettings(wifiHostIp = "127.0.0.1")
+        override suspend fun awaitTransferSettings(): TransferSettings = getTransferSettings()
+        override fun updateTransferSettings(updated: TransferSettings) = Unit
+        override fun updateTransferSettingsPreservingSelection(transform: (TransferSettings) -> TransferSettings) = Unit
+        override fun getConnectionSnapshot(): ConnectionUiState = ConnectionUiState()
+        override fun releaseWifiNetwork() = Unit
+        override fun stopAllCameraConnections(disconnectBle: Boolean) = Unit
+        override fun stopBleScan() = Unit
+        override fun showStatusBanner(message: String) = Unit
+        override fun appendBleLog(body: String, title: String?) = Unit
+        override fun appendUsbLog(body: String, title: String?) = Unit
+        override fun appendPtpLog(body: String, title: String?) = Unit
+    }
+
+    @Test
+    fun `pairDiscoveredDevice defers save and LocationSyncService until bonded and cancel cleans up`() = runTest {
+        SonyBleConnectorTest.FakeBluetoothState.reset()
+        SonyBleConnectorTest.FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+        val app = ApplicationProvider.getApplicationContext<SonyCompanionApp>()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        app.container.preferencesStore.clearSavedCamera()
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AppDispatchers(io = testDispatcher, default = testDispatcher, main = testDispatcher)
+        val scope = CoroutineScope(SupervisorJob() + testDispatcher)
+        val bleConnector = SonyBleConnector(app, dispatchers = dispatchers)
+        val controller = CameraConnectionController(createStubHost(app, scope, dispatchers, bleConnector = bleConnector))
+
+        try {
+            val btManager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:10")
+            val discovered = DiscoveredSonyBleDevice(
+                address = "AA:BB:CC:DD:EE:10",
+                name = "ILCE-6700",
+                rssi = -50,
+                manufacturerDataHex = "",
+                device = device,
+            )
+
+            runCurrent()
+            controller.pairDiscoveredDevice(discovered)
+            runCurrent()
+
+            // Before bonding succeeds, camera is not saved and LocationSyncService is not started.
+            assertNull(controller.connection.value.savedCameraAddress)
+            assertNull(app.container.preferencesStore.loadConnectionState().savedCameraAddress)
+            assertNull(shadowOf(app).nextStartedService)
+            assertEquals("AA:BB:CC:DD:EE:10", bleConnector.state.value.connectedAddress)
+
+            // Cancelling pairing broadcasts BOND_NONE -> clears connectedAddress and closes GATT.
+            SonyBleConnectorTest.FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+            app.sendBroadcast(
+                Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                    .putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+                    .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE),
+            )
+            ShadowLooper.idleMainLooper()
+            runCurrent()
+
+            assertNull(bleConnector.state.value.connectedAddress)
+            assertEquals(1, SonyBleConnectorTest.FakeBluetoothState.closedCount)
+            assertNull(controller.connection.value.savedCameraAddress)
+            assertNull(shadowOf(app).nextStartedService)
+
+            // Re-try pairing and tap Cancel (disconnectBle) directly before bond completes.
+            controller.pairDiscoveredDevice(discovered)
+            assertEquals("AA:BB:CC:DD:EE:10", bleConnector.state.value.connectedAddress)
+            controller.disconnectBle()
+            assertNull(bleConnector.state.value.connectedAddress)
+            assertEquals(2, SonyBleConnectorTest.FakeBluetoothState.closedCount)
+        } finally {
+            controller.shutdown()
+            bleConnector.release()
+            scope.cancel()
         }
     }
 

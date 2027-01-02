@@ -139,15 +139,24 @@ class SonyBleConnector(
             val extraBondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
             // Verify bond state directly from BluetoothDevice rather than trusting intent extras alone.
             val bondState = runCatching { device.bondState }.getOrDefault(extraBondState)
-            val label = when (bondState) {
-                BluetoothDevice.BOND_BONDING -> "Confirm pairing on phone & camera (Network → Bluetooth → Pairing)…"
-                BluetoothDevice.BOND_BONDED -> "Paired! Initializing services…"
-                else -> "Pairing cancelled or removed"
-            }
-            _state.update { it.copy(bondState = bondState, statusMessage = label) }
-
-            if (bondState == BluetoothDevice.BOND_BONDED) {
-                onBondConfirmed(device)
+            when (bondState) {
+                BluetoothDevice.BOND_BONDED -> {
+                    _state.update {
+                        it.copy(bondState = bondState, statusMessage = "Paired! Initializing services…")
+                    }
+                    onBondConfirmed(device)
+                }
+                BluetoothDevice.BOND_BONDING -> {
+                    _state.update {
+                        it.copy(
+                            bondState = bondState,
+                            statusMessage = "Confirm pairing on phone & camera (Network → Bluetooth → Pairing)…",
+                        )
+                    }
+                }
+                else -> {
+                    handlePairingEnded("Bond cancelled or removed", "Pairing cancelled or removed")
+                }
             }
         }
     }
@@ -280,10 +289,30 @@ class SonyBleConnector(
                     return@launch
                 }
                 if (sawBonding && currentBond == BluetoothDevice.BOND_NONE) {
-                    appendWakeLog("Bonding cancelled or rejected")
+                    handlePairingEnded("Bonding cancelled or rejected", "Pairing cancelled or rejected")
                     return@launch
                 }
             }
+            if (isActive && _state.value.connectedAddress == device.address && !_state.value.isBonded) {
+                handlePairingEnded("Pairing timed out", "Pairing timed out")
+            }
+        }
+    }
+
+    private fun handlePairingEnded(reason: String, statusMessage: String) {
+        bondWatchJob?.cancel()
+        reconnectJob?.cancel()
+        synchronized(gattLifecycleLock) {
+            bondConfirmedForSession = false
+        }
+        closeActiveGatt()
+        appendWakeLog(reason, severity = DiagSeverity.WARN)
+        _state.update {
+            BleConnectionState(
+                statusMessage = statusMessage,
+                wakeDiagLog = it.wakeDiagLog,
+                discoveredServicesSummary = it.discoveredServicesSummary,
+            )
         }
     }
 
@@ -422,10 +451,14 @@ class SonyBleConnector(
                         runCatching { gatt.close() }
                         appendWakeLog("GATT disconnected (status=$status)", severity = if (status == 0) DiagSeverity.INFO else DiagSeverity.WARN)
                         val terminatedByCamera = status == 19 // GATT_CONN_TERMINATE_PEER_USER (camera powered off)
+                        if (terminatedByCamera) {
+                            bondWatchJob?.cancel()
+                        }
+                        val clearAddress = terminatedByCamera || (!wasBonded && bondWatchJob?.isActive != true)
                         _state.update {
                             it.copy(
                                 isConnected = false,
-                                connectedAddress = if (terminatedByCamera) null else it.connectedAddress,
+                                connectedAddress = if (clearAddress) null else it.connectedAddress,
                                 isServicesReady = false,
                                 isLocationReady = false,
                                 wifiModuleState = null,

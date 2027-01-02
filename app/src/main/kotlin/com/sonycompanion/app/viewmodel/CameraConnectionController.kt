@@ -161,6 +161,21 @@ internal class CameraConnectionController(
                 }
         }
 
+        // Save newly bonded camera and start LocationSyncService only once bonding completes.
+        host.scope.launch {
+            host.bleConnector.state
+                .map { Triple(it.connectedAddress, it.connectedName, it.isBonded) }
+                .distinctUntilChanged()
+                .collect { (addr, name, bonded) ->
+                    if (bonded && addr != null) {
+                        val camName = name ?: "Sony Camera"
+                        val cur = _connection.value
+                        if (cur.savedCameraAddress != addr || cur.savedCameraName != camName) saveKnownCamera(addr, camName)
+                        LocationSyncService.start(host.app, addr, camName, cur.gpsSyncEnabled)
+                    }
+                }
+        }
+
         // Observe actual PTP/IP transport mode (SSH Port 22 vs Direct Port 15740) for Connect/Diagnostics UI.
         host.scope.launch {
             host.ptpIpSession.lastTransportMode.collect { mode ->
@@ -209,12 +224,10 @@ internal class CameraConnectionController(
     @SuppressLint("MissingPermission")
     fun pairDiscoveredDevice(device: DiscoveredSonyBleDevice) {
         host.stopBleScan()
-        saveKnownCamera(device.address, device.name)
-        val isAlreadyBonded = runCatching {
-            device.device.bondState == BluetoothDevice.BOND_BONDED
-        }.getOrDefault(false)
+        val isAlreadyBonded = runCatching { device.device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+        if (isAlreadyBonded) saveKnownCamera(device.address, device.name)
         host.bleConnector.pairAndConnect(device.device, device.name, autoConnect = isAlreadyBonded)
-        LocationSyncService.start(host.app, device.address, device.name, _connection.value.gpsSyncEnabled)
+        if (isAlreadyBonded) LocationSyncService.start(host.app, device.address, device.name, _connection.value.gpsSyncEnabled)
     }
 
     fun reconnectSavedCamera() {
@@ -227,6 +240,7 @@ internal class CameraConnectionController(
     }
 
     fun disconnectBle() {
+        host.bleConnector.disconnect()
         LocationSyncService.stop(host.app)
     }
 
@@ -627,22 +641,11 @@ internal class CameraConnectionController(
         }
     }
 
-    @SuppressLint("MissingPermission")
     private fun resolveSavedOrBondedCamera(): Pair<String, String>? {
         val snapshot = host.preferencesStore.loadConnectionState()
         val savedAddr = snapshot.savedCameraAddress
-        val savedName = snapshot.savedCameraName
-        if (!savedAddr.isNullOrBlank()) {
-            return savedAddr to (savedName ?: "Sony Camera")
-        }
-        if (!AppPermissions.hasBleConnectPermission(host.app)) return null
-        val btAdapter = (host.app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return null
-        val bonded = runCatching { btAdapter.bondedDevices }.getOrNull().orEmpty()
-        val sonyCam = bonded.firstOrNull { dev ->
-            isSupportedSonyCameraName(dev.name)
-        } ?: return null
-        saveKnownCamera(sonyCam.address, sonyCam.name ?: "Sony Camera")
-        return sonyCam.address to (sonyCam.name ?: "Sony Camera")
+        if (!savedAddr.isNullOrBlank()) return savedAddr to (snapshot.savedCameraName ?: "Sony Camera")
+        return CameraConnectionHelpers.findBondedSonyCamera(host.app)?.also { saveKnownCamera(it.first, it.second) }
     }
 
     private fun saveKnownCamera(address: String, name: String) {

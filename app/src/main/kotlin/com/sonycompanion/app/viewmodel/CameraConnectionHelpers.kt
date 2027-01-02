@@ -1,11 +1,14 @@
 package com.sonycompanion.app.viewmodel
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
+import com.sonycompanion.app.AppPermissions
 import com.sonycompanion.app.TransferSettings
 import com.sonycompanion.core.ptp.PtpConstants
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,6 +34,15 @@ internal object CameraConnectionHelpers {
                 wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
             )
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun findBondedSonyCamera(context: Context): Pair<String, String>? {
+        if (!AppPermissions.hasBleConnectPermission(context)) return null
+        val btAdapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return null
+        val bonded = runCatching { btAdapter.bondedDevices }.getOrNull().orEmpty()
+        val sonyCam = bonded.firstOrNull { isSupportedSonyCameraName(it.name) } ?: return null
+        return sonyCam.address to (sonyCam.name ?: "Sony Camera")
     }
 
     fun isSupportedSonyCameraName(name: String?): Boolean {

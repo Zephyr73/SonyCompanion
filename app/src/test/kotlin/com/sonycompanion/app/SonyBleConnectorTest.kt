@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -351,6 +352,76 @@ class SonyBleConnectorTest {
                 "Wait for Bluetooth service discovery to finish first.",
                 result.exceptionOrNull()?.message,
             )
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `bond cancellation broadcast closes gatt and clears connectedAddress`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:07")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            assertEquals("AA:BB:CC:DD:EE:07", connector.state.value.connectedAddress)
+
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+            app.sendBroadcast(
+                Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                    .putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+                    .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE),
+            )
+            ShadowLooper.idleMainLooper()
+
+            assertNull(connector.state.value.connectedAddress)
+            assertFalse(connector.state.value.isConnected)
+            assertFalse(connector.state.value.isServicesReady)
+            assertEquals("Pairing cancelled or removed", connector.state.value.statusMessage)
+            assertEquals(1, FakeBluetoothState.closedCount)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `bond watch cleans up when bonding transitions back to BOND_NONE`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:08")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDING
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            advanceTimeBy(450L)
+            runCurrent()
+
+            FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+            advanceTimeBy(450L)
+            runCurrent()
+
+            assertNull(connector.state.value.connectedAddress)
+            assertEquals("Pairing cancelled or rejected", connector.state.value.statusMessage)
+            assertEquals(1, FakeBluetoothState.closedCount)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `bond watch cleans up after timeout when device never bonds`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:09")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_NONE
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            advanceTimeBy(120 * 400L + 500L)
+            runCurrent()
+
+            assertNull(connector.state.value.connectedAddress)
+            assertEquals("Pairing timed out", connector.state.value.statusMessage)
+            assertEquals(1, FakeBluetoothState.closedCount)
         } finally {
             connector.release()
         }
