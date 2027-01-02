@@ -314,35 +314,9 @@ class UsbPtpSession(
         sessionMutex.withLock {
             runCatchingCancellable {
                 openSonyUsb(device).use { usb ->
-                    ensureSessionOpen(usb)
-                    val devInfo = fetchDeviceInfo(usb)
-                    val s1 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                    val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-
-                    var activeIds = ids1
-                    var s2Result: PtpResult? = null
-                    if (devInfo?.supportsSonySdio == true) {
-                        prepareSonyMediaMode(usb)
-                        val s2 = runCatching { executeCommand(usb, PtpConstants.OP_GET_STORAGE_IDS) }.getOrNull()
-                        s2Result = s2?.let { PtpResult(it.responseCode, it.data) }
-                        val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
-                        if (ids2.isNotEmpty()) activeIds = ids2
-                    }
-                    val extras = buildList {
-                        if (activeIds.isNotEmpty()) {
-                            val handles = collectStorageHandles(usb, activeIds.first())
-                            add("Handles(0x%08X): count=${handles.size}".format(activeIds.first()))
-                            handles.lastOrNull()?.let { h ->
-                                val th = runCatching { executeCommand(usb, PtpConstants.OP_GET_THUMB, intArrayOf(h)) }.getOrNull()
-                                add("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
-                            }
-                        }
-                    }
-                    SonySdioProtocol.formatContentsProtocolProbe(
-                        devInfo = devInfo,
-                        initialStorage = s1?.let { PtpResult(it.responseCode, it.data) },
-                        postSdioStorage = s2Result,
-                        extraLines = extras,
+                    runContentsProtocolProbe(
+                        ensureOpen = { ensureSessionOpen(usb) },
+                        execute = { op, params, expectOut -> executeCommand(usb, op, params, expectOut) },
                     )
                 }
             }
@@ -631,5 +605,74 @@ class UsbPtpSession(
     companion object {
         private const val USB_REOPEN_COOLDOWN_MS = 220L
         private const val USB_OPEN_RETRY_MS = 180L
+    }
+}
+
+internal fun runContentsProtocolProbe(
+    ensureOpen: () -> Unit,
+    execute: (opCode: Short, params: IntArray, expectDataOut: Boolean) -> PtpResult,
+): String {
+    var sessionOpened = false
+    var enteredSonyMediaMode = false
+    try {
+        ensureOpen()
+        sessionOpened = true
+        val devInfo = runCatching { execute(PtpConstants.OP_GET_DEVICE_INFO, intArrayOf(), false) }
+            .getOrNull()?.data?.let { PtpObjectParser.parseDeviceInfo(it) }
+        val s1 = runCatching { execute(PtpConstants.OP_GET_STORAGE_IDS, intArrayOf(), false) }.getOrNull()
+        val ids1 = s1?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+
+        var activeIds = ids1
+        var s2Result: PtpResult? = null
+        if (devInfo?.supportsSonySdio == true) {
+            enteredSonyMediaMode = true
+            SonySdioProtocol.prepareLegacyMediaMode(execute)
+            val s2 = runCatching { execute(PtpConstants.OP_GET_STORAGE_IDS, intArrayOf(), false) }.getOrNull()
+            s2Result = s2?.let { PtpResult(it.responseCode, it.data) }
+            val ids2 = s2?.data?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+            if (ids2.isNotEmpty()) activeIds = ids2
+        }
+        val extras = buildList {
+            if (activeIds.isNotEmpty()) {
+                val sid = activeIds.first()
+                val handles = PtpObjectParser.collectStorageHandles(
+                    storageIds = listOf(sid),
+                    getHandles = { storageId, parentHandle ->
+                        runCatching {
+                            execute(
+                                PtpConstants.OP_GET_OBJECT_HANDLES,
+                                intArrayOf(storageId, 0x00000000, parentHandle),
+                                false,
+                            ).data
+                        }.getOrNull()?.let { PtpObjectParser.parseUint32Array(it) }.orEmpty()
+                    },
+                    getObjectInfo = { child ->
+                        runCatching {
+                            execute(PtpConstants.OP_GET_OBJECT_INFO, intArrayOf(child), false).data
+                        }.getOrNull()?.let { PtpObjectParser.parseObjectInfo(child, it) }
+                    },
+                )
+                add("Handles(0x%08X): count=${handles.size}".format(sid))
+                handles.lastOrNull()?.let { h ->
+                    val th = runCatching { execute(PtpConstants.OP_GET_THUMB, intArrayOf(h), false) }.getOrNull()
+                    add("Sample GetThumb(0x%08X): code=0x%04X bytes=${th?.data?.size ?: 0}".format(h, th?.responseCode ?: 0))
+                }
+            }
+        }
+        return SonySdioProtocol.formatContentsProtocolProbe(
+            devInfo = devInfo,
+            initialStorage = s1?.let { PtpResult(it.responseCode, it.data) },
+            postSdioStorage = s2Result,
+            extraLines = extras,
+        )
+    } finally {
+        if (enteredSonyMediaMode) {
+            runCatching {
+                execute(PtpConstants.OP_SONY_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 0, 1), false)
+            }
+        }
+        if (sessionOpened) {
+            runCatching { execute(PtpConstants.OP_CLOSE_SESSION, intArrayOf(), false) }
+        }
     }
 }
