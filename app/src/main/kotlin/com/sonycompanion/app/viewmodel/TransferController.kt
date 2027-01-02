@@ -17,7 +17,9 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,8 +35,11 @@ import kotlinx.coroutines.launch
  */
 internal class TransferController(
     private val host: CameraSessionHost,
+    private val mediaActor: MediaSessionActor = MediaSessionActor(
+        host.bitmapStore.thumbnailCache,
+        host.diagnosticsRecorder,
+    ),
 ) {
-    private val mediaActor = MediaSessionActor(host.bitmapStore.thumbnailCache, host.diagnosticsRecorder)
 
     private val _state = MutableStateFlow(TransferUiState())
     val state: StateFlow<TransferUiState> = _state.asStateFlow()
@@ -100,13 +105,30 @@ internal class TransferController(
         val sortDescending: Boolean,
     )
 
-    fun closeSession() {
+    private fun cancelActiveJobsAndResetState() {
         scanMediaJob?.cancel()
         scanMediaJob = null
         viewerLoadJob?.cancel()
         viewerLoadJob = null
         downloadJob?.cancel()
         downloadJob = null
+        _state.update { cur ->
+            if (cur.isScanning || cur.isDownloading || cur.isViewerLoading) {
+                cur.copy(
+                    isScanning = false,
+                    isDownloading = false,
+                    isViewerLoading = false,
+                    statusText = if (cur.isScanning) "" else cur.statusText,
+                    downloadProgressText = if (cur.isDownloading) "" else cur.downloadProgressText,
+                )
+            } else {
+                cur
+            }
+        }
+    }
+
+    fun closeSession() {
+        cancelActiveJobsAndResetState()
         mediaActor.closeSession()
     }
 
@@ -117,12 +139,7 @@ internal class TransferController(
     }
 
     suspend fun closeSessionAndWait() {
-        scanMediaJob?.cancel()
-        scanMediaJob = null
-        viewerLoadJob?.cancel()
-        viewerLoadJob = null
-        downloadJob?.cancel()
-        downloadJob = null
+        cancelActiveJobsAndResetState()
         if (mediaActor.hasActiveSession) {
             mediaActor.closeSessionAndWait()
         }
@@ -145,17 +162,14 @@ internal class TransferController(
 
     fun onUsbDetached() {
         if (host.usbProbe.findFirstSonyDevice() == null && _state.value.activeMethod == TransferMethod.USB) {
+            val wasBusy = _state.value.isScanning || _state.value.isDownloading
             closeSession()
-            _state.update {
-                if (it.isScanning || it.isDownloading) {
+            if (wasBusy) {
+                _state.update {
                     it.copy(
-                        isScanning = false,
-                        isDownloading = false,
                         statusText = "USB camera disconnected.",
                         downloadProgressText = "",
                     )
-                } else {
-                    it
                 }
             }
         }
@@ -163,7 +177,7 @@ internal class TransferController(
 
     fun refreshImportedFilenames() {
         host.scope.launch {
-            val names = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
+            val names = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app, host.dispatchers) }.getOrDefault(emptySet())
             _state.update { it.copy(importedFilenames = names.toImmutableSet()) }
         }
     }
@@ -268,64 +282,78 @@ internal class TransferController(
     ) {
         scanMediaJob?.cancel()
         scanMediaJob = host.scope.launch {
-            host.ensureRemoteSessionClosed()
-            host.bitmapStore.clearViewerPreviews()
-            host.bitmapStore.clearFailedHandles()
-            _state.update {
-                it.copy(
-                    activeMethod = method,
-                    isScanning = true,
-                    items = emptyList(),
-                    selectedHandles = persistentSetOf(),
-                    viewerHandle = null,
-                    viewerPreviewVersions = persistentMapOf(),
-                    viewerMetadata = persistentMapOf(),
-                    statusText = initialStatus,
-                )
-            }
-            val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }.getOrDefault(emptySet())
-            _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
-
-            val openEndpoint = resolveTarget() ?: return@launch
-            runCatchingCancellable {
-                mediaActor.startSession(
-                    openEndpoint = openEndpoint,
-                    onCatalogUpdate = { partial, scanned, total ->
-                        _state.update {
-                            it.copy(
-                                items = partial,
-                                statusText = "${dynamicLabel()}: Scanning $scanned/$total (${partial.size} media)…",
-                            )
-                        }
-                    },
-                    onCatalogComplete = { list ->
-                        _state.update {
-                            it.copy(
-                                isScanning = false,
-                                items = list,
-                                statusText = if (list.isEmpty()) {
-                                    "0 media files found on SD card."
-                                } else {
-                                    formatFoundSummary(dynamicLabel(), list)
-                                },
-                            )
-                        }
-                    },
-                    onCatalogError = { err ->
-                        _state.update {
-                            it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
-                        }
-                    },
-                    onThumbnailLoaded = { handle, _ ->
-                        host.bitmapStore.notifyHandleUpdated(handle)
-                    },
-                    onThumbnailFailed = { handle ->
-                        host.bitmapStore.markHandleFailed(handle)
-                    },
-                )
-            }.onFailure { err ->
+            val currentJob = currentCoroutineContext()[Job]
+            try {
+                host.ensureRemoteSessionClosed()
+                host.bitmapStore.clearViewerPreviews()
+                host.bitmapStore.clearFailedHandles()
                 _state.update {
-                    it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
+                    it.copy(
+                        activeMethod = method,
+                        isScanning = true,
+                        items = emptyList(),
+                        selectedHandles = persistentSetOf(),
+                        viewerHandle = null,
+                        viewerPreviewVersions = persistentMapOf(),
+                        viewerMetadata = persistentMapOf(),
+                        statusText = initialStatus,
+                    )
+                }
+                val imported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app, host.dispatchers) }.getOrDefault(emptySet())
+                _state.update { it.copy(importedFilenames = imported.toImmutableSet()) }
+
+                val openEndpoint = resolveTarget() ?: return@launch
+                runCatchingCancellable {
+                    mediaActor.startSession(
+                        openEndpoint = openEndpoint,
+                        onCatalogUpdate = { partial, scanned, total ->
+                            _state.update {
+                                it.copy(
+                                    items = partial,
+                                    statusText = "${dynamicLabel()}: Scanning $scanned/$total (${partial.size} media)…",
+                                )
+                            }
+                        },
+                        onCatalogComplete = { list ->
+                            _state.update {
+                                it.copy(
+                                    isScanning = false,
+                                    items = list,
+                                    statusText = if (list.isEmpty()) {
+                                        "0 media files found on SD card."
+                                    } else {
+                                        formatFoundSummary(dynamicLabel(), list)
+                                    },
+                                )
+                            }
+                        },
+                        onCatalogError = { err ->
+                            _state.update {
+                                it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
+                            }
+                        },
+                        onThumbnailLoaded = { handle, _ ->
+                            host.bitmapStore.notifyHandleUpdated(handle)
+                        },
+                        onThumbnailFailed = { handle ->
+                            host.bitmapStore.markHandleFailed(handle)
+                        },
+                    )
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(isScanning = false, statusText = "${dynamicFailPrefix()}: ${err.message}")
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (scanMediaJob === currentJob) {
+                    _state.update { cur ->
+                        if (cur.isScanning) cur.copy(isScanning = false, statusText = "") else cur
+                    }
+                }
+                throw e
+            } finally {
+                if (scanMediaJob === currentJob) {
+                    scanMediaJob = null
                 }
             }
         }
@@ -403,62 +431,72 @@ internal class TransferController(
 
         viewerLoadJob?.cancel()
         viewerLoadJob = host.scope.launch {
-            _state.update { it.copy(isViewerLoading = true, viewerError = null) }
-            if (!ensureMediaSessionReady()) {
-                _state.update {
-                    it.copy(
-                        isViewerLoading = false,
-                        viewerError = "Camera session closed. Reconnect or scan SD card again.",
-                    )
+            val currentJob = currentCoroutineContext()[Job]
+            try {
+                _state.update { it.copy(isViewerLoading = true, viewerError = null) }
+                if (!ensureMediaSessionReady()) {
+                    _state.update {
+                        it.copy(
+                            isViewerLoading = false,
+                            viewerError = "Camera session closed. Reconnect or scan SD card again.",
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
-            }
-            var fullDecodedReady = false
-            val res = mediaActor.fetchViewerData(
-                item = item,
-                fetchFullJpeg = true,
-                onQuickPreview = { quickBytes ->
-                    host.scope.launch {
-                        if (fullDecodedReady) return@launch
-                        val ver = host.bitmapStore.cacheViewerPreview(handle, quickBytes) ?: return@launch
-                        _state.update { cur ->
-                            if (cur.viewerHandle == null || fullDecodedReady) {
-                                cur
-                            } else {
-                                cur.copy(
-                                    viewerPreviewVersions = putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver),
-                                )
+                var fullDecodedReady = false
+                val res = mediaActor.fetchViewerData(
+                    item = item,
+                    fetchFullJpeg = true,
+                    onQuickPreview = { quickBytes ->
+                        host.scope.launch {
+                            if (fullDecodedReady) return@launch
+                            val ver = host.bitmapStore.cacheViewerPreview(handle, quickBytes) ?: return@launch
+                            _state.update { cur ->
+                                if (cur.viewerHandle == null || fullDecodedReady) {
+                                    cur
+                                } else {
+                                    cur.copy(
+                                        viewerPreviewVersions = putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver),
+                                    )
+                                }
                             }
                         }
-                    }
-                },
-            )
-            res.onSuccess { (previewBytes, meta) ->
-                fullDecodedReady = true
-                val ver = if (previewBytes != null) {
-                    host.bitmapStore.cacheViewerPreview(handle, previewBytes)
-                } else {
-                    null
-                }
-                _state.update { cur ->
-                    val updatedVersions = if (ver != null) {
-                        putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver)
+                    },
+                )
+                res.onSuccess { (previewBytes, meta) ->
+                    fullDecodedReady = true
+                    val ver = if (previewBytes != null) {
+                        host.bitmapStore.cacheViewerPreview(handle, previewBytes)
                     } else {
-                        cur.viewerPreviewVersions
+                        null
                     }
-                    cur.copy(
-                        isViewerLoading = false,
-                        viewerError = if (previewBytes == null) "No preview returned by camera" else null,
-                        viewerPreviewVersions = updatedVersions,
-                        viewerMetadata = (cur.viewerMetadata + (handle to meta)).toImmutableMap(),
-                    )
+                    _state.update { cur ->
+                        val updatedVersions = if (ver != null) {
+                            putBoundedPreviewVersion(cur.viewerPreviewVersions, handle, ver)
+                        } else {
+                            cur.viewerPreviewVersions
+                        }
+                        cur.copy(
+                            isViewerLoading = false,
+                            viewerError = if (previewBytes == null) "No preview returned by camera" else null,
+                            viewerPreviewVersions = updatedVersions,
+                            viewerMetadata = (cur.viewerMetadata + (handle to meta)).toImmutableMap(),
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isViewerLoading = false,
+                            viewerError = err.message ?: "Failed to load preview",
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        isViewerLoading = false,
-                        viewerError = err.message ?: "Failed to load preview",
-                    )
+            } finally {
+                if (viewerLoadJob === currentJob) {
+                    viewerLoadJob = null
+                    _state.update { cur ->
+                        if (cur.isViewerLoading) cur.copy(isViewerLoading = false) else cur
+                    }
                 }
             }
         }
@@ -480,49 +518,59 @@ internal class TransferController(
 
         downloadJob?.cancel()
         downloadJob = host.scope.launch {
-            _state.update { it.copy(isDownloading = true, downloadProgressText = "Starting transfer…") }
+            val currentJob = currentCoroutineContext()[Job]
+            try {
+                _state.update { it.copy(isDownloading = true, downloadProgressText = "Starting transfer…") }
 
-            if (!ensureMediaSessionReady()) {
+                if (!ensureMediaSessionReady()) {
+                    _state.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgressText = "Camera session closed. Reconnect or scan SD card again.",
+                        )
+                    }
+                    return@launch
+                }
+
+                val (savedCount, lastError) = mediaActor.downloadObjects(
+                    items = toDownload,
+                    onItemStart = { idx, item ->
+                        _state.update {
+                            it.copy(downloadProgressText = "Importing ${idx + 1}/${toDownload.size}: ${item.filename}")
+                        }
+                    },
+                    saveItem = { item, writer ->
+                        MediaStoreSaver.saveWithStreamBlocking(host.app, item, writer).map { Unit }
+                    },
+                )
+
+                val refreshedImported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app, host.dispatchers) }
+                    .getOrDefault(_state.value.importedFilenames)
+                val destLabel = when {
+                    toDownload.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
+                    toDownload.any { it.kind == CameraMediaKind.VIDEO } -> "Pictures & Movies/Imports"
+                    else -> "Pictures/Imports"
+                }
+
                 _state.update {
                     it.copy(
                         isDownloading = false,
-                        downloadProgressText = "Camera session closed. Reconnect or scan SD card again.",
+                        selectedHandles = if (clearSelectionAfter) persistentSetOf() else it.selectedHandles,
+                        importedFilenames = refreshedImported.toImmutableSet(),
+                        downloadProgressText = if (savedCount == toDownload.size) {
+                            "Saved $savedCount/${toDownload.size} to $destLabel."
+                        } else {
+                            "Saved $savedCount/${toDownload.size}. Error: ${lastError ?: "Unknown failure"}"
+                        },
                     )
                 }
-                return@launch
-            }
-
-            val (savedCount, lastError) = mediaActor.downloadObjects(
-                items = toDownload,
-                onItemStart = { idx, item ->
-                    _state.update {
-                        it.copy(downloadProgressText = "Importing ${idx + 1}/${toDownload.size}: ${item.filename}")
+            } finally {
+                if (downloadJob === currentJob) {
+                    downloadJob = null
+                    _state.update { cur ->
+                        if (cur.isDownloading) cur.copy(isDownloading = false, downloadProgressText = "") else cur
                     }
-                },
-                saveItem = { item, writer ->
-                    MediaStoreSaver.saveWithStreamBlocking(host.app, item, writer).map { Unit }
-                },
-            )
-
-            val refreshedImported = runCatchingCancellable { MediaStoreSaver.queryImportedFilenames(host.app) }
-                .getOrDefault(_state.value.importedFilenames)
-            val destLabel = when {
-                toDownload.all { it.kind == CameraMediaKind.VIDEO } -> "Movies/Imports"
-                toDownload.any { it.kind == CameraMediaKind.VIDEO } -> "Pictures & Movies/Imports"
-                else -> "Pictures/Imports"
-            }
-
-            _state.update {
-                it.copy(
-                    isDownloading = false,
-                    selectedHandles = if (clearSelectionAfter) persistentSetOf() else it.selectedHandles,
-                    importedFilenames = refreshedImported.toImmutableSet(),
-                    downloadProgressText = if (savedCount == toDownload.size) {
-                        "Saved $savedCount/${toDownload.size} to $destLabel."
-                    } else {
-                        "Saved $savedCount/${toDownload.size}. Error: ${lastError ?: "Unknown failure"}"
-                    },
-                )
+                }
             }
         }
     }
