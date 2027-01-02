@@ -762,81 +762,96 @@ class PtpIpSessionTest {
                 val pkt = channel.readPacket() ?: return
                 val type = pkt.firstOrNull()?.toInt()?.and(0xFF) ?: return
                 when (type) {
-                    SSH_MSG_SERVICE_REQUEST -> {
-                        val (serviceBytes, _) = readSshString(pkt, offset = 1)
-                        val serviceName = String(serviceBytes, Charsets.US_ASCII)
-                        if (serviceName == "ssh-userauth") {
-                            val accept = ByteArrayOutputStream().apply {
-                                write(SSH_MSG_SERVICE_ACCEPT)
-                                writeSshString(this, serviceBytes)
-                            }.toByteArray()
-                            channel.writePacket(accept)
-                        }
-                    }
-                    SSH_MSG_USERAUTH_REQUEST -> {
-                        val (_, afterUser) = readSshString(pkt, offset = 1)
-                        val (_, afterService) = readSshString(pkt, offset = afterUser)
-                        val (methodBytes, _) = readSshString(pkt, offset = afterService)
-                        val method = String(methodBytes, Charsets.US_ASCII)
-                        if (method == "keyboard-interactive") {
-                            val infoReq = ByteArrayOutputStream().apply {
-                                write(SSH_MSG_USERAUTH_INFO_REQUEST)
-                                writeSshString(this, ByteArray(0)) // name
-                                writeSshString(this, ByteArray(0)) // instruction
-                                writeSshString(this, ByteArray(0)) // language tag
-                                writeInt(this, 1) // num-prompts
-                                writeSshString(this, "Password: ".toByteArray(Charsets.US_ASCII))
-                                write(0) // echo = false
-                            }.toByteArray()
-                            channel.writePacket(infoReq)
-                        } else {
-                            val fail = ByteArrayOutputStream().apply {
-                                write(SSH_MSG_USERAUTH_FAILURE)
-                                writeSshNameList(this, "keyboard-interactive")
-                                write(0) // partial success = false
-                            }.toByteArray()
-                            channel.writePacket(fail)
-                        }
-                    }
+                    SSH_MSG_SERVICE_REQUEST -> handleServiceRequest(channel, pkt)
+                    SSH_MSG_USERAUTH_REQUEST -> handleUserAuthRequest(channel, pkt)
                     SSH_MSG_USERAUTH_INFO_RESPONSE -> {
-                        val numResponses = ByteBuffer.wrap(pkt, 1, 4).order(ByteOrder.BIG_ENDIAN).int
-                        val response = if (numResponses >= 1) {
-                            String(readSshString(pkt, offset = 5).first, Charsets.UTF_8)
-                        } else {
-                            null
-                        }
-                        receivedKeyboardInteractivePassword.set(response)
-                        if (response == expectedPassword) {
-                            channel.writePacket(byteArrayOf(SSH_MSG_USERAUTH_SUCCESS.toByte()))
-                            authSucceeded.set(true)
-                            // Wait for client's direct-tcpip SSH_MSG_CHANNEL_OPEN (90) to inspect forwarded target.
-                            while (true) {
-                                val next = channel.readPacket() ?: return
-                                val nextType = next.firstOrNull()?.toInt()?.and(0xFF) ?: return
-                                if (nextType == SSH_MSG_CHANNEL_OPEN) {
-                                    val (chanTypeBytes, afterType) = readSshString(next, offset = 1)
-                                    val chanType = String(chanTypeBytes, Charsets.US_ASCII)
-                                    if (chanType == "direct-tcpip") {
-                                        val (hostBytes, afterHost) = readSshString(next, offset = afterType + 12)
-                                        val port = ByteBuffer.wrap(next, afterHost, 4).order(ByteOrder.BIG_ENDIAN).int
-                                        requestedForwardHost.set(String(hostBytes, Charsets.US_ASCII))
-                                        requestedForwardPort.set(port)
-                                    }
-                                    return
-                                }
-                            }
-                        } else {
-                            val fail = ByteArrayOutputStream().apply {
-                                write(SSH_MSG_USERAUTH_FAILURE)
-                                writeSshNameList(this, "keyboard-interactive")
-                                write(0)
-                            }.toByteArray()
-                            channel.writePacket(fail)
-                            return
-                        }
+                        // Every INFO_RESPONSE path ends the mock auth exchange.
+                        handleUserAuthInfoResponse(channel, pkt)
+                        return
                     }
                 }
             }
+        }
+
+        private fun handleServiceRequest(channel: EncryptedSshChannel, pkt: ByteArray) {
+            val (serviceBytes, _) = readSshString(pkt, offset = 1)
+            val serviceName = String(serviceBytes, Charsets.US_ASCII)
+            if (serviceName != "ssh-userauth") return
+            val accept = ByteArrayOutputStream().apply {
+                write(SSH_MSG_SERVICE_ACCEPT)
+                writeSshString(this, serviceBytes)
+            }.toByteArray()
+            channel.writePacket(accept)
+        }
+
+        private fun handleUserAuthRequest(channel: EncryptedSshChannel, pkt: ByteArray) {
+            val (_, afterUser) = readSshString(pkt, offset = 1)
+            val (_, afterService) = readSshString(pkt, offset = afterUser)
+            val (methodBytes, _) = readSshString(pkt, offset = afterService)
+            val method = String(methodBytes, Charsets.US_ASCII)
+            if (method == "keyboard-interactive") {
+                val infoReq = ByteArrayOutputStream().apply {
+                    write(SSH_MSG_USERAUTH_INFO_REQUEST)
+                    writeSshString(this, ByteArray(0)) // name
+                    writeSshString(this, ByteArray(0)) // instruction
+                    writeSshString(this, ByteArray(0)) // language tag
+                    writeInt(this, 1) // num-prompts
+                    writeSshString(this, "Password: ".toByteArray(Charsets.US_ASCII))
+                    write(0) // echo = false
+                }.toByteArray()
+                channel.writePacket(infoReq)
+            } else {
+                val fail = ByteArrayOutputStream().apply {
+                    write(SSH_MSG_USERAUTH_FAILURE)
+                    writeSshNameList(this, "keyboard-interactive")
+                    write(0) // partial success = false
+                }.toByteArray()
+                channel.writePacket(fail)
+            }
+        }
+
+        private fun handleUserAuthInfoResponse(channel: EncryptedSshChannel, pkt: ByteArray) {
+            val numResponses = ByteBuffer.wrap(pkt, 1, 4).order(ByteOrder.BIG_ENDIAN).int
+            val response = if (numResponses >= 1) {
+                String(readSshString(pkt, offset = 5).first, Charsets.UTF_8)
+            } else {
+                null
+            }
+            receivedKeyboardInteractivePassword.set(response)
+            if (response == expectedPassword) {
+                channel.writePacket(byteArrayOf(SSH_MSG_USERAUTH_SUCCESS.toByte()))
+                authSucceeded.set(true)
+                awaitDirectTcpipChannelOpen(channel)
+            } else {
+                val fail = ByteArrayOutputStream().apply {
+                    write(SSH_MSG_USERAUTH_FAILURE)
+                    writeSshNameList(this, "keyboard-interactive")
+                    write(0)
+                }.toByteArray()
+                channel.writePacket(fail)
+            }
+        }
+
+        /** Waits for the client's SSH_MSG_CHANNEL_OPEN (90) and records a direct-tcpip forward target. */
+        private fun awaitDirectTcpipChannelOpen(channel: EncryptedSshChannel) {
+            while (true) {
+                val next = channel.readPacket() ?: return
+                val nextType = next.firstOrNull()?.toInt()?.and(0xFF) ?: return
+                if (nextType == SSH_MSG_CHANNEL_OPEN) {
+                    recordDirectTcpipTarget(next)
+                    return
+                }
+            }
+        }
+
+        private fun recordDirectTcpipTarget(channelOpen: ByteArray) {
+            val (chanTypeBytes, afterType) = readSshString(channelOpen, offset = 1)
+            val chanType = String(chanTypeBytes, Charsets.US_ASCII)
+            if (chanType != "direct-tcpip") return
+            val (hostBytes, afterHost) = readSshString(channelOpen, offset = afterType + 12)
+            val port = ByteBuffer.wrap(channelOpen, afterHost, 4).order(ByteOrder.BIG_ENDIAN).int
+            requestedForwardHost.set(String(hostBytes, Charsets.US_ASCII))
+            requestedForwardPort.set(port)
         }
 
         private class EncryptedSshChannel(
