@@ -82,6 +82,7 @@ object PtpConstants {
     // Sony PTP v3 Creative Look & White Balance Device Property Codes
     const val DPC_WHITE_BALANCE = 0x5005
     const val DPC_F_NUMBER = 0x5007
+    const val DPC_FOCUS_MODE = 0x500A
     const val DPC_SONY_CREATIVE_LOOK = 0xD0FA
     const val DPC_SONY_CREATIVE_LOOK_CONTRAST = 0xD0FB
     const val DPC_SONY_CREATIVE_LOOK_HIGHLIGHTS = 0xD0FC
@@ -131,6 +132,7 @@ object PtpConstants {
     const val DPC_SONY_COLOR_TEMP = 0xD20F
     const val DPC_SONY_WB_GM = 0xD210
     const val DPC_SONY_FOCUS_INDICATION = 0xD213
+    const val DPC_SONY_OBJECT_IN_MEMORY = 0xD215
     const val DPC_SONY_BATTERY_LEVEL = 0xD218
     const val DPC_SONY_FOCUS_MODE = 0xD21B
     const val DPC_SONY_WB_AB = 0xD21C
@@ -143,6 +145,8 @@ object PtpConstants {
     const val DPC_SONY_TOUCH_FOCUS = 0xD2DC
     const val DPC_SONY_PICTURE_PROFILE = 0xD23F
     const val DPC_SONY_CREATIVE_STYLE = 0xD240
+    const val DPC_SONY_REMAINING_SHOTS = 0xD249
+    const val DPC_SONY_CAPTURE_BUSY = 0xD1DA
 
     // Sony SDIO_ControlDeviceB (0x9207) Remote & Wi-Fi Control Codes
     const val CTRL_SONY_S1_SHUTTER = 0xD2C1

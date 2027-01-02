@@ -76,6 +76,8 @@ data class SonyRemoteState(
     val fps: Float = 0f,
     val latencyMs: Long = 0L,
     val extProps: Map<Int, SonyExtPropDesc> = emptyMap(),
+    val isHalfPressActive: Boolean = false,
+    val halfPressFocusLocked: Boolean? = null,
     val statusMessage: String = "Disconnected",
     val lastError: String? = null,
 )
@@ -92,13 +94,15 @@ class SonyRemoteSession internal constructor(
     private val transientBackoffMs: Long = TRANSIENT_BACKOFF_MS,
     private val transientNoticeDelayMs: Long = LIVE_VIEW_PAUSE_NOTICE_MS,
     private val streamPropSyncMs: Long = STREAM_PROP_SYNC_MS,
+    private val afMaxWaitMs: Long = AF_MAX_WAIT_MS,
+    private val afInitialSettleMs: Long = AF_INITIAL_SETTLE_MS,
+    private val afPollIntervalMs: Long = AF_POLL_INTERVAL_MS,
+    private val shutterPulseMs: Long = SHUTTER_PULSE_MS,
+    private val afPostCheckDelayMs: Long = AF_POST_CHECK_DELAY_MS,
 ) {
     constructor(diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp) : this(
         diagnosticsSink = diagnosticsSink,
         retryDelayMs = ERROR_RETRY_DELAY_MS,
-        transientBackoffMs = TRANSIENT_BACKOFF_MS,
-        transientNoticeDelayMs = LIVE_VIEW_PAUSE_NOTICE_MS,
-        streamPropSyncMs = STREAM_PROP_SYNC_MS,
     )
 
     private val executor = Executors.newSingleThreadExecutor { r ->
@@ -118,6 +122,8 @@ class SonyRemoteSession internal constructor(
     private var activeEndpoint: PtpEndpoint? = null
     private val liveViewRequested = AtomicBoolean(false)
     private val propSyncRequested = AtomicBoolean(false)
+    private val halfPressHeld = AtomicBoolean(false)
+    private val captureEventSeq = AtomicLong(0L)
     private val frameSeq = AtomicLong(0L)
 
     private class PendingOp<T>(
@@ -137,6 +143,7 @@ class SonyRemoteSession internal constructor(
         openEndpoint: () -> Pair<PtpEndpoint, SonyRemoteCapabilities>,
     ): Result<SonyRemoteCapabilities> = withContext(dispatcher) {
         runCatching {
+            halfPressHeld.set(false)
             closeCurrentEndpointLocked()
             _liveViewFrames.value = null
             _state.update {
@@ -145,6 +152,8 @@ class SonyRemoteSession internal constructor(
                     isLiveViewActive = false,
                     fps = 0f,
                     latencyMs = 0L,
+                    isHalfPressActive = false,
+                    halfPressFocusLocked = null,
                     statusMessage = "Opening Sony Remote session…",
                     lastError = null,
                 )
@@ -153,6 +162,11 @@ class SonyRemoteSession internal constructor(
             val (endpoint, caps) = openEndpoint()
             activeEndpoint = endpoint
             endpoint.setEventListener { eventCode ->
+                if (eventCode == PtpConstants.EVENT_SONY_CAPTURE_COMPLETE ||
+                    eventCode == PtpConstants.EVENT_SONY_OBJECT_ADDED
+                ) {
+                    captureEventSeq.incrementAndGet()
+                }
                 if (eventCode == PtpConstants.EVENT_SONY_PROPERTY_CHANGED ||
                     eventCode == PtpConstants.EVENT_PTP_DEVICE_PROP_CHANGED ||
                     eventCode == PtpConstants.EVENT_SONY_CAPTURE_COMPLETE ||
@@ -244,14 +258,17 @@ class SonyRemoteSession internal constructor(
         wakeup.trySend(Unit)
     }
 
-    suspend fun stopLiveView(): Result<Unit> = enqueueOp { _ ->
+    suspend fun stopLiveView(): Result<Unit> = enqueueOp { endpoint ->
         liveViewRequested.set(false)
+        releaseHalfPressLocked(endpoint)
         _state.update {
             val nextStatus = if (activeEndpoint != null) SonyRemoteStatus.CONNECTED else SonyRemoteStatus.DISCONNECTED
             it.copy(
                 status = nextStatus,
                 isLiveViewActive = false,
                 fps = 0f,
+                isHalfPressActive = false,
+                halfPressFocusLocked = null,
                 statusMessage = if (activeEndpoint != null) {
                     "Connected to ${it.capabilities?.cameraModel ?: "Camera"}"
                 } else {
@@ -296,128 +313,155 @@ class SonyRemoteSession internal constructor(
 
     suspend fun setHalfPress(pressed: Boolean): Result<Int> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
-        val code = if (pressed) PtpConstants.CTRL_BUTTON_DOWN else PtpConstants.CTRL_BUTTON_UP
-        sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, code)
+        if (!pressed) {
+            releaseHalfPressLocked(endpoint)
+        } else {
+            val rc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
+            if (rc == PtpConstants.RESP_OK) {
+                halfPressHeld.set(true)
+                _state.update { it.copy(isHalfPressActive = true, halfPressFocusLocked = false) }
+            }
+            rc
+        }
     }
 
-    suspend fun triggerShutter(halfPressMs: Long = 160L): Result<Int> = enqueueOp { endpoint ->
+    suspend fun toggleHalfPressFocus(): Result<SonyHalfPressResult> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
-        sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
-        Thread.sleep(halfPressMs.coerceIn(40L, 500L))
-        val rc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S2_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
-        Thread.sleep(80L)
-        sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S2_SHUTTER, PtpConstants.CTRL_BUTTON_UP)
-        Thread.sleep(40L)
-        sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_UP)
-        Thread.sleep(60L)
-        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
-            _state.update { it.copy(extProps = props) }
+        if (halfPressHeld.get()) {
+            val rc = releaseHalfPressLocked(endpoint)
+            return@enqueueOp SonyHalfPressResult(rc, isHeld = false, focusLocked = null)
         }
-        rc
+        if (SonyRemotePropCodec.isManualFocus(_state.value.extProps)) {
+            error("AF is unavailable in Manual Focus (MF)")
+        }
+        val downRc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
+        if (downRc != PtpConstants.RESP_OK) {
+            return@enqueueOp SonyHalfPressResult(downRc, isHeld = false, focusLocked = null)
+        }
+        halfPressHeld.set(true)
+        _state.update { it.copy(isHalfPressActive = true, halfPressFocusLocked = false) }
+        val locked = awaitFocusLocked(endpoint)
+        _state.update { it.copy(isHalfPressActive = true, halfPressFocusLocked = locked) }
+        SonyHalfPressResult(downRc, isHeld = true, focusLocked = locked)
+    }
+
+    suspend fun triggerShutter(halfPressMs: Long = AF_MISSING_FALLBACK_MS): Result<SonyShutterResult> = enqueueOp { endpoint ->
+        if (endpoint == null) error("No active remote camera session")
+        SonyShutterControl.executeShutter(
+            preProps = _state.value.extProps,
+            wasHalfPressHeld = halfPressHeld.get(),
+            existingHalfPressFocusLocked = _state.value.halfPressFocusLocked,
+            halfPressFallbackMs = halfPressMs,
+            timing = ShutterTiming(
+                afMaxWaitMs = afMaxWaitMs,
+                afInitialSettleMs = afInitialSettleMs,
+                afPollIntervalMs = afPollIntervalMs,
+                shutterPulseMs = shutterPulseMs,
+                afPostCheckDelayMs = afPostCheckDelayMs,
+            ),
+            preCaptureEventSeq = captureEventSeq.get(),
+            readCaptureEventSeq = captureEventSeq::get,
+            sendControlB = { code, value -> sendControlBLocked(endpoint, code, value) },
+            markHalfPressHeld = { halfPressHeld.set(true) },
+            releaseHalfPress = { releaseHalfPressLocked(endpoint) },
+            fetchProps = { runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull() },
+            onFocusIndication = ::patchFocusIndicationLocked,
+            refreshProps = { refreshPropsQuietlyLocked(endpoint) },
+        )
     }
 
     suspend fun toggleMovieRecording(): Result<Int> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
+        releaseHalfPressLocked(endpoint)
         val rc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_MOVIE_REC, PtpConstants.CTRL_BUTTON_DOWN)
-        Thread.sleep(80L)
+        sleepIfPositive(shutterPulseMs)
         sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_MOVIE_REC, PtpConstants.CTRL_BUTTON_UP)
-        Thread.sleep(80L)
-        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
-            _state.update { it.copy(extProps = props) }
-        }
+        sleepIfPositive(shutterPulseMs)
+        refreshPropsQuietlyLocked(endpoint)
         rc
     }
 
     suspend fun triggerHalfPressFocus(): Result<Int> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
-        val focusMode = _state.value.extProps[PtpConstants.DPC_SONY_FOCUS_MODE]?.currentValue?.and(0xFFFFL)
-        if (focusMode == 0x0001L) {
+        if (SonyRemotePropCodec.isManualFocus(_state.value.extProps)) {
             error("AF is unavailable in Manual Focus (MF)")
         }
         val rc = pulseS1FocusLocked(endpoint)
-        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { updated ->
-            _state.update { it.copy(extProps = updated) }
-        }
+        refreshPropsQuietlyLocked(endpoint)
         rc
     }
 
     suspend fun sendTouchFocus(normalizedX: Float, normalizedY: Float): Result<Int> = enqueueOp { endpoint ->
         if (endpoint == null) error("No active remote camera session")
-        val props = _state.value.extProps
-        val focusMode = props[PtpConstants.DPC_SONY_FOCUS_MODE]?.currentValue?.and(0xFFFFL)
-        if (focusMode == 0x0001L) {
+        if (SonyRemotePropCodec.isManualFocus(_state.value.extProps)) {
             error("Touch AF is unavailable in Manual Focus (MF)")
         }
-
-        val payload = SonyRemotePropCodec.packTouchCoordinates(normalizedX, normalizedY)
-
-        // 1. Prefer Sony RemoteTouchOperation (0xD2E4) over ControlDeviceB (0x9207) on modern Alpha bodies.
-        var rc = endpoint.sendCommandWithData(
-            PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-            intArrayOf(PtpConstants.CTRL_SONY_REMOTE_TOUCH),
-            payload,
+        releaseHalfPressLocked(endpoint)
+        SonyShutterControl.executeTouchFocus(
+            endpoint = endpoint,
+            normalizedX = normalizedX,
+            normalizedY = normalizedY,
+            pulseFocus = { pulseS1FocusLocked(endpoint) },
+            postDelayMs = shutterPulseMs * 3L / 4L,
+            refreshProps = { refreshPropsQuietlyLocked(endpoint) },
         )
-
-        // 2. Fall back to AFAreaPosition (0xD2DC) if RemoteTouchOperation is unsupported/disabled.
-        if (rc != PtpConstants.RESP_OK) {
-            rc = endpoint.sendCommandWithData(
-                PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B,
-                intArrayOf(PtpConstants.CTRL_SONY_TOUCH_FOCUS),
-                payload,
-            )
-            if (rc != PtpConstants.RESP_OK) {
-                rc = endpoint.sendCommandWithData(
-                    PtpConstants.OP_SONY_SET_CONTROL_DEVICE_A,
-                    intArrayOf(PtpConstants.DPC_SONY_TOUCH_FOCUS),
-                    payload,
-                )
-            }
-        }
-
-        // Actively drive S1 half-press AF acquisition so focusing completes visibly right on tap
-        // (essential in AF-S or when Touch Operation only repositions the AF spot).
-        if (rc == PtpConstants.RESP_OK) {
-            pulseS1FocusLocked(endpoint)
-        }
-
-        Thread.sleep(60L)
-        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { updated ->
-            _state.update { it.copy(extProps = updated) }
-        }
-        rc
     }
 
     private fun pulseS1FocusLocked(endpoint: PtpEndpoint, maxWaitMs: Long = 650L): Int {
         val downRc = sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_DOWN)
         if (downRc != PtpConstants.RESP_OK) return downRc
-        val deadlineNs = System.nanoTime() + maxWaitMs * 1_000_000L
         try {
-            Thread.sleep(220L)
-            while (System.nanoTime() < deadlineNs) {
-                val updated = runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()
-                if (updated != null) {
-                    // Only patch focus indication during S1 down; full extProps mid-S1 mark HUD controls DisplayOnly and would flicker the UI.
-                    val ind = updated[PtpConstants.DPC_SONY_FOCUS_INDICATION]
-                    if (ind != null) {
-                        _state.update { cur ->
-                            cur.copy(extProps = cur.extProps + (PtpConstants.DPC_SONY_FOCUS_INDICATION to ind))
-                        }
-                        if (ind.currentValue == 2L || ind.currentValue == 5L || ind.currentValue == 6L) {
-                            break
-                        }
-                    }
-                }
-                Thread.sleep(110L)
-            }
+            awaitFocusLocked(endpoint, maxWaitMs = maxWaitMs)
         } finally {
             runCatching { sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_UP) }
         }
         return downRc
     }
 
+    private fun awaitFocusLocked(endpoint: PtpEndpoint, maxWaitMs: Long = afMaxWaitMs): Boolean? =
+        SonyShutterControl.awaitFocusIndication(
+            fetchProps = { runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull() },
+            onFocusIndication = ::patchFocusIndicationLocked,
+            maxWaitMs = maxWaitMs,
+            initialSettleMs = afInitialSettleMs,
+            pollIntervalMs = afPollIntervalMs,
+        )
+
+    private fun patchFocusIndicationLocked(ind: SonyExtPropDesc) {
+        // Only patch focus indication during S1 down; full extProps mid-S1 mark HUD controls DisplayOnly and would flicker the UI.
+        _state.update { cur ->
+            cur.copy(extProps = cur.extProps + (PtpConstants.DPC_SONY_FOCUS_INDICATION to ind))
+        }
+    }
+
+    private fun releaseHalfPressLocked(endpoint: PtpEndpoint?): Int {
+        val wasHeld = halfPressHeld.getAndSet(false)
+        _state.update { cur ->
+            if (cur.isHalfPressActive || cur.halfPressFocusLocked != null) {
+                cur.copy(isHalfPressActive = false, halfPressFocusLocked = null)
+            } else {
+                cur
+            }
+        }
+        if (!wasHeld || endpoint == null) return PtpConstants.RESP_OK
+        return runCatching {
+            sendControlBLocked(endpoint, PtpConstants.CTRL_SONY_S1_SHUTTER, PtpConstants.CTRL_BUTTON_UP)
+        }.getOrDefault(PtpConstants.RESP_OK)
+    }
+
+    private fun refreshPropsQuietlyLocked(endpoint: PtpEndpoint): Map<Int, SonyExtPropDesc>? =
+        runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.also { updated ->
+            _state.update { it.copy(extProps = updated) }
+        }
+
+    private fun sleepIfPositive(ms: Long) {
+        if (ms > 0L) Thread.sleep(ms)
+    }
+
     suspend fun disconnect() {
         enqueueOp {
             liveViewRequested.set(false)
+            releaseHalfPressLocked(activeEndpoint)
             closeCurrentEndpointLocked()
             _liveViewFrames.value = null
             _state.value = SonyRemoteState(status = SonyRemoteStatus.DISCONNECTED, statusMessage = "Disconnected")
@@ -658,12 +702,15 @@ class SonyRemoteSession internal constructor(
     private fun failStreamLocked(reason: String, isTransportDrop: Boolean) {
         diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.ERROR, "Stream", reason)
         liveViewRequested.set(false)
+        halfPressHeld.set(false)
         closeCurrentEndpointLocked(sendCloseSession = !isTransportDrop)
         _state.update {
             it.copy(
                 status = SonyRemoteStatus.ERROR,
                 isLiveViewActive = false,
                 fps = 0f,
+                isHalfPressActive = false,
+                halfPressFocusLocked = null,
                 statusMessage = reason,
                 lastError = reason,
             )
@@ -741,6 +788,12 @@ class SonyRemoteSession internal constructor(
         private const val TRANSIENT_FAST_RETRIES = 3
         private const val TRANSIENT_BACKOFF_MS = 250L
         private const val LIVE_VIEW_PAUSE_NOTICE_MS = 1_000L
+        private const val AF_MAX_WAIT_MS = 2_500L
+        private const val AF_INITIAL_SETTLE_MS = 100L
+        private const val AF_POLL_INTERVAL_MS = 80L
+        private const val AF_MISSING_FALLBACK_MS = 250L
+        private const val AF_POST_CHECK_DELAY_MS = 150L
+        private const val SHUTTER_PULSE_MS = 80L
         private const val STREAM_PROP_SYNC_MS = 3_500L
         private const val IDLE_PROP_SYNC_MS = 3_500L
         private const val IDLE_PROP_SYNC_NS = IDLE_PROP_SYNC_MS * 1_000_000L

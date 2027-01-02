@@ -5,7 +5,6 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
 import androidx.test.core.app.ApplicationProvider
-import java.io.ByteArrayOutputStream
 import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.app.media.MediaBitmapStore
@@ -39,8 +38,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -275,6 +277,95 @@ class LiveViewControllerTest {
             assertEquals("USB camera disconnected.", usbController.state.value.errorText)
         } finally {
             usbController.shutdown()
+        }
+    }
+
+    @Test
+    fun `triggerShutter surfaces AF warning when focus fails and half-press toggle updates UI state`() = runBlocking {
+        val s1Down = AtomicBoolean(false)
+        var failFocus = true
+        fun propsBytes(): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(3).putInt(0).array())
+            // 0x500A = AF-S (0x0002)
+            out.write(
+                ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_FOCUS_MODE.toShort())
+                    putShort(0x0004)
+                    put(1); put(1); putShort(0x0002); putShort(0x0002); put(0)
+                }.array(),
+            )
+            // 0xD213 = 3 (NotFocused) or 2 (Focused) while S1 down
+            val ind = if (!s1Down.get()) 1 else if (failFocus) 3 else 2
+            out.write(
+                ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_SONY_FOCUS_INDICATION.toShort())
+                    putShort(0x0002)
+                    put(0); put(1); put(ind.toByte()); put(ind.toByte()); put(0)
+                }.array(),
+            )
+            // 0xD249 = 717 (unchanged)
+            out.write(
+                ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_SONY_REMAINING_SHOTS.toShort())
+                    putShort(0x0006)
+                    put(0); put(2); putInt(717); putInt(717); put(0)
+                }.array(),
+            )
+            return out.toByteArray()
+        }
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "Wi-Fi"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                if (opCode == PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) {
+                    PtpResult(PtpConstants.RESP_OK, propsBytes())
+                } else {
+                    PtpResult(PtpConstants.RESP_OK, null)
+                }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int {
+                if (opCode == PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B && params.firstOrNull() == PtpConstants.CTRL_SONY_S1_SHUTTER) {
+                    val btn = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                    s1Down.set(btn == PtpConstants.CTRL_BUTTON_DOWN)
+                }
+                return PtpConstants.RESP_OK
+            }
+
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val session = SonyRemoteSession(fakeHost.diagnosticsRecorder)
+        val customController = LiveViewController(fakeHost, session)
+        try {
+            assertTrue(session.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+            assertEquals("AF-S", customController.state.value.focusMode?.displayValue)
+
+            // AF fails to lock -> non-silent UI error instead of silent nothing
+            customController.triggerShutter()
+            val warnDeadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < warnDeadline && customController.state.value.errorText == null) {
+                Thread.sleep(15L)
+            }
+            assertTrue(customController.state.value.errorText.orEmpty().contains("AF did not lock"))
+
+            // Half-press toggle engages S1 and reflects locked state in UI
+            failFocus = false
+            customController.triggerHalfPressFocus()
+            val hpDeadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < hpDeadline &&
+                (!customController.state.value.isHalfPressActive || customController.state.value.halfPressFocusLocked != true)
+            ) {
+                Thread.sleep(15L)
+            }
+            assertTrue(customController.state.value.isHalfPressActive)
+            assertEquals(true, customController.state.value.halfPressFocusLocked)
+        } finally {
+            customController.shutdown()
         }
     }
 }

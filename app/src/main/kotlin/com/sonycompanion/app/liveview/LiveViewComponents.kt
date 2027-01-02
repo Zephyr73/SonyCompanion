@@ -405,19 +405,31 @@ internal fun AfFocusButton(
     enabled: Boolean,
     onClick: () -> Unit,
     heightDp: Int = 46,
+    isHalfPressActive: Boolean = false,
+    isFocusLocked: Boolean? = null,
 ) {
+    val accent = when {
+        !isHalfPressActive -> null
+        isFocusLocked == true -> SonyAlphaPalette.ReadyGreen
+        else -> SonyAlphaPalette.AlphaOrange
+    }
+    val bg = when {
+        !isHalfPressActive -> SonyAlphaPalette.PanelElevated
+        isFocusLocked == true -> SonyAlphaPalette.ReadyGreen.copy(alpha = 0.16f)
+        else -> SonyAlphaPalette.AlphaOrangeSoft
+    }
     Box(
         modifier = Modifier
             .height(heightDp.dp)
             .width(46.dp)
-            .background(SonyAlphaPalette.PanelElevated)
-            .border(1.dp, SonyAlphaPalette.HairlineBorder)
+            .background(bg)
+            .border(1.dp, accent ?: SonyAlphaPalette.HairlineBorder)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "AF",
-            color = SonyAlphaPalette.TextPrimary,
+            color = accent ?: SonyAlphaPalette.TextPrimary,
             fontSize = 12.sp,
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.SemiBold,

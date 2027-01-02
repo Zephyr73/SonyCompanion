@@ -13,6 +13,7 @@ import com.sonycompanion.core.ptp.SonyExtPropDesc
 import com.sonycompanion.core.ptp.SonyRemotePropCodec
 import com.sonycompanion.core.ptp.SonyRemoteSession
 import com.sonycompanion.core.ptp.SonyRemoteStatus
+import com.sonycompanion.core.ptp.SonyShutterOutcome
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -95,7 +96,12 @@ internal class LiveViewController(
                     val shutterItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_SHUTTER_SPEED]), "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
                     val isoItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_ISO]), "ISO", SonyRemotePropCodec::formatIso, modeCur)
                     val evItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_EXPOSURE_COMP]), "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
-                    val focusModeItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_MODE]), "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
+                    val focusModeItem = buildHudItem(
+                        applyOptimistic(SonyRemotePropCodec.resolveFocusModeProp(props)),
+                        "AF",
+                        SonyRemotePropCodec::formatFocusMode,
+                        modeCur,
+                    )
                     val focusAreaItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_SONY_FOCUS_AREA]), "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
                     val wbItem = buildHudItem(applyOptimistic(props[PtpConstants.DPC_WHITE_BALANCE]), "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
 
@@ -200,6 +206,8 @@ internal class LiveViewController(
                         whiteBalance = hud.whiteBalance,
                         touchFocusPoint = if (nextIsDisconnected) null else cur.touchFocusPoint,
                         touchFocusLocked = nextFocusLocked,
+                        isHalfPressActive = !nextIsDisconnected && remote.isHalfPressActive,
+                        halfPressFocusLocked = if (nextIsDisconnected) null else remote.halfPressFocusLocked,
                         activePickerPropCode = nextPickerCode,
                     )
                 }
@@ -508,40 +516,27 @@ internal class LiveViewController(
         optimisticOverrides.remove(propCode)
         optimisticVersion.incrementAndGet()
         val remoteProps = remoteSession.state.value.extProps
-        val modeDesc = remoteProps[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
-            ?: remoteProps[PtpConstants.DPC_SONY_EXPOSURE_MODE]
-        val modeCur = modeDesc?.currentValue
-        val restored = when (propCode) {
-            PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> {
-                val apertureDesc = listOfNotNull(
-                    remoteProps[PtpConstants.DPC_SONY_F_NUMBER],
-                    remoteProps[PtpConstants.DPC_F_NUMBER],
-                ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
-                buildHudItem(apertureDesc, "F", SonyRemotePropCodec::formatAperture, modeCur)
-            }
-            PtpConstants.DPC_SONY_SHUTTER_SPEED ->
-                buildHudItem(remoteProps[propCode], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur)
-            PtpConstants.DPC_SONY_ISO ->
-                buildHudItem(remoteProps[propCode], "ISO", SonyRemotePropCodec::formatIso, modeCur)
-            PtpConstants.DPC_SONY_EXPOSURE_COMP ->
-                buildHudItem(remoteProps[propCode], "EV", SonyRemotePropCodec::formatExposureComp, modeCur)
-            PtpConstants.DPC_SONY_FOCUS_MODE ->
-                buildHudItem(remoteProps[propCode], "AF", SonyRemotePropCodec::formatFocusMode, modeCur)
-            PtpConstants.DPC_SONY_FOCUS_AREA ->
-                buildHudItem(remoteProps[propCode], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur)
-            PtpConstants.DPC_WHITE_BALANCE ->
-                buildHudItem(remoteProps[propCode], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur)
-            else -> null
-        }
+        val modeCur = (remoteProps[PtpConstants.DPC_SONY_EXPOSURE_PROGRAM]
+            ?: remoteProps[PtpConstants.DPC_SONY_EXPOSURE_MODE])?.currentValue
         _state.update { cur ->
             val patched = when (propCode) {
-                PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> cur.copy(aperture = restored ?: cur.aperture)
-                PtpConstants.DPC_SONY_SHUTTER_SPEED -> cur.copy(shutterSpeed = restored ?: cur.shutterSpeed)
-                PtpConstants.DPC_SONY_ISO -> cur.copy(iso = restored ?: cur.iso)
-                PtpConstants.DPC_SONY_EXPOSURE_COMP -> cur.copy(exposureComp = restored ?: cur.exposureComp)
-                PtpConstants.DPC_SONY_FOCUS_MODE -> cur.copy(focusMode = restored ?: cur.focusMode)
-                PtpConstants.DPC_SONY_FOCUS_AREA -> cur.copy(focusArea = restored ?: cur.focusArea)
-                PtpConstants.DPC_WHITE_BALANCE -> cur.copy(whiteBalance = restored ?: cur.whiteBalance)
+                PtpConstants.DPC_SONY_F_NUMBER, PtpConstants.DPC_F_NUMBER -> {
+                    val desc = listOfNotNull(remoteProps[PtpConstants.DPC_SONY_F_NUMBER], remoteProps[PtpConstants.DPC_F_NUMBER])
+                        .let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+                    cur.copy(aperture = buildHudItem(desc, "F", SonyRemotePropCodec::formatAperture, modeCur) ?: cur.aperture)
+                }
+                PtpConstants.DPC_SONY_SHUTTER_SPEED ->
+                    cur.copy(shutterSpeed = buildHudItem(remoteProps[propCode], "SS", SonyRemotePropCodec::formatShutterSpeed, modeCur) ?: cur.shutterSpeed)
+                PtpConstants.DPC_SONY_ISO ->
+                    cur.copy(iso = buildHudItem(remoteProps[propCode], "ISO", SonyRemotePropCodec::formatIso, modeCur) ?: cur.iso)
+                PtpConstants.DPC_SONY_EXPOSURE_COMP ->
+                    cur.copy(exposureComp = buildHudItem(remoteProps[propCode], "EV", SonyRemotePropCodec::formatExposureComp, modeCur) ?: cur.exposureComp)
+                PtpConstants.DPC_FOCUS_MODE, PtpConstants.DPC_SONY_FOCUS_MODE ->
+                    cur.copy(focusMode = buildHudItem(SonyRemotePropCodec.resolveFocusModeProp(remoteProps), "AF", SonyRemotePropCodec::formatFocusMode, modeCur) ?: cur.focusMode)
+                PtpConstants.DPC_SONY_FOCUS_AREA ->
+                    cur.copy(focusArea = buildHudItem(remoteProps[propCode], "AREA", SonyRemotePropCodec::formatFocusArea, modeCur) ?: cur.focusArea)
+                PtpConstants.DPC_WHITE_BALANCE ->
+                    cur.copy(whiteBalance = buildHudItem(remoteProps[propCode], "WB", SonyRemotePropCodec::formatWhiteBalance, modeCur) ?: cur.whiteBalance)
                 else -> cur
             }
             patched.copy(errorText = errorMessage)
@@ -592,18 +587,22 @@ internal class LiveViewController(
 
     fun triggerHalfPressFocus() {
         host.scope.launch {
-            _state.update { it.copy(errorText = null) }
-            remoteSession.triggerHalfPressFocus()
-                .onSuccess { rc ->
-                    if (rc != PtpConstants.RESP_OK) {
-                        _state.update {
-                            it.copy(errorText = "AF rejected (0x${rc.toString(16).uppercase()})")
+            _state.update { it.copy(isActionBusy = true, errorText = null) }
+            try {
+                remoteSession.toggleHalfPressFocus()
+                    .onSuccess { res ->
+                        if (res.responseCode != PtpConstants.RESP_OK) {
+                            _state.update {
+                                it.copy(errorText = "AF rejected (0x${res.responseCode.toString(16).uppercase()})")
+                            }
                         }
                     }
-                }
-                .onFailure { err ->
-                    _state.update { it.copy(errorText = err.message ?: "AF failed") }
-                }
+                    .onFailure { err ->
+                        _state.update { it.copy(errorText = err.message ?: "AF failed") }
+                    }
+            } finally {
+                _state.update { it.copy(isActionBusy = false) }
+            }
         }
     }
 
@@ -611,9 +610,21 @@ internal class LiveViewController(
         host.scope.launch {
             _state.update { it.copy(isActionBusy = true, errorText = null) }
             try {
-                remoteSession.triggerShutter().onFailure { err ->
-                    _state.update { it.copy(errorText = err.message ?: "Shutter trigger failed") }
-                }
+                remoteSession.triggerShutter()
+                    .onSuccess { res ->
+                        when (res.outcome) {
+                            SonyShutterOutcome.CAPTURED -> Unit
+                            SonyShutterOutcome.AF_NOT_LOCKED -> _state.update {
+                                it.copy(errorText = "AF did not lock — photo may not have been taken")
+                            }
+                            SonyShutterOutcome.REJECTED -> _state.update {
+                                it.copy(errorText = "Shutter rejected (0x%04X)".format(res.responseCode))
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        _state.update { it.copy(errorText = err.message ?: "Shutter trigger failed") }
+                    }
             } finally {
                 _state.update { it.copy(isActionBusy = false) }
             }

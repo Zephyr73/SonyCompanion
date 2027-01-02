@@ -359,6 +359,8 @@ internal fun LandscapeLiveViewLayout(
                         enabled = !state.isActionBusy,
                         onClick = onHalfPressFocus,
                         heightDp = 46,
+                        isHalfPressActive = state.isHalfPressActive,
+                        isFocusLocked = state.halfPressFocusLocked,
                     )
                     PrimaryActionButton(
                         isVideoMode = state.isVideoMode,

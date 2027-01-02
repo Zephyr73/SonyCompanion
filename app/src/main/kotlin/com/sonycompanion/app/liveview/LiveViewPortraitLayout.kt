@@ -340,6 +340,8 @@ internal fun PortraitLiveViewLayout(
                 AfFocusButton(
                     enabled = !state.isActionBusy,
                     onClick = onHalfPressFocus,
+                    isHalfPressActive = state.isHalfPressActive,
+                    isFocusLocked = state.halfPressFocusLocked,
                 )
             }
         }

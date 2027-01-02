@@ -244,8 +244,9 @@ This document captures **everything learned from live hardware testing (Sony ILC
 
 ### Key HUD Property & Control Codes (`PtpConstants`)
 - **Exposure & Status:** Aperture (`0x5007` / `0xD20C`), Shutter Speed (`0xD20D`, `0x0 = BULB`), Exposure Comp (`0x5010` / `0xD20E`), ISO (`0xD21E`), Drive Mode (`0x5013` / `0xD21D`), Battery Level (`0xD218`), Recording State (`0xD21F`), Live View Status (`0xD221`), Long Exposure NR (`0xD15B`), LENR Countdown (`0xD2A8`).
-- **Focus & Touch AF:** Focus Mode (`0x500A` on α6700; `0xD21B` legacy), Focus Area (`0xD226`), Focus Indication (`0xD213`), Touch AF (`0xD2DC`; legacy `0xD2CE`).
+- **Focus & Touch AF:** Focus Mode (`0x500A` on α6700: `0x0001` MF, `0x0002` AF-S, `0x8004` AF-C, `0x8005` AF-A, `0x8006` DMF; `0xD21B` legacy), Focus Area (`0xD226`), Focus Indication (`0xD213`: `1` Unlocked, `2` Focused AF-S, `3` NotFocused AF-S, `5` Focused AF-C, `6` Focused AF-C Tracking, `7` NotFocused AF-C), Touch AF (`0xD2DC`; legacy `0xD2CE`).
 - **Controls (`SDIO_ControlDeviceB` / `0x9207`):** S1 Half-Press Shutter (`0xD2C1`), S2 Shutter (`0xD2C2`), Movie Record Toggle (`0xD2C8`).
+  - **AF-aware shutter & separate S1/S2 (live-verified on ILCE-6700):** In AF-S/Focus Priority, a blind `160 ms` S1→S2 pulse silently fails to take a photo (returning `RESP_OK` while `0xD249` stays unchanged) because AF-S re-acquisition takes >160 ms. `SonyRemoteSession.triggerShutter` skips AF waiting in MF (`0x500A`/`0xD21B == 0x0001`), polls `0xD213` up to `2.5 s` in AF modes (breaking immediately on `{2, 5, 6}` or early on `{3, 7}`, with a `250 ms` fallback if `0xD213` is absent), checks capture evidence (`0xC201`/`0xC202`, `0xD249`, `0xD215`, `0xD1DA`) when AF does not lock (supporting Release Priority without false warnings), and surfaces a non-fatal warning otherwise. Tapping **AF** toggles `S1` half-press lock (`toggleHalfPressFocus`), allowing separate half-press then direct `S2` full-press on **SHUTTER**, with guaranteed `S1 UP` cleanup on disconnect, stop Live View, movie record, and touch AF.
 
 ---
 

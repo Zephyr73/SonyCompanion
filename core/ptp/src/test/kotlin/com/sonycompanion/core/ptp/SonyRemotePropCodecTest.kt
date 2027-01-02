@@ -37,12 +37,54 @@ class SonyRemotePropCodecTest {
     }
 
     @Test
-    fun `formatFocusMode and formatFocusArea map standard Sony codes`() {
+    fun `formatFocusMode and formatFocusArea map standard and modern Sony codes`() {
         assertEquals("AF-C", SonyRemotePropCodec.formatFocusMode(0x0004L))
+        assertEquals("AF-C", SonyRemotePropCodec.formatFocusMode(0x8004L))
+        assertEquals("AF-A", SonyRemotePropCodec.formatFocusMode(0x0003L))
+        assertEquals("AF-A", SonyRemotePropCodec.formatFocusMode(0x8005L))
+        assertEquals("DMF", SonyRemotePropCodec.formatFocusMode(0x0006L))
+        assertEquals("DMF", SonyRemotePropCodec.formatFocusMode(0x8006L))
         assertEquals("AF-S", SonyRemotePropCodec.formatFocusMode(0x0002L))
         assertEquals("MF", SonyRemotePropCodec.formatFocusMode(0x0001L))
         assertEquals("Wide", SonyRemotePropCodec.formatFocusArea(0x0001L))
         assertEquals("Tracking", SonyRemotePropCodec.formatFocusArea(0x0008L))
+    }
+
+    @Test
+    fun `isManualFocus and focus indication helpers support both 0x500A and 0xD21B`() {
+        val mfModern = mapOf(
+            PtpConstants.DPC_FOCUS_MODE to SonyExtPropDesc(
+                propCode = PtpConstants.DPC_FOCUS_MODE,
+                dataType = SonyExtPropParser.DTC_UINT16,
+                getSet = 1,
+                isEnabled = 1,
+                currentValue = 0x0001L,
+            ),
+        )
+        val afsModern = mapOf(
+            PtpConstants.DPC_FOCUS_MODE to mfModern.getValue(PtpConstants.DPC_FOCUS_MODE).copy(currentValue = 0x0002L),
+        )
+        val mfLegacy = mapOf(
+            PtpConstants.DPC_SONY_FOCUS_MODE to SonyExtPropDesc(
+                propCode = PtpConstants.DPC_SONY_FOCUS_MODE,
+                dataType = SonyExtPropParser.DTC_UINT16,
+                getSet = 1,
+                isEnabled = 1,
+                currentValue = 0x0001L,
+            ),
+        )
+        assertTrue(SonyRemotePropCodec.isManualFocus(mfModern))
+        assertFalse(SonyRemotePropCodec.isManualFocus(afsModern))
+        assertTrue(SonyRemotePropCodec.isManualFocus(mfLegacy))
+        assertFalse(SonyRemotePropCodec.isManualFocus(emptyMap()))
+
+        assertTrue(SonyRemotePropCodec.isFocusLocked(2L))
+        assertTrue(SonyRemotePropCodec.isFocusLocked(5L))
+        assertTrue(SonyRemotePropCodec.isFocusLocked(6L))
+        assertFalse(SonyRemotePropCodec.isFocusLocked(1L))
+        assertTrue(SonyRemotePropCodec.isFocusFailed(3L))
+        assertTrue(SonyRemotePropCodec.isFocusFailed(7L))
+        assertFalse(SonyRemotePropCodec.isFocusFailed(1L))
     }
 
     @Test

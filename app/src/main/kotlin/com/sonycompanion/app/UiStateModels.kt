@@ -199,5 +199,7 @@ data class LiveViewUiState(
     val whiteBalance: RemotePropHudItem? = null,
     val touchFocusPoint: Pair<Float, Float>? = null,
     val touchFocusLocked: Boolean? = null,
+    val isHalfPressActive: Boolean = false,
+    val halfPressFocusLocked: Boolean? = null,
     val activePickerPropCode: Int? = null,
 )

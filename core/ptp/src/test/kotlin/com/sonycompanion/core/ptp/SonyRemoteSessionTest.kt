@@ -372,4 +372,285 @@ class SonyRemoteSessionTest {
             propRemote.shutdown()
         }
     }
+
+    private fun buildExtPropsPayload(
+        focusModeCode: Int? = PtpConstants.DPC_FOCUS_MODE,
+        focusModeVal: Int = 0x0002,
+        focusIndVal: Int? = 1,
+        remainingShots: Int? = 717,
+    ): ByteArray {
+        val entries = mutableListOf<ByteArray>()
+        if (focusModeCode != null) {
+            entries.add(
+                ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(focusModeCode.toShort())
+                    putShort(SonyExtPropParser.DTC_UINT16.toShort())
+                    put(1); put(1)
+                    putShort(focusModeVal.toShort()); putShort(focusModeVal.toShort())
+                    put(0)
+                }.array(),
+            )
+        }
+        if (focusIndVal != null) {
+            entries.add(
+                ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_SONY_FOCUS_INDICATION.toShort())
+                    putShort(SonyExtPropParser.DTC_UINT8.toShort())
+                    put(0); put(1)
+                    put(focusIndVal.toByte()); put(focusIndVal.toByte())
+                    put(0)
+                }.array(),
+            )
+        }
+        if (remainingShots != null) {
+            entries.add(
+                ByteBuffer.allocate(15).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(PtpConstants.DPC_SONY_REMAINING_SHOTS.toShort())
+                    putShort(SonyExtPropParser.DTC_UINT32.toShort())
+                    put(0); put(2)
+                    putInt(remainingShots); putInt(remainingShots)
+                    put(0)
+                }.array(),
+            )
+        }
+        val out = ByteArrayOutputStream()
+        out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(entries.size).putInt(0).array())
+        entries.forEach { out.write(it) }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `triggerShutter waits for slow AF-S 0xD213 lock and surfaces AF_NOT_LOCKED when focus fails without capture`() = runBlocking {
+        val controlEvents = CopyOnWriteArrayList<Pair<Int, Int>>()
+        val propPollsWhileS1 = AtomicInteger(0)
+        val s1Down = AtomicBoolean(false)
+        var lockOnPoll = 5
+        var failFocus = false
+        var releasePriorityDecrement = false
+        var remaining = 717
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "FakeAfShutter"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                if (opCode != PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) return PtpResult(PtpConstants.RESP_OK, null)
+                val ind = if (!s1Down.get()) {
+                    1
+                } else {
+                    val p = propPollsWhileS1.incrementAndGet()
+                    when {
+                        failFocus -> if (p >= 2) 3 else 1
+                        p >= lockOnPoll -> 2
+                        else -> 1
+                    }
+                }
+                return PtpResult(PtpConstants.RESP_OK, buildExtPropsPayload(focusIndVal = ind, remainingShots = remaining))
+            }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int {
+                if (opCode == PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B && params.isNotEmpty() && payload.size >= 2) {
+                    val code = params[0]
+                    val btn = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                    controlEvents.add(code to btn)
+                    if (code == PtpConstants.CTRL_SONY_S1_SHUTTER) {
+                        s1Down.set(btn == PtpConstants.CTRL_BUTTON_DOWN)
+                    }
+                    if (code == PtpConstants.CTRL_SONY_S2_SHUTTER && btn == PtpConstants.CTRL_BUTTON_DOWN && releasePriorityDecrement) {
+                        remaining -= 1
+                    }
+                }
+                return PtpConstants.RESP_OK
+            }
+
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val remote = SonyRemoteSession(
+            diagnosticsSink = DiagnosticsSink.NoOp,
+            afMaxWaitMs = 500L,
+            afInitialSettleMs = 2L,
+            afPollIntervalMs = 2L,
+            shutterPulseMs = 2L,
+            afPostCheckDelayMs = 2L,
+        )
+        try {
+            val caps = SonyRemoteCapabilities(transportLabel = "Wi-Fi", cameraModel = "ILCE-6700")
+            assertTrue(remote.connect { endpoint to caps }.isSuccess)
+
+            // 1. Slow AF-S lock on 5th poll -> S2 fires AFTER lock -> CAPTURED
+            val slowLock = remote.triggerShutter().getOrThrow()
+            assertEquals(SonyShutterOutcome.CAPTURED, slowLock.outcome)
+            assertEquals(true, slowLock.focusLocked)
+            assertTrue(propPollsWhileS1.get() >= 5)
+            assertEquals(
+                listOf(
+                    PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_DOWN,
+                    PtpConstants.CTRL_SONY_S2_SHUTTER to PtpConstants.CTRL_BUTTON_DOWN,
+                    PtpConstants.CTRL_SONY_S2_SHUTTER to PtpConstants.CTRL_BUTTON_UP,
+                    PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_UP,
+                ),
+                controlEvents.toList(),
+            )
+
+            // 2. AF explicitly fails (0xD213=3) and 0xD249 unchanged -> AF_NOT_LOCKED (non-silent!)
+            controlEvents.clear()
+            propPollsWhileS1.set(0)
+            failFocus = true
+            val failedAf = remote.triggerShutter().getOrThrow()
+            assertEquals(SonyShutterOutcome.AF_NOT_LOCKED, failedAf.outcome)
+            assertEquals(false, failedAf.focusLocked)
+            assertEquals(PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_UP, controlEvents.last())
+
+            // 3. Release-Priority: AF fails (0xD213=3) BUT camera still fires (0xD249 decrements) -> CAPTURED
+            controlEvents.clear()
+            propPollsWhileS1.set(0)
+            releasePriorityDecrement = true
+            val releasePriority = remote.triggerShutter().getOrThrow()
+            assertEquals(SonyShutterOutcome.CAPTURED, releasePriority.outcome)
+            assertEquals(false, releasePriority.focusLocked)
+        } finally {
+            remote.shutdown()
+        }
+    }
+
+    @Test
+    fun `MF on 0x500A and 0xD21B skips AF polling and missing 0xD213 falls back cleanly`() = runBlocking {
+        for (case in listOf(
+            Triple(PtpConstants.DPC_FOCUS_MODE as Int?, 0x0001, 1 as Int?),
+            Triple(PtpConstants.DPC_SONY_FOCUS_MODE as Int?, 0x0001, 1 as Int?),
+            Triple(PtpConstants.DPC_FOCUS_MODE as Int?, 0x0002, null as Int?),
+        )) {
+            val s1Down = AtomicBoolean(false)
+            val pollsDuringS1 = AtomicInteger(0)
+            val endpoint = object : PtpEndpoint {
+                override val label: String = "FakeMfFallback"
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                    if (opCode != PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) return PtpResult(PtpConstants.RESP_OK, null)
+                    if (s1Down.get()) pollsDuringS1.incrementAndGet()
+                    return PtpResult(
+                        PtpConstants.RESP_OK,
+                        buildExtPropsPayload(focusModeCode = case.first, focusModeVal = case.second, focusIndVal = case.third),
+                    )
+                }
+
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int {
+                    if (opCode == PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B && params.firstOrNull() == PtpConstants.CTRL_SONY_S1_SHUTTER) {
+                        val btn = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                        s1Down.set(btn == PtpConstants.CTRL_BUTTON_DOWN)
+                    }
+                    return PtpConstants.RESP_OK
+                }
+
+                override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                    PtpConstants.RESP_OK
+                override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+                override fun closeQuietly() = Unit
+                override fun close() = Unit
+            }
+
+            val remote = SonyRemoteSession(
+                diagnosticsSink = DiagnosticsSink.NoOp,
+                afMaxWaitMs = 200L,
+                afInitialSettleMs = 2L,
+                afPollIntervalMs = 2L,
+                shutterPulseMs = 2L,
+                afPostCheckDelayMs = 2L,
+            )
+            try {
+                assertTrue(remote.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+                val res = remote.triggerShutter(halfPressMs = 40L).getOrThrow()
+                assertEquals(SonyShutterOutcome.CAPTURED, res.outcome)
+                assertEquals(null, res.focusLocked)
+                assertEquals("Should skip 0xD213 polling for case $case", 0, pollsDuringS1.get())
+            } finally {
+                remote.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `separate S1 half-press toggle holds focus for direct S2 shutter and releases S1 on disconnect or record`() = runBlocking {
+        val controlEvents = CopyOnWriteArrayList<Pair<Int, Int>>()
+        val s1Down = AtomicBoolean(false)
+
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "FakeHalfPress"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult {
+                if (opCode != PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO) return PtpResult(PtpConstants.RESP_OK, null)
+                return PtpResult(PtpConstants.RESP_OK, buildExtPropsPayload(focusIndVal = if (s1Down.get()) 2 else 1))
+            }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int {
+                if (opCode == PtpConstants.OP_SONY_SET_CONTROL_DEVICE_B && params.isNotEmpty() && payload.size >= 2) {
+                    val code = params[0]
+                    val btn = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                    controlEvents.add(code to btn)
+                    if (code == PtpConstants.CTRL_SONY_S1_SHUTTER) {
+                        s1Down.set(btn == PtpConstants.CTRL_BUTTON_DOWN)
+                    }
+                }
+                return PtpConstants.RESP_OK
+            }
+
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val remote = SonyRemoteSession(
+            diagnosticsSink = DiagnosticsSink.NoOp,
+            afMaxWaitMs = 300L,
+            afInitialSettleMs = 2L,
+            afPollIntervalMs = 2L,
+            shutterPulseMs = 2L,
+            afPostCheckDelayMs = 2L,
+        )
+        try {
+            assertTrue(remote.connect { endpoint to SonyRemoteCapabilities("Wi-Fi", cameraModel = "ILCE-6700") }.isSuccess)
+
+            // 1. Toggle half-press ON -> locks focus and keeps S1 held
+            val hpOn = remote.toggleHalfPressFocus().getOrThrow()
+            assertTrue(hpOn.isHeld)
+            assertEquals(true, hpOn.focusLocked)
+            assertTrue(remote.state.value.isHalfPressActive)
+            assertEquals(true, remote.state.value.halfPressFocusLocked)
+            assertTrue(s1Down.get())
+
+            // 2. Shutter fires S2 directly without re-sending S1 DOWN, then releases S2 UP + S1 UP
+            controlEvents.clear()
+            val shot = remote.triggerShutter().getOrThrow()
+            assertEquals(SonyShutterOutcome.CAPTURED, shot.outcome)
+            assertFalse(remote.state.value.isHalfPressActive)
+            assertFalse(s1Down.get())
+            assertEquals(
+                listOf(
+                    PtpConstants.CTRL_SONY_S2_SHUTTER to PtpConstants.CTRL_BUTTON_DOWN,
+                    PtpConstants.CTRL_SONY_S2_SHUTTER to PtpConstants.CTRL_BUTTON_UP,
+                    PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_UP,
+                ),
+                controlEvents.toList(),
+            )
+
+            // 3. Half-press ON followed by toggleMovieRecording releases S1 UP before REC
+            assertTrue(remote.toggleHalfPressFocus().getOrThrow().isHeld)
+            controlEvents.clear()
+            assertEquals(PtpConstants.RESP_OK, remote.toggleMovieRecording().getOrThrow())
+            assertFalse(remote.state.value.isHalfPressActive)
+            assertEquals(PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_UP, controlEvents.first())
+
+            // 4. Half-press ON followed by disconnect releases S1 UP cleanly
+            assertTrue(remote.toggleHalfPressFocus().getOrThrow().isHeld)
+            controlEvents.clear()
+            remote.disconnect()
+            assertFalse(remote.state.value.isHalfPressActive)
+            assertTrue(controlEvents.contains(PtpConstants.CTRL_SONY_S1_SHUTTER to PtpConstants.CTRL_BUTTON_UP))
+        } finally {
+            remote.shutdown()
+        }
+    }
 }

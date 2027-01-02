@@ -92,11 +92,26 @@ object SonyRemotePropCodec {
     fun formatFocusMode(raw: Long): String = when (raw and 0xFFFFL) {
         0x0001L -> "MF"
         0x0002L -> "AF-S"
-        0x0003L -> "AF-A"
-        0x0004L -> "AF-C"
-        0x0006L -> "DMF"
+        0x0003L, 0x8005L -> "AF-A"
+        0x0004L, 0x8004L -> "AF-C"
+        0x0006L, 0x8006L -> "DMF"
         else -> "0x%04X".format(raw and 0xFFFFL)
     }
+
+    fun resolveFocusModeProp(props: Map<Int, SonyExtPropDesc>): SonyExtPropDesc? =
+        listOfNotNull(
+            props[PtpConstants.DPC_FOCUS_MODE],
+            props[PtpConstants.DPC_SONY_FOCUS_MODE],
+        ).let { cands -> cands.firstOrNull { it.isWritable } ?: cands.firstOrNull() }
+
+    fun isManualFocus(props: Map<Int, SonyExtPropDesc>): Boolean =
+        resolveFocusModeProp(props)?.currentValue?.and(0xFFFFL) == 0x0001L
+
+    fun isFocusLocked(indication: Long?): Boolean =
+        indication == 2L || indication == 5L || indication == 6L
+
+    fun isFocusFailed(indication: Long?): Boolean =
+        indication == 3L || indication == 7L
 
     fun formatFocusArea(raw: Long): String = when (raw and 0xFFFFL) {
         0x0001L -> "Wide"
