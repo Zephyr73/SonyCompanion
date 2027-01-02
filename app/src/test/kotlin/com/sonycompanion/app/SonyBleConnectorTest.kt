@@ -15,13 +15,16 @@ import androidx.test.core.app.ApplicationProvider
 import com.sonycompanion.core.ble.SonyBleConnector
 import com.sonycompanion.core.ble.SonyBleConstants
 import com.sonycompanion.core.model.AppDispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -98,6 +101,41 @@ class SonyBleConnectorTest {
             addCharacteristic(
                 BluetoothGattCharacteristic(
                     SonyBleConstants.MODEL_NAME_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ),
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.CAMERA_STATUS_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ).apply {
+                    addDescriptor(
+                        BluetoothGattDescriptor(
+                            SonyBleConstants.CCCD_UUID,
+                            BluetoothGattDescriptor.PERMISSION_WRITE,
+                        ),
+                    )
+                },
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.WIFI_ON_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE,
+                ),
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.WIFI_SSID_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ),
+            )
+            addCharacteristic(
+                BluetoothGattCharacteristic(
+                    SonyBleConstants.WIFI_PASSWORD_CHAR_UUID,
                     BluetoothGattCharacteristic.PROPERTY_READ,
                     BluetoothGattCharacteristic.PERMISSION_READ,
                 ),
@@ -221,6 +259,103 @@ class SonyBleConnectorTest {
         }
     }
 
+    @Test
+    fun `wakeCameraWifi waits for isServicesReady after STATE_CONNECTED`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:04")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = emptyList()
+        FakeBluetoothState.requestMtuResult = false
+        FakeBluetoothState.readOverrides[SonyBleConstants.CAMERA_STATUS_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to byteArrayOf(0x00, 0x01, 0x01, 0x02)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_SSID_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to "DIRECT-A6700".toByteArray(Charsets.UTF_8)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_PASSWORD_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to "pass1234".toByteArray(Charsets.UTF_8)
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertTrue(connector.state.value.isConnected)
+            assertTrue(connector.state.value.isBonded)
+            assertFalse(connector.state.value.isServicesReady)
+
+            // Start wake BEFORE onServicesDiscovered finishes; it must wait rather than failing immediately.
+            val wakeDeferred = async { connector.wakeCameraWifi(timeoutMs = 10_000L) }
+            runCurrent()
+            assertFalse(wakeDeferred.isCompleted)
+
+            // Populate camera services and complete discovery.
+            FakeBluetoothState.services = createCameraServices()
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            advanceUntilIdle()
+
+            assertTrue(connector.state.value.isServicesReady)
+            val result = wakeDeferred.await()
+            assertTrue("Expected wake success, got: ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("DIRECT-A6700", result.getOrThrow().ssid)
+            assertEquals("pass1234", result.getOrThrow().password)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `isServicesReady is set even when 8000DD00 location service is absent`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:05")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = emptyList()
+        FakeBluetoothState.requestMtuResult = false
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            assertFalse(connector.state.value.isServicesReady)
+
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            assertTrue(connector.state.value.isServicesReady)
+            assertFalse(connector.state.value.isLocationReady)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `wakeCameraWifi fails cleanly if service discovery times out`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:06")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = emptyList()
+        FakeBluetoothState.requestMtuResult = false
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+
+            val wakeDeferred = async { connector.wakeCameraWifi(timeoutMs = 10_000L) }
+            advanceTimeBy(5_100L)
+            advanceUntilIdle()
+
+            val result = wakeDeferred.await()
+            assertTrue(result.isFailure)
+            assertEquals(
+                "Wait for Bluetooth service discovery to finish first.",
+                result.exceptionOrNull()?.message,
+            )
+        } finally {
+            connector.release()
+        }
+    }
+
     object FakeBluetoothState {
         var bondState: Int = BluetoothDevice.BOND_NONE
         var services: List<BluetoothGattService> = emptyList()
@@ -235,6 +370,7 @@ class SonyBleConnectorTest {
         val writtenPayloads = mutableMapOf<UUID, Pair<ByteArray, Int>>()
         val writtenDescriptors = mutableMapOf<UUID, ByteArray>()
         val notifiedUuids = mutableSetOf<UUID>()
+        val readOverrides = mutableMapOf<UUID, Pair<Int, ByteArray>>()
         var setNotificationResult: Boolean = true
         var closedCount: Int = 0
 
@@ -252,6 +388,7 @@ class SonyBleConnectorTest {
             writtenPayloads.clear()
             writtenDescriptors.clear()
             notifiedUuids.clear()
+            readOverrides.clear()
             setNotificationResult = true
             closedCount = 0
         }
@@ -317,6 +454,11 @@ class SonyBleConnectorTest {
         @Implementation
         fun readCharacteristic(characteristic: BluetoothGattCharacteristic): Boolean {
             FakeBluetoothState.readUuids.add(characteristic.uuid)
+            val override = FakeBluetoothState.readOverrides[characteristic.uuid]
+            if (override != null) {
+                callbackRef?.onCharacteristicRead(realGatt, characteristic, override.second, override.first)
+                return true
+            }
             val payload = when (characteristic.uuid) {
                 SonyBleConstants.LOCATION_CONFIG_CHAR_UUID -> byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x00)
                 SonyBleConstants.MODEL_NAME_CHAR_UUID -> "ILCE-6700".toByteArray(Charsets.UTF_8)

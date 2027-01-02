@@ -7,7 +7,9 @@ import android.os.SystemClock
 import com.sonycompanion.core.ble.BleCredentialParser.toHexPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Owns Sony Alpha BLE `8000CC00` Camera Control basics, CC08 Wi-Fi Direct wake/off commands,
@@ -64,11 +66,22 @@ internal class SonyBleWifiWakeController(
         if (!hasConnectPermission()) {
             return Result.failure(SecurityException("Bluetooth Connect permission required."))
         }
-        val gatt = activeGattProvider()
-            ?: return Result.failure(IllegalStateException("Camera is not connected over Bluetooth."))
+        if (activeGattProvider() == null) {
+            return Result.failure(IllegalStateException("Camera is not connected over Bluetooth."))
+        }
         if (!state.value.isConnected || !state.value.isBonded) {
             return Result.failure(IllegalStateException("Wait for Bluetooth pairing & connection to finish first."))
         }
+        if (!state.value.isServicesReady) {
+            val settled = withTimeoutOrNull(timeoutMs.coerceAtMost(5_000L)) {
+                state.first { it.isServicesReady || !it.isConnected || !it.isBonded }
+            }
+            if (settled == null || !settled.isServicesReady) {
+                return Result.failure(IllegalStateException("Wait for Bluetooth service discovery to finish first."))
+            }
+        }
+        val gatt = activeGattProvider()
+            ?: return Result.failure(IllegalStateException("Camera is not connected over Bluetooth."))
         val ccSvc = gatt.getService(SonyBleConstants.WIFI_HANDOVER_SERVICE_UUID)
             ?: return Result.failure(IllegalStateException("Camera Control BLE service (8000CC00) not available."))
 

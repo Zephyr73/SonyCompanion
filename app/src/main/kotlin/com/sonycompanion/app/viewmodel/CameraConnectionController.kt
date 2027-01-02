@@ -361,26 +361,37 @@ internal class CameraConnectionController(
         host.scope.launch {
             _connection.update { it.copy(isWakingWifi = true, wifiStatusText = "Checking Bluetooth link…") }
             runCatchingCancellable {
-                if (!host.bleConnector.state.value.isConnected || !host.bleConnector.state.value.isBonded) {
-                    val saved = withContext(host.dispatchers.io) { resolveSavedOrBondedCamera() }
-                    if (saved == null) {
-                        _connection.update {
-                            it.copy(isWakingWifi = false, wifiStatusText = "Pair your camera via Bluetooth first.")
+                val bleState = host.bleConnector.state.value
+                if (!bleState.isConnected || !bleState.isBonded || !bleState.isServicesReady) {
+                    val needsReconnect = !bleState.isConnected || !bleState.isBonded
+                    val waitMsg = if (needsReconnect) {
+                        val saved = withContext(host.dispatchers.io) { resolveSavedOrBondedCamera() }
+                        if (saved == null) {
+                            _connection.update {
+                                it.copy(isWakingWifi = false, wifiStatusText = "Pair your camera via Bluetooth first.")
+                            }
+                            return@launch
                         }
-                        return@launch
+                        saveKnownCamera(saved.first, saved.second)
+                        host.bleConnector.connectByAddress(saved.first, saved.second, autoConnect = true)
+                        LocationSyncService.start(host.app, saved.first, saved.second, _connection.value.gpsSyncEnabled)
+                        "Reconnecting Bluetooth to ${saved.second}…"
+                    } else {
+                        "Waiting for Bluetooth services…"
                     }
-                    saveKnownCamera(saved.first, saved.second)
-                    host.bleConnector.connectByAddress(saved.first, saved.second, autoConnect = true)
-                    LocationSyncService.start(host.app, saved.first, saved.second, _connection.value.gpsSyncEnabled)
-                    _connection.update { it.copy(wifiStatusText = "Reconnecting Bluetooth to ${saved.second}…") }
+                    _connection.update { it.copy(wifiStatusText = waitMsg) }
                     val ready = withTimeoutOrNull(7_000L) {
-                        host.bleConnector.state.first { it.isConnected && it.isBonded }
+                        host.bleConnector.state.first { it.isConnected && it.isBonded && it.isServicesReady }
                     }
                     if (ready == null) {
                         _connection.update {
                             it.copy(
                                 isWakingWifi = false,
-                                wifiStatusText = "Camera did not respond over Bluetooth. Turn camera ON (or enable Cnct. while Power OFF).",
+                                wifiStatusText = if (needsReconnect) {
+                                    "Camera did not respond over Bluetooth. Turn camera ON (or enable Cnct. while Power OFF)."
+                                } else {
+                                    "Bluetooth services did not finish initializing. Try again in a moment."
+                                },
                             )
                         }
                         return@launch

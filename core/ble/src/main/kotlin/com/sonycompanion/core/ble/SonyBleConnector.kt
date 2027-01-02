@@ -51,6 +51,7 @@ data class BleConnectionState(
     val connectedName: String? = null,
     val bondState: Int = BluetoothDevice.BOND_NONE,
     val isConnected: Boolean = false,
+    val isServicesReady: Boolean = false,
     val isLocationReady: Boolean = false,
     val lastGpsWriteEpochMs: Long? = null,
     val gpsWriteCount: Int = 0,
@@ -193,6 +194,7 @@ class SonyBleConnector(
                 connectedAddress = device.address,
                 connectedName = displayName ?: device.name ?: "Sony Camera",
                 bondState = initialBondState,
+                isServicesReady = false,
                 isLocationReady = false,
                 statusMessage = if (initialBondState == BluetoothDevice.BOND_BONDED) {
                     "Connecting to camera…"
@@ -248,6 +250,7 @@ class SonyBleConnector(
                 appendWakeLog("Reconnect timed out; camera offline")
                 _state.update {
                     BleConnectionState(
+                        isServicesReady = false,
                         statusMessage = "Camera offline",
                         wakeDiagLog = it.wakeDiagLog,
                         discoveredServicesSummary = it.discoveredServicesSummary,
@@ -385,6 +388,7 @@ class SonyBleConnector(
                             it.copy(
                                 isConnected = true,
                                 bondState = currentBond,
+                                isServicesReady = false,
                                 isLocationReady = false,
                                 lastGattStatus = BleCredentialParser.formatGattStatus(status),
                                 statusMessage = "GATT connected. Negotiating MTU…",
@@ -422,6 +426,7 @@ class SonyBleConnector(
                             it.copy(
                                 isConnected = false,
                                 connectedAddress = if (terminatedByCamera) null else it.connectedAddress,
+                                isServicesReady = false,
                                 isLocationReady = false,
                                 wifiModuleState = null,
                                 isWakingWifi = false,
@@ -504,6 +509,8 @@ class SonyBleConnector(
                     if (locService == null) {
                         _state.update {
                             it.copy(
+                                bondState = currentBond,
+                                isServicesReady = true,
                                 discoveredServicesSummary = servicesSummary,
                                 statusMessage = "Connected, but 8000DD00 Location Service not found.",
                             )
@@ -514,6 +521,7 @@ class SonyBleConnector(
                     _state.update {
                         it.copy(
                             bondState = currentBond,
+                            isServicesReady = true,
                             discoveredServicesSummary = servicesSummary,
                             statusMessage = "Initializing Location & Camera Control services…",
                         )
@@ -630,6 +638,7 @@ class SonyBleConnector(
         appendWakeLog("BLE disconnected by user/app", severity = DiagSeverity.INFO)
         _state.update {
             BleConnectionState(
+                isServicesReady = false,
                 statusMessage = "Disconnected",
                 wakeDiagLog = it.wakeDiagLog,
                 discoveredServicesSummary = it.discoveredServicesSummary,
