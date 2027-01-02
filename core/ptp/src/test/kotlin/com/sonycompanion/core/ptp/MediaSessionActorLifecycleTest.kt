@@ -61,6 +61,41 @@ class MediaSessionActorLifecycleTest {
         }
     }
 
+    @Test
+    fun `closeSession followed immediately by closeSessionAndWait still waits for endpoint close`() = runBlocking {
+        val cache = MediaThumbnailCache.forDirectory(tempFolder.newFolder("thumbs-race"))
+        val actor = MediaSessionActor(cache, DiagnosticsSink.NoOp)
+        val closeQuietlyDone = AtomicBoolean(false)
+        val socketClosed = AtomicBoolean(false)
+
+        val endpoint = fakeEndpoint(
+            onCloseQuietly = {
+                Thread.sleep(100)
+                closeQuietlyDone.set(true)
+            },
+            onClose = {
+                socketClosed.set(true)
+            },
+        )
+
+        try {
+            actor.reattachEndpoint {
+                endpoint to MediaSessionSource.LegacyPtp(devInfo = null, handles = listOf(0x0001_0001))
+            }
+            assertTrue(actor.hasActiveSession)
+
+            actor.closeSession()
+            assertFalse(actor.hasActiveSession)
+            actor.closeSessionAndWait(timeoutMs = 2_000L)
+
+            assertFalse(actor.hasActiveSession)
+            assertTrue("Expected closeQuietly to finish before closeSessionAndWait returned", closeQuietlyDone.get())
+            assertTrue("Expected socket close to finish before closeSessionAndWait returned", socketClosed.get())
+        } finally {
+            actor.shutdown()
+        }
+    }
+
     private fun fakeEndpoint(
         onCloseQuietly: () -> Unit = {},
         onClose: () -> Unit = {},

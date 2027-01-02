@@ -153,7 +153,8 @@ class MediaSessionActor(
     private val closeRequested = AtomicBoolean(false)
     private val sessionOpenFlag = AtomicBoolean(false)
 
-    val hasActiveSession: Boolean get() = sessionOpenFlag.get()
+    val hasActiveSession: Boolean
+        get() = sessionOpenFlag.get() && !closeRequested.get() && !shutdownRequested.get()
 
     // Active actor state (only touched on actor thread)
     private var activeEndpoint: PtpEndpoint? = null
@@ -286,15 +287,18 @@ class MediaSessionActor(
     private fun closeActiveEndpoint() {
         val ep = activeEndpoint
         activeEndpoint = null
-        sessionOpenFlag.set(false)
         activeDevInfo = null
         catalogScanner.reset()
-        if (ep != null) {
-            if (Log.isLoggable(TAG, Log.DEBUG)) {
-                Log.d(TAG, "Closing endpoint ${ep.label}")
+        try {
+            if (ep != null) {
+                if (Log.isLoggable(TAG, Log.DEBUG)) {
+                    Log.d(TAG, "Closing endpoint ${ep.label}")
+                }
+                runCatching { ep.closeQuietly() }
+                runCatching { ep.close() }
             }
-            runCatching { ep.closeQuietly() }
-            runCatching { ep.close() }
+        } finally {
+            sessionOpenFlag.set(false)
         }
     }
 
@@ -319,6 +323,11 @@ class MediaSessionActor(
                     closeActiveEndpoint()
                     if (gen != sessionGeneration.get()) return@CustomSessionTask Unit
                     val (ep, source) = openEndpoint()
+                    if (gen != sessionGeneration.get() || shutdownRequested.get()) {
+                        runCatching { ep.closeQuietly() }
+                        runCatching { ep.close() }
+                        return@CustomSessionTask Unit
+                    }
                     activeEndpoint = ep
                     sessionOpenFlag.set(true)
                     activeDevInfo = source.devInfo
@@ -349,7 +358,7 @@ class MediaSessionActor(
         immediateQueue.add(
             CustomSessionTask(
                 block = { _ ->
-                    if (!sessionOpenFlag.get()) {
+                    if (activeEndpoint == null) {
                         val (ep, source) = openEndpoint()
                         activeEndpoint = ep
                         activeDevInfo = source.devInfo
@@ -410,7 +419,6 @@ class MediaSessionActor(
 
     fun closeSession() {
         sessionGeneration.incrementAndGet()
-        sessionOpenFlag.set(false)
         visibleItemsRef.set(emptyList())
         closeRequested.set(true)
         wakeup.trySend(Unit)

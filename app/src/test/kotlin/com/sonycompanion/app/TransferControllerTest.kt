@@ -52,6 +52,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
@@ -250,8 +251,12 @@ class TransferControllerTest {
             assertTrue("Second background catalog scan did not start", scanStarted2.await(5, TimeUnit.SECONDS))
             assertTrue(controller.state.value.isScanning)
 
-            releaseScan2.countDown()
+            val releaser = thread(isDaemon = true) {
+                Thread.sleep(50L)
+                releaseScan2.countDown()
+            }
             controller.closeSessionAndWait()
+            releaser.join(1_000L)
             assertFalse(controller.state.value.isScanning)
             assertEquals("", controller.state.value.statusText)
         }
@@ -315,8 +320,12 @@ class TransferControllerTest {
             assertTrue("Second download did not start", downloadStarted2.await(5, TimeUnit.SECONDS))
             assertTrue(controller.state.value.isDownloading)
 
-            releaseDownload2.countDown()
+            val releaser = thread(isDaemon = true) {
+                Thread.sleep(50L)
+                releaseDownload2.countDown()
+            }
             controller.closeSessionAndWait()
+            releaser.join(1_000L)
             assertFalse(controller.state.value.isDownloading)
             assertEquals("", controller.state.value.downloadProgressText)
         }
@@ -393,6 +402,46 @@ class TransferControllerTest {
         assertFalse(controller.state.value.isDownloading)
         assertEquals("USB camera disconnected.", controller.state.value.statusText)
         assertEquals("", controller.state.value.downloadProgressText)
+    }
+
+    @Test
+    fun `closeSessionIfOpen followed immediately by closeSessionAndWait waits for endpoint close`() = runBlocking {
+        val closeQuietlyDone = AtomicBoolean(false)
+        val socketClosed = AtomicBoolean(false)
+        mediaActor.reattachEndpoint {
+            object : PtpEndpoint {
+                override val label: String = "SlowClose"
+                override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                    PtpResult(PtpConstants.RESP_OK, null)
+
+                override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int =
+                    PtpConstants.RESP_OK
+
+                override fun streamData(
+                    opCode: Short,
+                    params: IntArray,
+                    destination: OutputStream,
+                    onProgress: (Long) -> Unit,
+                ): Int = PtpConstants.RESP_OK
+
+                override fun closeQuietly() {
+                    Thread.sleep(100)
+                    closeQuietlyDone.set(true)
+                }
+
+                override fun close() {
+                    socketClosed.set(true)
+                }
+            } to MediaSessionSource.LegacyPtp(devInfo = null, handles = emptyList())
+        }
+        assertTrue(controller.hasActiveSession)
+
+        controller.closeSessionIfOpen()
+        assertFalse(controller.hasActiveSession)
+        controller.closeSessionAndWait()
+
+        assertTrue("Expected closeQuietly to finish before closeSessionAndWait returned", closeQuietlyDone.get())
+        assertTrue("Expected socket close to finish before closeSessionAndWait returned", socketClosed.get())
     }
 
     private fun launchBlockingHolder(

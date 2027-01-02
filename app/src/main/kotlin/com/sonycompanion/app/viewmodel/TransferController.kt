@@ -133,16 +133,14 @@ internal class TransferController(
     }
 
     fun closeSessionIfOpen() {
-        if (mediaActor.hasActiveSession) {
-            mediaActor.closeSession()
+        if (mediaActor.hasActiveSession || _state.value.isScanning || _state.value.isDownloading) {
+            closeSession()
         }
     }
 
     suspend fun closeSessionAndWait() {
         cancelActiveJobsAndResetState()
-        if (mediaActor.hasActiveSession) {
-            mediaActor.closeSessionAndWait()
-        }
+        mediaActor.closeSessionAndWait()
     }
 
     fun shutdown() {
