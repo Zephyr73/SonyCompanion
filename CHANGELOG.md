@@ -2,15 +2,7 @@
 
 All notable changes to **SonyCompanion** are documented in this file.
 
-## [Unreleased]
-
-### Fixed
-- **GPS Coordinate Formatting & Redaction on Comma-Decimal Locales (`SonyBleLocationChannel`, `DiagnosticsRecorder`)**: Formatted BLE GPS coordinates with `Locale.US` and updated `DiagnosticsRecorder.redact()` to also mask comma-decimal coordinates so exported redacted diagnostics never leak GPS locations on locales such as `de_DE` or `fr_FR` (A25).
-- **BLE CC06 Direct Wi-Fi SSID Hex Leak (`SonyBleWifiWakeController`, `BleCredentialParser`, `DiagnosticsRecorder`)**: Stopped logging raw hex previews of `CC06` Wi-Fi SSID bytes during BLE wake and masked ASCII-hex `DIRECT-` payloads in `DiagnosticsRecorder.redact()` (A26).
-- **SSH Access Authentication Username Leak (`DiagnosticsController`, `PtpIpSession`, `DiagnosticsRecorder`)**: Omitted the SSH username from **Test Wi-Fi Host** diagnostics output and SSH auth failure messages, and added username redaction rules to `DiagnosticsRecorder.redact()` (A27).
-- **Inline Diagnostics Copy Redaction (`AdvancedDiagnosticsView`, `DiagnosticsComponents`)**: Inline **Copy** links on Event Stream and Probe Output cards in Advanced Diagnostics now honor the **Redact sensitive data** setting (enabled by default), masking MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs before copying to the clipboard (A28).
-
-## [0.1.83] - 2027-01-01
+## [0.1.89] - 2027-01-01
 
 ### Added
 - **Support on Ko-fi (`SettingsScreen`)**: Added an optional **Support on Ko-fi** row in Settings opening `https://ko-fi.com/tasrif` in the browser.
@@ -22,6 +14,10 @@ All notable changes to **SonyCompanion** are documented in this file.
 - **Camera Readiness Feedback & Diagnostics Polish (`LooksController`, `LooksScreen`, `DiagnosticsComponents`, `CameraSetupGuideDialog`, `AlphaComponents`)**: Manual **Check Camera Status** now confirms when the camera is ready (e.g., `Camera ready · Mode A · PP Off`); disabled JetBrains Mono ligatures in monospace log viewers so `===` renders literally; fixed pluralization (`1 file` / `N files`); updated Setup Guide button label (`Pair another camera`) and Wi-Fi Direct vs. Shared Wi-Fi SSH guidance; tightened `AlphaModal` header/footer padding on compact landscape heights.
 
 ### Fixed
+- **GPS Coordinate Formatting & Redaction on Comma-Decimal Locales (`SonyBleLocationChannel`, `DiagnosticsRecorder`)**: Formatted BLE GPS coordinates with `Locale.US` and updated `DiagnosticsRecorder.redact()` to also mask comma-decimal coordinates so exported redacted diagnostics never leak GPS locations on locales such as `de_DE` or `fr_FR` (A25).
+- **BLE CC06 Direct Wi-Fi SSID Hex Leak (`SonyBleWifiWakeController`, `BleCredentialParser`, `DiagnosticsRecorder`)**: Stopped logging raw hex previews of `CC06` Wi-Fi SSID bytes during BLE wake and masked ASCII-hex `DIRECT-` payloads in `DiagnosticsRecorder.redact()` (A26).
+- **SSH Access Authentication Username Leak (`DiagnosticsController`, `PtpIpSession`, `DiagnosticsRecorder`)**: Omitted the SSH username from **Test Wi-Fi Host** diagnostics output and SSH auth failure messages, and added username redaction rules to `DiagnosticsRecorder.redact()` (A27).
+- **Inline Diagnostics Copy Redaction (`AdvancedDiagnosticsView`, `DiagnosticsComponents`)**: Inline **Copy** links on Event Stream and Probe Output cards in Advanced Diagnostics now honor the **Redact sensitive data** setting (enabled by default), masking MAC addresses, GPS coordinates, Direct SSIDs, and LAN IPs before copying to the clipboard (A28).
 - **HEIF Container 64-bit Box Size Overflow (`HeifContainer`)**: Rejected boxes whose declared size exceeds the remaining byte range, preventing 64-bit integer overflow in `HeifContainer.boxes()` from moving backwards and looping until `OutOfMemoryError` (A52).
 - **HEIF/HIF Viewer Metadata & Dimensions (`HeifContainer`, `MediaMetadataExtractor`, `MediaBitmapStore`)**: The viewer info sheet now reads camera, lens, exposure, date and resolution for HEIF (including 4:2:2 10-bit X-Fine) straight from the file's `Exif` item and primary `ispe`/`irot`, instead of relying on Android's HEIF decoder, so details show over Wi-Fi even from the truncated header read. The reported size is the real picture size rather than the camera's 4:3 thumbnail size, and HEIF previews are no longer rotated a second time from EXIF orientation after the decoder has already applied `irot`. The viewer's format tag (and Transfer tile RAW/video badges) now come from the real file extension (`HIF`, `JPG`, `ARW`, `MP4`, `MOV`) instead of a hardcoded `JPG`/`MP4` (A48). The viewer also no longer treats the camera's HEVC 4:2:2 screennail (returned for HEIF shots, including the paired RAW) as a preview, since Android cannot decode it and the viewer fell back to a 160×120 thumbnail; RAW files now use the full-size JPEG preview embedded in the ARW (nested EXIF thumbnails no longer cut it short).
 - **Bounded Thumbnail Retries & Failed Tile State (`MediaSessionActor`, `MediaBitmapStore`, `TransferController`, `TransferScreen`)**: Retried transient thumbnail failures up to 3 attempts in round-robin order so failing items do not starve other visible thumbnails, and transitioned permanently failed tiles to a non-loading placeholder instead of spinning indefinitely (A47).
