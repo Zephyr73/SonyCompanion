@@ -8,17 +8,13 @@ plugins {
 
 val versionMajor = providers.gradleProperty("VERSION_MAJOR").orElse("0").get().toInt()
 val versionMinor = providers.gradleProperty("VERSION_MINOR").orElse("1").get().toInt()
-val propPatch = providers.gradleProperty("VERSION_PATCH").orElse("0").get().toInt()
+val propPatch = providers.gradleProperty("VERSION_PATCH").orNull?.trim()?.toIntOrNull()
 val gitCommitCount = runCatching {
     providers.exec {
         commandLine("git", "rev-list", "--count", "HEAD")
     }.standardOutput.asText.get().trim().toInt()
 }.getOrNull()
-val versionPatch = if (project.hasProperty("VERSION_PATCH") && propPatch > 0) {
-    propPatch
-} else {
-    gitCommitCount ?: propPatch
-}
+val versionPatch = propPatch ?: gitCommitCount ?: 0
 val githubRepo = providers.gradleProperty("GITHUB_REPO")
     .orElse("Zephyr73/SonyCompanion")
     .get()

@@ -49,9 +49,12 @@ jobs:
       - name: Compute version
         id: version
         run: |
-          MAJOR=$(grep -E '^VERSION_MAJOR=' gradle.properties | cut -d= -f2)
-          MINOR=$(grep -E '^VERSION_MINOR=' gradle.properties | cut -d= -f2)
-          PATCH=$(git rev-list --count HEAD)
+          MAJOR=$(grep -E '^VERSION_MAJOR=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          MINOR=$(grep -E '^VERSION_MINOR=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          PATCH=$(grep -E '^VERSION_PATCH=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          if [ -z "$PATCH" ]; then
+            PATCH=$(git rev-list --count HEAD)
+          fi
           VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
           VERSION_CODE=$((MAJOR * 1000000 + MINOR * 10000 + PATCH))
           echo "patch=${PATCH}" >> "$GITHUB_OUTPUT"
