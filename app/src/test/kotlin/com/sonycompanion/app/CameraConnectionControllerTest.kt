@@ -13,9 +13,11 @@ import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.app.media.MediaBitmapStore
 import com.sonycompanion.app.viewmodel.CameraConnectionController
+import com.sonycompanion.app.viewmodel.CameraConnectionHelpers
 import com.sonycompanion.app.viewmodel.CameraSessionHost
 import com.sonycompanion.core.ble.DiscoveredSonyBleDevice
 import com.sonycompanion.core.ble.SonyBleConnector
+import com.sonycompanion.core.ble.WifiHotspotCredentials
 import com.sonycompanion.core.model.AppDispatchers
 import com.sonycompanion.core.model.DiagnosticsSink
 import com.sonycompanion.core.ptp.PtpConstants
@@ -128,6 +130,51 @@ class CameraConnectionControllerTest {
         assertEquals("DIRECT-NEW-A6700", merged.wifiSsid)
         assertEquals("new-pass", merged.wifiPassword)
         assertEquals(PtpConstants.DEFAULT_CAMERA_DIRECT_IP, merged.wifiHostIp)
+    }
+
+    @Test
+    fun `mergeBleHotspotCredentials ignores blank SSID and blank password`() {
+        val existing = TransferSettings(
+            wifiSsid = "DIRECT-KEEP",
+            wifiPassword = "keep-password",
+            wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+        )
+        val merged = CameraConnectionController.mergeBleHotspotCredentials(
+            current = existing,
+            ssid = "   ",
+            password = "",
+        )
+        assertEquals("DIRECT-KEEP", merged.wifiSsid)
+        assertEquals("keep-password", merged.wifiPassword)
+    }
+
+    @Test
+    fun `resolveWakeWifiPassword preserves saved password only for matching SSID`() {
+        val saved = TransferSettings(
+            wifiSsid = "DIRECT-A6700",
+            wifiPassword = "saved-password",
+            wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
+        )
+        assertEquals(
+            "saved-password",
+            CameraConnectionHelpers.resolveWakeWifiPassword(
+                WifiHotspotCredentials(ssid = "DIRECT-A6700", password = ""),
+                saved,
+            ),
+        )
+        assertNull(
+            CameraConnectionHelpers.resolveWakeWifiPassword(
+                WifiHotspotCredentials(ssid = "DIRECT-OTHER", password = ""),
+                saved,
+            ),
+        )
+        assertEquals(
+            "fresh-password",
+            CameraConnectionHelpers.resolveWakeWifiPassword(
+                WifiHotspotCredentials(ssid = "DIRECT-OTHER", password = "fresh-password"),
+                saved,
+            ),
+        )
     }
 
     @Test

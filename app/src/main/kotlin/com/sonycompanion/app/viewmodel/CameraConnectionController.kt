@@ -478,20 +478,27 @@ internal class CameraConnectionController(
         onProgress("Waking camera Wi-Fi hotspot via Bluetooth…")
         val creds = host.bleConnector.wakeCameraWifi().getOrElse { return Result.failure(it) }
 
-        val updated = host.getTransferSettings().copy(
+        val currentSettings = host.getTransferSettings()
+        val effectivePassword = CameraConnectionHelpers.resolveWakeWifiPassword(creds, currentSettings)
+            ?: return Result.failure(
+                IllegalStateException(
+                    "Camera hotspot '${creds.ssid}' woke up without a Wi-Fi password. Open PC Remote or scan the Wi-Fi Direct QR once.",
+                ),
+            )
+        val updated = currentSettings.copy(
             wifiSsid = creds.ssid,
-            wifiPassword = creds.password,
+            wifiPassword = effectivePassword,
             wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
         )
         host.updateTransferSettings(updated)
 
         onProgress("Joining ${creds.ssid}…")
-        val network = requestWifiDirectNetwork(creds.ssid, creds.password)
+        val network = requestWifiDirectNetwork(creds.ssid, effectivePassword)
             ?: return Result.failure(
                 IllegalStateException("Camera hotspot '${creds.ssid}' woke up, but Android declined or timed out joining it."),
             )
         synchronized(wifiStateLock) {
-            lastWifiDirectCreds = creds.ssid to creds.password
+            lastWifiDirectCreds = creds.ssid to effectivePassword
         }
 
         onProgress("Verifying camera PTP/IP (${PtpConstants.DEFAULT_CAMERA_DIRECT_IP})…")
@@ -572,13 +579,9 @@ internal class CameraConnectionController(
                     "Connect on the Connect tab via Bluetooth wake, QR code, or Shared Wi-Fi.",
             )
         }
-        synchronized(wifiStateLock) {
-            lastResolvedWifiHost = resolvedHost
-        }
+        synchronized(wifiStateLock) { lastResolvedWifiHost = resolvedHost }
         if (_connection.value.activeWifiSsid == null) {
-            _connection.update {
-                it.copy(activeWifiSsid = currentSettings.wifiSsid.ifBlank { "Camera ($resolvedHost)" })
-            }
+            _connection.update { it.copy(activeWifiSsid = currentSettings.wifiSsid.ifBlank { "Camera ($resolvedHost)" }) }
         }
 
         val knownHosts = withContext(host.dispatchers.io) { sshKnownHostsFile }
@@ -598,17 +601,9 @@ internal class CameraConnectionController(
             context = host.app,
             ssid = ssid,
             password = password,
-            onRegisterCallback = { callback ->
-                synchronized(wifiStateLock) { activeWifiCallback = callback }
-            },
-            onNetworkAvailable = { network ->
-                synchronized(wifiStateLock) { _activeWifiNetwork = network }
-            },
-            onNetworkLost = { network ->
-                host.scope.launch {
-                    if (_activeWifiNetwork === network) host.stopAllCameraConnections()
-                }
-            },
+            onRegisterCallback = { cb -> synchronized(wifiStateLock) { activeWifiCallback = cb } },
+            onNetworkAvailable = { net -> synchronized(wifiStateLock) { _activeWifiNetwork = net } },
+            onNetworkLost = { net -> host.scope.launch { if (_activeWifiNetwork === net) host.stopAllCameraConnections() } },
             onClearCallback = { callback ->
                 synchronized(wifiStateLock) {
                     if (activeWifiCallback === callback) {

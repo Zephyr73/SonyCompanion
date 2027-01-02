@@ -427,6 +427,75 @@ class SonyBleConnectorTest {
         }
     }
 
+    @Test
+    fun `wakeCameraWifi fails with 0x9D hint when CC06 succeeds and CC07 fails without cache`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:11")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = createCameraServices()
+        FakeBluetoothState.requestMtuResult = false
+        FakeBluetoothState.readOverrides[SonyBleConstants.CAMERA_STATUS_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to byteArrayOf(0x00, 0x01, 0x01, 0x02)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_SSID_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to "DIRECT-A6700".toByteArray(Charsets.UTF_8)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_PASSWORD_CHAR_UUID] =
+            0x9D to byteArrayOf()
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            advanceUntilIdle()
+
+            val result = connector.wakeCameraWifi(timeoutMs = 10_000L)
+            assertTrue(result.isFailure)
+            assertTrue(
+                "Expected 0x9D hint, got: ${result.exceptionOrNull()?.message}",
+                result.exceptionOrNull()?.message?.contains("0x9D") == true,
+            )
+            assertNull(connector.state.value.wifiHotspotPassword)
+        } finally {
+            connector.release()
+        }
+    }
+
+    @Test
+    fun `wakeCameraWifi falls back to cached password when CC07 fails for matching SSID`() = runTest {
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:12")
+        FakeBluetoothState.bondState = BluetoothDevice.BOND_BONDED
+        FakeBluetoothState.services = createCameraServices()
+        FakeBluetoothState.requestMtuResult = false
+        FakeBluetoothState.readOverrides[SonyBleConstants.CAMERA_STATUS_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to byteArrayOf(0x00, 0x01, 0x01, 0x02)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_SSID_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to "DIRECT-A6700".toByteArray(Charsets.UTF_8)
+        FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_PASSWORD_CHAR_UUID] =
+            BluetoothGatt.GATT_SUCCESS to "cachedPass".toByteArray(Charsets.UTF_8)
+
+        val connector = SonyBleConnector(app, dispatchers = testDispatchers(this))
+        try {
+            connector.pairAndConnect(device, "ILCE-6700", autoConnect = false)
+            val callback = FakeBluetoothState.lastCallback!!
+            val gatt = FakeBluetoothState.lastGatt!!
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+            advanceUntilIdle()
+            assertEquals("cachedPass", connector.state.value.wifiHotspotPassword)
+
+            // Subsequent wake fails to read CC07 (0x9D), but SSID matches cached value.
+            FakeBluetoothState.readOverrides[SonyBleConstants.WIFI_PASSWORD_CHAR_UUID] = 0x9D to byteArrayOf()
+            val result = connector.wakeCameraWifi(timeoutMs = 10_000L)
+            assertTrue("Expected fallback success, got: ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals("DIRECT-A6700", result.getOrThrow().ssid)
+            assertEquals("cachedPass", result.getOrThrow().password)
+            assertEquals("cachedPass", connector.state.value.wifiHotspotPassword)
+        } finally {
+            connector.release()
+        }
+    }
+
     object FakeBluetoothState {
         var bondState: Int = BluetoothDevice.BOND_NONE
         var services: List<BluetoothGattService> = emptyList()

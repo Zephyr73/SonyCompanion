@@ -241,11 +241,27 @@ internal class SonyBleWifiWakeController(
             return Result.failure(IllegalStateException(errHint))
         }
 
-        val creds = WifiHotspotCredentials(ssid = ssid, password = password, bssid = bssid)
+        val currentState = state.value
+        val cachedPassword = currentState.wifiHotspotPassword
+            ?.takeIf { it.isNotBlank() && (currentState.wifiHotspotSsid == null || currentState.wifiHotspotSsid == ssid) }
+        val resolvedPassword = password.ifBlank { cachedPassword.orEmpty() }
+        if (resolvedPassword.isBlank()) {
+            val errHint = when {
+                lastPwStatus == 0x9D ->
+                    "Camera hasn't approved Wi-Fi handoff yet (ATT 0x9D). Open PC Remote / Smartphone Connection once on your camera."
+                lastPwStatus != BluetoothGatt.GATT_SUCCESS && lastPwStatus != null ->
+                    "Reading Wi-Fi password failed (${BleCredentialParser.formatGattStatus(lastPwStatus)})."
+                else ->
+                    "Camera returned an empty Wi-Fi password after wake. Turn PC Remote ON or scan the Wi-Fi Direct QR once."
+            }
+            return Result.failure(IllegalStateException(errHint))
+        }
+
+        val creds = WifiHotspotCredentials(ssid = ssid, password = resolvedPassword, bssid = bssid)
         state.update {
             it.copy(
                 wifiHotspotSsid = ssid,
-                wifiHotspotPassword = password.ifBlank { it.wifiHotspotPassword },
+                wifiHotspotPassword = resolvedPassword,
                 wifiHotspotBssid = bssid ?: it.wifiHotspotBssid,
                 wakeStatusText = "Camera hotspot ready: $ssid",
             )

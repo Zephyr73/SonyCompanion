@@ -10,6 +10,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
 import com.sonycompanion.app.AppPermissions
 import com.sonycompanion.app.TransferSettings
+import com.sonycompanion.core.ble.WifiHotspotCredentials
 import com.sonycompanion.core.ptp.PtpConstants
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,12 +30,19 @@ internal object CameraConnectionHelpers {
             current
         } else {
             current.copy(
-                wifiSsid = ssid ?: current.wifiSsid,
-                wifiPassword = password ?: current.wifiPassword,
+                wifiSsid = ssid?.takeIf { it.isNotBlank() } ?: current.wifiSsid,
+                wifiPassword = password?.takeIf { it.isNotBlank() } ?: current.wifiPassword,
                 wifiHostIp = PtpConstants.DEFAULT_CAMERA_DIRECT_IP,
             )
         }
     }
+
+    fun resolveWakeWifiPassword(
+        creds: WifiHotspotCredentials,
+        current: TransferSettings,
+    ): String? = creds.password
+        .ifBlank { current.wifiPassword.takeIf { current.wifiSsid == creds.ssid }.orEmpty() }
+        .takeIf { it.isNotBlank() }
 
     @SuppressLint("MissingPermission")
     fun findBondedSonyCamera(context: Context): Pair<String, String>? {
