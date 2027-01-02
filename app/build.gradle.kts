@@ -52,6 +52,7 @@ val hasReleaseSigning = releaseStoreFile != null &&
 
 android {
     namespace = "com.sonycompanion.app"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.sonycompanion.app"
@@ -60,6 +61,20 @@ android {
         buildConfigField("String", "GITHUB_OWNER_REPO", "\"$githubRepo\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static")
+                abiFilters += "arm64-v8a"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
 
     signingConfigs {

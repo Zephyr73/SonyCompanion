@@ -59,6 +59,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
@@ -527,6 +528,92 @@ class TransferControllerTest {
                 }
 
                 assertNotNull(localController.state.value.viewerPreviewVersions[hifItem.objectHandle])
+                assertNotNull(customBitmapStore.peekViewerPreview(hifItem.objectHandle))
+                val meta = checkNotNull(localController.state.value.viewerMetadata[hifItem.objectHandle])
+                assertEquals("SONY ILCE-6700", meta.cameraModel)
+                assertEquals("6192 × 4128", meta.dimensions)
+            }
+        } finally {
+            localController.shutdown()
+        }
+    }
+
+    @Test
+    fun `loadViewerDetails uses heifFallbackDecoder before falling back to paired ARW`() = runBlocking {
+        val hifBytes = buildSynthetic422Heif()
+        val paddedJpeg = buildPaddedValidJpeg()
+        val arwBytes = ByteArray(512) + paddedJpeg + ByteArray(512)
+        val devInfoBytes = buildRemoteTransferDeviceInfo()
+        val dateBytes = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(1)
+            putLong(1764618000000L)
+        }.array()
+        val pageBytes = buildRemoteTransferPairPage(hifBytes.size.toLong(), arwBytes.size.toLong())
+        val heifScreennail = byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()) +
+            "heix".toByteArray() + ByteArray(16)
+        val arwReads = AtomicInteger(0)
+        val heifFallbackCalls = AtomicInteger(0)
+
+        val customBitmapStore = MediaBitmapStore(
+            thumbnailCache = app.container.bitmapStore.thumbnailCache,
+            dispatchers = dispatchers,
+            bitmapDecoder = { bytes, _ ->
+                if (HeifContainer.isHeif(bytes)) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            },
+            heifFallbackDecoder = {
+                heifFallbackCalls.incrementAndGet()
+                Bitmap.createBitmap(16, 10, Bitmap.Config.ARGB_8888)
+            },
+        )
+        val localActor = MediaSessionActor(customBitmapStore.thumbnailCache, app.container.diagnosticsRecorder)
+        val localHost = object : CameraSessionHost by fakeHost {
+            override val bitmapStore: MediaBitmapStore = customBitmapStore
+            override val hasActiveMediaSession: Boolean get() = localActor.hasActiveSession
+        }
+        val localController = TransferController(localHost, localActor)
+
+        try {
+            LoopbackPtpServer(
+                onGetDeviceInfo = { devInfoBytes },
+                onCustomCommand = { opCode, params ->
+                    when (opCode) {
+                        PtpConstants.OP_SONY_SDIO_CONNECT,
+                        PtpConstants.OP_SONY_SDIO_GET_EXT_DEVICE_INFO,
+                        -> PtpConstants.RESP_OK to null
+                        PtpConstants.OP_SONY_GET_CAPTURED_DATE_LIST -> {
+                            if (params.firstOrNull() == 1) PtpConstants.RESP_OK to dateBytes
+                            else PtpConstants.RESP_INVALID_PARAMETER to null
+                        }
+                        PtpConstants.OP_SONY_GET_CONTENTS_INFO_LIST -> PtpConstants.RESP_OK to pageBytes
+                        PtpConstants.OP_SONY_GET_CONTENTS_COMPRESSED_DATA -> PtpConstants.RESP_OK to heifScreennail
+                        PtpConstants.OP_SONY_GET_CONTENTS_DATA -> {
+                            val fileId = params.getOrElse(1) { 0 } and 0xFFFF
+                            if (fileId == 2) arwReads.incrementAndGet()
+                            val src = if (fileId == 1) hifBytes else arwBytes
+                            val offset = params.getOrElse(2) { 0 }
+                            val want = params.getOrElse(4) { 0 } and 0x7FFFFFFF
+                            val end = minOf(src.size, offset + want)
+                            PtpConstants.RESP_OK to src.copyOfRange(offset, end)
+                        }
+                        else -> null
+                    }
+                },
+            ).use { server ->
+                resolveGate.complete(loopbackConfig(server.port))
+                localController.scanSdCardViaWifi(
+                    TransferSettings(wifiHostIp = "127.0.0.1", importFormat = ImportFormatPreference.JPEG_ONLY),
+                )
+                awaitCondition { !localController.state.value.isScanning && localController.state.value.items.size == 2 }
+                val hifItem = localController.state.value.filteredItems.single()
+
+                localController.loadViewerDetails(hifItem.objectHandle)
+                awaitCondition {
+                    !localController.state.value.isViewerLoading &&
+                        hifItem.objectHandle in localController.state.value.viewerMetadata
+                }
+
+                assertEquals(0, arwReads.get())
+                assertTrue(heifFallbackCalls.get() >= 2)
                 assertNotNull(customBitmapStore.peekViewerPreview(hifItem.objectHandle))
                 val meta = checkNotNull(localController.state.value.viewerMetadata[hifItem.objectHandle])
                 assertEquals("SONY ILCE-6700", meta.cameraModel)

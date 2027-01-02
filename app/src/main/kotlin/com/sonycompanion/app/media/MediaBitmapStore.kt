@@ -37,6 +37,7 @@ class MediaBitmapStore(
     val thumbnailCache: MediaThumbnailCache,
     private val dispatchers: AppDispatchers = AppDispatchers.default(),
     private val bitmapDecoder: (ByteArray, Int) -> Bitmap? = ::decodeBitmapWithFactory,
+    private val heifFallbackDecoder: (ByteArray) -> Bitmap? = HeifDe265Decoder::decodePreview,
 ) {
     private val gridCache = object : LruCache<Int, ImageBitmap>(GRID_CACHE_BYTES) {
         override fun sizeOf(key: Int, value: ImageBitmap): Int =
@@ -169,53 +170,35 @@ class MediaBitmapStore(
     }
 
     fun canDecode(bytes: ByteArray): Boolean = runCatching {
-        val bmp = bitmapDecoder(bytes, VIEWER_MAX_EDGE_PX) ?: return@runCatching false
+        val bmp = bitmapDecoder(bytes, VIEWER_MAX_EDGE_PX)
+            ?: if (HeifContainer.isHeif(bytes)) heifFallbackDecoder(bytes) else null
+        if (bmp == null) return@runCatching false
         bmp.recycle()
         true
     }.getOrDefault(false)
 
     private fun decodeSampledOriented(bytes: ByteArray, maxEdgePx: Int): ImageBitmap? = runCatching {
-        val rawBitmap = bitmapDecoder(bytes, maxEdgePx) ?: return@runCatching null
-        // BitmapFactory's HEIF decoder already applies the primary item's `irot`; re-applying EXIF would rotate twice.
-        val orientation = if (HeifContainer.isHeif(bytes)) {
-            ExifInterface.ORIENTATION_NORMAL
+        val isHeif = HeifContainer.isHeif(bytes)
+        val rawBitmap = bitmapDecoder(bytes, maxEdgePx)
+        if (rawBitmap != null) {
+            // BitmapFactory's HEIF decoder already applies the primary item's `irot`; re-applying EXIF would rotate twice.
+            val orientation = if (isHeif) {
+                ExifInterface.ORIENTATION_NORMAL
+            } else {
+                runCatching {
+                    ExifInterface(ByteArrayInputStream(bytes))
+                        .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            }
+            return@runCatching applyExifOrientation(rawBitmap, orientation).asImageBitmap()
+        }
+        // HeifDe265Decoder already applies `irot` rotation.
+        if (isHeif) {
+            heifFallbackDecoder(bytes)?.asImageBitmap()
         } else {
-            runCatching {
-                ExifInterface(ByteArrayInputStream(bytes))
-                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            null
         }
-
-        applyExifOrientation(rawBitmap, orientation).asImageBitmap()
     }.getOrNull()
-
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
-                matrix.setRotate(180f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.setRotate(90f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.setRotate(-90f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
-            else -> return bitmap
-        }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (rotated !== bitmap) {
-            bitmap.recycle()
-        }
-        return rotated
-    }
 
     companion object {
         const val CACHE_CLEARED_HANDLE = -1
@@ -223,6 +206,34 @@ class MediaBitmapStore(
         private const val GRID_CACHE_BYTES = 24 * 1024 * 1024
         private const val GRID_MAX_EDGE_PX = 360
         private const val VIEWER_MAX_EDGE_PX = 2048
+
+        internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                    matrix.setRotate(180f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.setRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.setRotate(-90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+                else -> return bitmap
+            }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) {
+                bitmap.recycle()
+            }
+            return rotated
+        }
 
         private fun decodeBitmapWithFactory(bytes: ByteArray, maxEdgePx: Int): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
