@@ -234,13 +234,17 @@ This document captures **everything learned from live hardware testing (Sony ILC
   2. Standard Sony Live View header (`uint32 LE jpegOffset`, `uint32 LE jpegSize`).
   3. Fallback scan for JPEG SOI (`FF D8 FF`) and trailing EOI (`FF D9`).
 - `LiveViewController` decodes frames into a triple-buffered `inBitmap` pool and publishes them on `liveViewFrame: StateFlow<LiveViewFrameBitmap>`, collected exclusively by `ViewfinderBitmapLayer` so exposure HUD widgets don't recompose on every frame.
+- **Long exposures, Long Exposure NR & Bulb (live-verified on ILCE-6700):**
+  - While the shutter is open or Long Exposure NR is subtracting a dark frame, the α6700 immediately replies to `GetObject(0xFFFFC002)` with **`0x200F` (`RESP_ACCESS_DENIED`)** rather than blocking until `soTimeout`, while **`0x9209` (`SDIO_GetAllExtDevicePropInfo`) stays responsive in ~230–280 ms** throughout both exposure and LENR.
+  - **`0xD221` (`LiveViewStatus`) stays `cur=1`** during both exposure and LENR on α6700 (so `0xD221 == 0` cannot be used to detect an active exposure). Writable exposure props (`0x5007`, `0xD20D`, `0xD21E`, `0x5005`, `0xD0FA`, `0xD15B`) flip `en=1 → en=2` (`DisplayOnly`), `0xD1DA` flips `cur=1 → cur=2`, **`0xD15B`** is **Long Exposure NR** (`1 = Off`, `2 = On`), **`0xD2A8`** counts down remaining LENR seconds (`en=1`), and **`0xD20D`** encodes **`0x0 = BULB`** with multi-second speeds as `(sec * 10 << 16) | 10` (`4" = 0x28000A`, `10" = 0x64000A`, `30" = 0x12C000A`).
+  - `SonyRemoteSession` treats `0x200F` (`RESP_ACCESS_DENIED`), `0x2019` (`RESP_DEVICE_BUSY`), and empty/non-JPEG `0x2001` as transient Live View unavailability (backing off `50 ms → 250 ms` without tearing down the session), while failing fast on transport drops (`EOFException`, `SocketTimeoutException`, USB bulk `IOException`, and `ACTION_USB_DEVICE_DETACHED`) and keeping `MAX_CONSECUTIVE_ERRORS = 15` for non-transient PTP errors (`0x2003`, `0x2005`).
 
 ### Event-Driven Property Sync
-- Asynchronous PTP/IP `PKT_EVENT` notifications (`0xC203` `EVENT_SONY_PROPERTY_CHANGED`, `0x4006` `EVENT_PTP_DEVICE_PROP_CHANGED`) in `PtpIpSession` and USB Interrupt IN events in `UsbPtpSession` wake `SonyRemoteActor` for immediate `0x9209` refreshes, allowing idle polling to drop to `3.5s`.
+- Asynchronous PTP/IP `PKT_EVENT` notifications (`0xC203` `EVENT_SONY_PROPERTY_CHANGED`, `0x4006` `EVENT_PTP_DEVICE_PROP_CHANGED`, `0xC202` `EVENT_SONY_CAPTURE_COMPLETE`, `0xC201` `EVENT_SONY_OBJECT_ADDED`) in `PtpIpSession` and USB Interrupt IN events in `UsbPtpSession` wake `SonyRemoteActor` for immediate `0x9209` refreshes and fast Live View resumption after long exposures, allowing idle polling to stay at `3.5s`.
 
 ### Key HUD Property & Control Codes (`PtpConstants`)
-- **Exposure & Status:** Aperture (`0x5007` / `0xD20C`), Shutter Speed (`0xD20D`), Exposure Comp (`0xD20E`), ISO (`0xD21E`), Drive Mode (`0xD21D`), Battery Level (`0xD218`), Recording State (`0xD21F`), Live View Status (`0xD221`).
-- **Focus & Touch AF:** Focus Mode (`0xD21B`), Focus Area (`0xD226`), Focus Indication (`0xD213`), Touch AF (`0xD2DC`; legacy `0xD2CE`).
+- **Exposure & Status:** Aperture (`0x5007` / `0xD20C`), Shutter Speed (`0xD20D`, `0x0 = BULB`), Exposure Comp (`0x5010` / `0xD20E`), ISO (`0xD21E`), Drive Mode (`0x5013` / `0xD21D`), Battery Level (`0xD218`), Recording State (`0xD21F`), Live View Status (`0xD221`), Long Exposure NR (`0xD15B`), LENR Countdown (`0xD2A8`).
+- **Focus & Touch AF:** Focus Mode (`0x500A` on α6700; `0xD21B` legacy), Focus Area (`0xD226`), Focus Indication (`0xD213`), Touch AF (`0xD2DC`; legacy `0xD2CE`).
 - **Controls (`SDIO_ControlDeviceB` / `0x9207`):** S1 Half-Press Shutter (`0xD2C1`), S2 Shutter (`0xD2C2`), Movie Record Toggle (`0xD2C8`).
 
 ---

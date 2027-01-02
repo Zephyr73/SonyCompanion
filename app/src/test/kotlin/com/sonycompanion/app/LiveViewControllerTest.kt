@@ -1,9 +1,11 @@
 package com.sonycompanion.app
 
+import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
 import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayOutputStream
 import com.sonycompanion.app.di.CameraPreferencesStore
 import com.sonycompanion.app.diagnostics.DiagnosticsRecorder
 import com.sonycompanion.app.media.MediaBitmapStore
@@ -11,7 +13,13 @@ import com.sonycompanion.app.viewmodel.CameraSessionHost
 import com.sonycompanion.app.viewmodel.LiveViewController
 import com.sonycompanion.core.ble.SonyBleConnector
 import com.sonycompanion.core.model.AppDispatchers
+import com.sonycompanion.core.ptp.PtpConstants
+import com.sonycompanion.core.ptp.PtpEndpoint
 import com.sonycompanion.core.ptp.PtpIpSession
+import com.sonycompanion.core.ptp.PtpResult
+import com.sonycompanion.core.ptp.SonyRemoteCapabilities
+import com.sonycompanion.core.ptp.SonyRemoteSession
+import com.sonycompanion.core.ptp.SonyRemoteStatus
 import com.sonycompanion.core.ptp.UsbPtpProbe
 import com.sonycompanion.core.ptp.UsbPtpSession
 import com.sonycompanion.core.ptp.WifiPtpConfig
@@ -20,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +39,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.EOFException
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -38,8 +51,10 @@ class LiveViewControllerTest {
 
     private lateinit var testScope: CoroutineScope
     private lateinit var controller: LiveViewController
+    private lateinit var fakeHost: CameraSessionHost
     private var hasWifiFlag = false
     private var resolveCalls = 0
+    private var stopAllCalls = 0
     private var resolveGate = CompletableDeferred<WifiPtpConfig>()
 
     @Before
@@ -49,9 +64,10 @@ class LiveViewControllerTest {
         testScope = CoroutineScope(SupervisorJob() + dispatcher)
         hasWifiFlag = false
         resolveCalls = 0
+        stopAllCalls = 0
         resolveGate = CompletableDeferred()
 
-        val fakeHost = object : CameraSessionHost {
+        fakeHost = object : CameraSessionHost {
             override val app: SonyCompanionApp = app
             override val scope: CoroutineScope = testScope
             override val dispatchers: AppDispatchers = AppDispatchers(
@@ -100,7 +116,9 @@ class LiveViewControllerTest {
             override fun updateTransferSettingsPreservingSelection(transform: (TransferSettings) -> TransferSettings) = Unit
             override fun getConnectionSnapshot(): ConnectionUiState = ConnectionUiState()
             override fun releaseWifiNetwork() = Unit
-            override fun stopAllCameraConnections(disconnectBle: Boolean) = Unit
+            override fun stopAllCameraConnections(disconnectBle: Boolean) {
+                stopAllCalls += 1
+            }
             override fun stopBleScan() = Unit
             override fun showStatusBanner(message: String) = Unit
             override fun appendBleLog(body: String, title: String?) = Unit
@@ -145,5 +163,118 @@ class LiveViewControllerTest {
         controller.onWifiBecameAvailable()
         assertEquals(1, resolveCalls)
         assertTrue(controller.state.value.isBusy)
+    }
+
+    private fun validTestJpeg(): ByteArray {
+        val bmp = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        return ByteArrayOutputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            bmp.recycle()
+            out.toByteArray()
+        }
+    }
+
+    @Test
+    fun `long exposure 0x200F busy frames do not stop camera connections while real disconnect does`() = runBlocking {
+        val jpegFrame = validTestJpeg()
+        val frameCalls = AtomicInteger(0)
+        val triggerDrop = AtomicBoolean(false)
+        val endpoint = object : PtpEndpoint {
+            override val label: String = "Wi-Fi (192.168.122.1)"
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                when (opCode) {
+                    PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO -> PtpResult(PtpConstants.RESP_OK, ByteArray(8))
+                    PtpConstants.OP_GET_OBJECT -> {
+                        if (triggerDrop.get()) throw EOFException("camera powered off")
+                        val n = frameCalls.incrementAndGet()
+                        if (n <= 2) PtpResult(PtpConstants.RESP_OK, jpegFrame) else PtpResult(PtpConstants.RESP_ACCESS_DENIED, null)
+                    }
+                    else -> PtpResult(PtpConstants.RESP_OK, null)
+                }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int = PtpConstants.RESP_OK
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        val session = SonyRemoteSession(fakeHost.diagnosticsRecorder)
+        val customController = LiveViewController(fakeHost, session)
+        try {
+            val caps = SonyRemoteCapabilities(transportLabel = "Wi-Fi (192.168.122.1)", cameraModel = "ILCE-6700")
+            assertTrue(session.connect { endpoint to caps }.isSuccess)
+            assertTrue(session.startLiveView().isSuccess)
+
+            val busyDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < busyDeadline && frameCalls.get() < 10) {
+                Thread.sleep(20L)
+            }
+            assertEquals(0, stopAllCalls)
+            assertEquals(SonyRemoteStatus.STREAMING, session.state.value.status)
+
+            triggerDrop.set(true)
+            val dropDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < dropDeadline && stopAllCalls == 0) {
+                Thread.sleep(20L)
+            }
+            assertEquals(1, stopAllCalls)
+            assertEquals(SonyRemoteStatus.ERROR, session.state.value.status)
+        } finally {
+            customController.shutdown()
+        }
+    }
+
+    @Test
+    fun `onUsbDetached disconnects active USB Live View but preserves active Wi-Fi Live View`() = runBlocking {
+        val jpegFrame = validTestJpeg()
+        fun fakeEndpoint(label: String) = object : PtpEndpoint {
+            override val label: String = label
+            override fun execute(opCode: Short, params: IntArray, expectDataOut: Boolean): PtpResult =
+                when (opCode) {
+                    PtpConstants.OP_SONY_GET_ALL_EXT_DEVICE_PROP_INFO -> PtpResult(PtpConstants.RESP_OK, ByteArray(8))
+                    PtpConstants.OP_GET_OBJECT -> PtpResult(PtpConstants.RESP_OK, jpegFrame)
+                    else -> PtpResult(PtpConstants.RESP_OK, null)
+                }
+
+            override fun sendCommandWithData(opCode: Short, params: IntArray, payload: ByteArray): Int = PtpConstants.RESP_OK
+            override fun streamData(opCode: Short, params: IntArray, destination: OutputStream, onProgress: (Long) -> Unit): Int =
+                PtpConstants.RESP_OK
+            override fun setEventListener(listener: ((Int) -> Unit)?) = Unit
+            override fun closeQuietly() = Unit
+            override fun close() = Unit
+        }
+
+        // Wi-Fi Live View must NOT disconnect on unrelated USB detach
+        val wifiSession = SonyRemoteSession(fakeHost.diagnosticsRecorder)
+        val wifiController = LiveViewController(fakeHost, wifiSession)
+        try {
+            val wifiCaps = SonyRemoteCapabilities(transportLabel = "Wi-Fi (192.168.122.1)", cameraModel = "ILCE-6700")
+            assertTrue(wifiSession.connect { fakeEndpoint("Wi-Fi") to wifiCaps }.isSuccess)
+            assertTrue(wifiSession.startLiveView().isSuccess)
+            wifiController.onUsbDetached()
+            assertEquals(SonyRemoteStatus.STREAMING, wifiSession.state.value.status)
+        } finally {
+            wifiController.shutdown()
+        }
+
+        // USB Live View MUST disconnect immediately on USB detach when no Sony USB device remains
+        val usbSession = SonyRemoteSession(fakeHost.diagnosticsRecorder)
+        val usbController = LiveViewController(fakeHost, usbSession)
+        try {
+            val usbCaps = SonyRemoteCapabilities(transportLabel = "USB (ILCE-6700)", cameraModel = "ILCE-6700")
+            assertTrue(usbSession.connect { fakeEndpoint("USB") to usbCaps }.isSuccess)
+            assertTrue(usbSession.startLiveView().isSuccess)
+            usbController.onUsbDetached()
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline && usbSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                Thread.sleep(15L)
+            }
+            assertEquals(SonyRemoteStatus.DISCONNECTED, usbSession.state.value.status)
+            assertEquals("USB camera disconnected.", usbController.state.value.errorText)
+        } finally {
+            usbController.shutdown()
+        }
     }
 }

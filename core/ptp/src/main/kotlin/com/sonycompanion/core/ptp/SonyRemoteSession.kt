@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.EOFException
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -83,9 +86,20 @@ data class SonyRemoteState(
  * Serializes Live View frame polling (`0xFFFFC002`), extended property reads (`0x9209`),
  * and control commands (`0x9205` / `0x9207`) on one dedicated thread to prevent PTP transaction collisions.
  */
-class SonyRemoteSession(
+class SonyRemoteSession internal constructor(
     private val diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp,
+    private val retryDelayMs: Long = ERROR_RETRY_DELAY_MS,
+    private val transientBackoffMs: Long = TRANSIENT_BACKOFF_MS,
+    private val transientNoticeDelayMs: Long = LIVE_VIEW_PAUSE_NOTICE_MS,
+    private val streamPropSyncMs: Long = STREAM_PROP_SYNC_MS,
 ) {
+    constructor(diagnosticsSink: DiagnosticsSink = DiagnosticsSink.NoOp) : this(
+        diagnosticsSink = diagnosticsSink,
+        retryDelayMs = ERROR_RETRY_DELAY_MS,
+        transientBackoffMs = TRANSIENT_BACKOFF_MS,
+        transientNoticeDelayMs = LIVE_VIEW_PAUSE_NOTICE_MS,
+        streamPropSyncMs = STREAM_PROP_SYNC_MS,
+    )
 
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SonyRemoteActor").apply { isDaemon = true }
@@ -140,7 +154,9 @@ class SonyRemoteSession(
             activeEndpoint = endpoint
             endpoint.setEventListener { eventCode ->
                 if (eventCode == PtpConstants.EVENT_SONY_PROPERTY_CHANGED ||
-                    eventCode == PtpConstants.EVENT_PTP_DEVICE_PROP_CHANGED
+                    eventCode == PtpConstants.EVENT_PTP_DEVICE_PROP_CHANGED ||
+                    eventCode == PtpConstants.EVENT_SONY_CAPTURE_COMPLETE ||
+                    eventCode == PtpConstants.EVENT_SONY_OBJECT_ADDED
                 ) {
                     propSyncRequested.set(true)
                     wakeup.trySend(Unit)
@@ -414,10 +430,10 @@ class SonyRemoteSession(
     fun shutdown() {
         if (!shutdownRequested.compareAndSet(false, true)) return
         liveViewRequested.set(false)
+        scope.cancel()
         wakeup.close()
         runCatching { closeCurrentEndpointLocked(sendCloseSession = false) }
         _liveViewFrames.value = null
-        scope.cancel()
         runCatching { dispatcher.close() }
         runCatching { executor.shutdownNow() }
     }
@@ -431,10 +447,14 @@ class SonyRemoteSession(
 
     private suspend fun runActorLoop() {
         var consecutiveErrors = 0
+        var transientMissCount = 0
+        var transientStartNs = 0L
+        var liveViewPaused = false
         var fpsWindowStartNs = System.nanoTime()
         var fpsFrameCount = 0
         var lastPropSyncNs = 0L
         var lastTelemetryEmitNs = 0L
+        val streamPropSyncNs = streamPropSyncMs * 1_000_000L
 
         while (!shutdownRequested.get()) {
             drainPendingOps()
@@ -442,13 +462,19 @@ class SonyRemoteSession(
             val endpoint = activeEndpoint
             if (endpoint == null) {
                 consecutiveErrors = 0
+                transientMissCount = 0
+                transientStartNs = 0L
+                liveViewPaused = false
                 fpsFrameCount = 0
-                wakeup.receive()
+                if (wakeup.receiveCatching().isClosed) break
                 continue
             }
 
             if (!liveViewRequested.get()) {
                 consecutiveErrors = 0
+                transientMissCount = 0
+                transientStartNs = 0L
+                liveViewPaused = false
                 fpsFrameCount = 0
                 val nowNs = System.nanoTime()
                 val eventTriggered = propSyncRequested.getAndSet(false)
@@ -467,11 +493,22 @@ class SonyRemoteSession(
             val frameStartNs = System.nanoTime()
             val eventTriggered = propSyncRequested.getAndSet(false)
             if (_state.value.capabilities?.supportsExtProps == true &&
-                (eventTriggered || lastPropSyncNs == 0L || frameStartNs - lastPropSyncNs >= STREAM_PROP_SYNC_NS)
+                (eventTriggered || lastPropSyncNs == 0L || frameStartNs - lastPropSyncNs >= streamPropSyncNs)
             ) {
                 lastPropSyncNs = frameStartNs
-                runCatching { fetchAllExtPropsLocked(endpoint) }.getOrNull()?.let { props ->
-                    _state.update { it.copy(extProps = props) }
+                val propErr = syncStreamingPropsLocked(endpoint)
+                if (propErr != null) {
+                    consecutiveErrors++
+                    val tornDown = handleTransportDropLocked(propErr, consecutiveErrors, tag = "Props")
+                    if (tornDown) {
+                        consecutiveErrors = 0
+                        transientMissCount = 0
+                        transientStartNs = 0L
+                        liveViewPaused = false
+                    } else {
+                        withTimeoutOrNull(retryDelayMs) { wakeup.receive() }
+                    }
+                    continue
                 }
             }
             val frameResult = runCatching {
@@ -491,6 +528,17 @@ class SonyRemoteSession(
             if (jpegSlice != null) {
                 consecutiveErrors = 0
                 val nowNs = System.nanoTime()
+                val wasPaused = liveViewPaused
+                if (wasPaused) {
+                    val pausedMs = ((nowNs - transientStartNs) / 1_000_000L).coerceAtLeast(0L)
+                    diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.INFO, "Stream", "Live View resumed after $pausedMs ms")
+                    fpsWindowStartNs = nowNs
+                    fpsFrameCount = 0
+                }
+                transientMissCount = 0
+                transientStartNs = 0L
+                liveViewPaused = false
+
                 val latency = ((nowNs - frameStartNs) / 1_000_000L).coerceAtLeast(1L)
                 fpsFrameCount++
                 val elapsedMs = (nowNs - fpsWindowStartNs) / 1_000_000L
@@ -510,47 +558,127 @@ class SonyRemoteSession(
                     jpegLength = jpegSlice.length,
                 )
                 _liveViewFrames.value = frame
-                if (updatedFps != null || lastTelemetryEmitNs == 0L || nowNs - lastTelemetryEmitNs >= TELEMETRY_UPDATE_INTERVAL_NS) {
+                if (wasPaused || updatedFps != null || lastTelemetryEmitNs == 0L || nowNs - lastTelemetryEmitNs >= TELEMETRY_UPDATE_INTERVAL_NS) {
                     lastTelemetryEmitNs = nowNs
                     _state.update {
                         it.copy(
                             latencyMs = latency,
                             fps = updatedFps ?: it.fps,
+                            statusMessage = if (wasPaused) {
+                                "Live View active (${it.capabilities?.cameraModel ?: "Camera"})"
+                            } else {
+                                it.statusMessage
+                            },
                         )
                     }
                 }
                 // Brief yield between frames while waking immediately if a pending control op arrives.
                 withTimeoutOrNull(5L) { wakeup.receive() }
             } else {
-                consecutiveErrors++
                 val err = frameResult.exceptionOrNull()
-                if (err != null) {
-                    Log.w(TAG, "Live View transport error ($consecutiveErrors): ${err.message}")
-                    diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.WARN, "Frame", "Transport error #$consecutiveErrors: ${err.message}")
-                }
-                val isTransportDrop = err is java.io.IOException
-                val threshold = if (isTransportDrop) MAX_TRANSPORT_ERRORS else MAX_CONSECUTIVE_ERRORS
-                if (consecutiveErrors >= threshold) {
-                    val reason = err?.message
-                        ?: ptpResult?.let { "Camera returned PTP 0x%04X for Live View".format(it.responseCode) }
-                        ?: "Live View stream interrupted"
-                    diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.ERROR, "Stream", reason)
-                    liveViewRequested.set(false)
-                    closeCurrentEndpointLocked(sendCloseSession = !isTransportDrop)
-                    _state.update {
-                        it.copy(
-                            status = SonyRemoteStatus.ERROR,
-                            isLiveViewActive = false,
-                            fps = 0f,
-                            statusMessage = reason,
-                            lastError = reason,
-                        )
+                if (err == null && ptpResult != null && isTransientLiveViewResponse(ptpResult)) {
+                    consecutiveErrors = 0
+                    transientMissCount++
+                    val nowNs = System.nanoTime()
+                    if (transientStartNs == 0L) transientStartNs = nowNs
+                    if (!liveViewPaused && (nowNs - transientStartNs) / 1_000_000L >= transientNoticeDelayMs) {
+                        liveViewPaused = true
+                        fpsFrameCount = 0
+                        fpsWindowStartNs = nowNs
+                        recordLiveViewPausedLocked(ptpResult.responseCode)
                     }
+                    val waitMs = if (transientMissCount <= TRANSIENT_FAST_RETRIES) retryDelayMs else transientBackoffMs
+                    withTimeoutOrNull(waitMs) { wakeup.receive() }
                 } else {
-                    withTimeoutOrNull(50L) { wakeup.receive() }
+                    consecutiveErrors++
+                    if (handleNonTransientFrameFailureLocked(err, ptpResult, consecutiveErrors)) {
+                        consecutiveErrors = 0
+                        transientMissCount = 0
+                        transientStartNs = 0L
+                        liveViewPaused = false
+                    } else {
+                        withTimeoutOrNull(retryDelayMs) { wakeup.receive() }
+                    }
                 }
             }
         }
+    }
+
+    private fun recordLiveViewPausedLocked(responseCode: Int) {
+        diagnosticsSink.record(
+            DiagChannel.LIVE,
+            DiagSeverity.INFO,
+            "Stream",
+            "Live View paused (camera busy: PTP 0x%04X)".format(responseCode),
+        )
+        _state.update { it.copy(fps = 0f, statusMessage = "Camera busy / exposing…") }
+    }
+
+    private fun handleNonTransientFrameFailureLocked(
+        err: Throwable?,
+        ptpResult: PtpResult?,
+        attempt: Int,
+    ): Boolean {
+        if (err is IOException) {
+            return handleTransportDropLocked(err, attempt, tag = "Frame")
+        }
+        if (err != null) {
+            val detail = formatException(err)
+            Log.w(TAG, "Live View error ($attempt): $detail")
+            diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.WARN, "Frame", "Error #$attempt: $detail")
+        }
+        if (attempt < MAX_CONSECUTIVE_ERRORS) return false
+        val reason = err?.let(::formatException)
+            ?: ptpResult?.let { "Camera returned PTP 0x%04X for Live View".format(it.responseCode) }
+            ?: "Live View stream interrupted"
+        failStreamLocked(reason, isTransportDrop = false)
+        return true
+    }
+
+    private fun syncStreamingPropsLocked(endpoint: PtpEndpoint): IOException? = try {
+        val props = fetchAllExtPropsLocked(endpoint)
+        _state.update { it.copy(extProps = props) }
+        null
+    } catch (io: IOException) {
+        io
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun handleTransportDropLocked(err: IOException, attempt: Int, tag: String): Boolean {
+        val detail = formatException(err)
+        Log.w(TAG, "Live View transport error ($attempt): $detail")
+        diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.WARN, tag, "Transport error #$attempt: $detail")
+        val threshold = if (err is SocketTimeoutException || err is EOFException) 1 else MAX_TRANSPORT_ERRORS
+        if (attempt < threshold) return false
+        failStreamLocked(detail, isTransportDrop = true)
+        return true
+    }
+
+    private fun failStreamLocked(reason: String, isTransportDrop: Boolean) {
+        diagnosticsSink.record(DiagChannel.LIVE, DiagSeverity.ERROR, "Stream", reason)
+        liveViewRequested.set(false)
+        closeCurrentEndpointLocked(sendCloseSession = !isTransportDrop)
+        _state.update {
+            it.copy(
+                status = SonyRemoteStatus.ERROR,
+                isLiveViewActive = false,
+                fps = 0f,
+                statusMessage = reason,
+                lastError = reason,
+            )
+        }
+    }
+
+    private fun isTransientLiveViewResponse(result: PtpResult): Boolean =
+        result.responseCode == PtpConstants.RESP_ACCESS_DENIED ||
+            result.responseCode == PtpConstants.RESP_DEVICE_BUSY ||
+            result.responseCode == PtpConstants.RESP_OK
+
+    private fun formatException(err: Throwable): String {
+        val name = err.javaClass.simpleName.ifBlank { "Exception" }
+        val msg = err.message
+        return if (msg.isNullOrBlank()) name else "$name: $msg"
     }
 
     private fun drainPendingOps() {
@@ -609,9 +737,12 @@ class SonyRemoteSession(
         private const val TAG = "SonyRemoteSession"
         private const val MAX_CONSECUTIVE_ERRORS = 15
         private const val MAX_TRANSPORT_ERRORS = 2
+        private const val ERROR_RETRY_DELAY_MS = 50L
+        private const val TRANSIENT_FAST_RETRIES = 3
+        private const val TRANSIENT_BACKOFF_MS = 250L
+        private const val LIVE_VIEW_PAUSE_NOTICE_MS = 1_000L
         private const val STREAM_PROP_SYNC_MS = 3_500L
         private const val IDLE_PROP_SYNC_MS = 3_500L
-        private const val STREAM_PROP_SYNC_NS = STREAM_PROP_SYNC_MS * 1_000_000L
         private const val IDLE_PROP_SYNC_NS = IDLE_PROP_SYNC_MS * 1_000_000L
         private const val TELEMETRY_UPDATE_INTERVAL_MS = 500L
         private const val TELEMETRY_UPDATE_INTERVAL_NS = TELEMETRY_UPDATE_INTERVAL_MS * 1_000_000L

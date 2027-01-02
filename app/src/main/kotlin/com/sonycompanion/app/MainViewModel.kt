@@ -62,7 +62,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override suspend fun closeMediaSessionAndWait() = transferController.closeSessionAndWait()
         override suspend fun ensureRemoteSessionClosed() = liveViewController.ensureSessionClosed()
         override fun refreshUsbDeviceState() = connectionController.refreshUsbDeviceState()
-        override fun onUsbDetached() = transferController.onUsbDetached()
+        override fun onUsbDetached() {
+            transferController.onUsbDetached()
+            liveViewController.onUsbDetached()
+        }
         override fun requestUsbPermission(
             usbManager: UsbManager,
             device: UsbDevice,

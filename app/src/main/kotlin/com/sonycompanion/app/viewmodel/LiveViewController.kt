@@ -30,9 +30,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class LiveViewController(
     private val host: CameraSessionHost,
+    private val remoteSession: SonyRemoteSession = SonyRemoteSession(host.diagnosticsRecorder),
 ) {
-    private val remoteSession = SonyRemoteSession(host.diagnosticsRecorder)
-
     private val _state = MutableStateFlow(LiveViewUiState())
     val state: StateFlow<LiveViewUiState> = _state.asStateFlow()
 
@@ -43,6 +42,8 @@ internal class LiveViewController(
     private var touchFocusClearJob: Job? = null
     private var isLiveTabVisible: Boolean = false
     private var manuallyPausedOnTab: Boolean = false
+    @Volatile
+    private var activeTransportIsUsb: Boolean = false
     private val optimisticOverrides = ConcurrentHashMap<Int, Pair<Long, Long>>()
     private val optimisticVersion = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
@@ -282,6 +283,7 @@ internal class LiveViewController(
     }
 
     suspend fun ensureSessionClosed() {
+        activeTransportIsUsb = false
         cancelJobs()
         if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
             runCatchingCancellable { remoteSession.disconnect() }
@@ -296,6 +298,7 @@ internal class LiveViewController(
 
     fun connectOverWifi() {
         manuallyPausedOnTab = false
+        activeTransportIsUsb = false
         connectJob?.cancel()
         connectJob = host.scope.launch {
             val currentJob = currentCoroutineContext()[Job]
@@ -354,6 +357,7 @@ internal class LiveViewController(
 
     fun connectOverUsb() {
         manuallyPausedOnTab = false
+        activeTransportIsUsb = true
         host.closeMediaSessionIfOpen()
         host.withUsbDevice(
             noDeviceMessage = "No Sony USB device found. Connect your camera via USB-C in PC Remote mode.",
@@ -396,12 +400,27 @@ internal class LiveViewController(
 
     fun disconnect() {
         manuallyPausedOnTab = true
+        activeTransportIsUsb = false
         cancelJobs()
         host.scope.launch {
             remoteSession.disconnect()
             if (host.activeWifiNetwork != null && !host.hasActiveMediaSession) {
                 host.releaseWifiNetwork()
             }
+        }
+    }
+
+    fun onUsbDetached() {
+        val isUsbSession = activeTransportIsUsb ||
+            remoteSession.state.value.capabilities?.transportLabel?.startsWith("USB") == true
+        if (!isUsbSession || host.usbProbe.findFirstSonyDevice() != null) return
+        activeTransportIsUsb = false
+        cancelJobs()
+        host.scope.launch {
+            if (remoteSession.state.value.status != SonyRemoteStatus.DISCONNECTED) {
+                runCatchingCancellable { remoteSession.disconnect() }
+            }
+            _state.update { it.copy(errorText = "USB camera disconnected.", statusText = "USB camera disconnected.") }
         }
     }
 

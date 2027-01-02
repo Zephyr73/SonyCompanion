@@ -15,6 +15,7 @@ import com.sonycompanion.core.model.runCatchingCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -478,7 +479,7 @@ class UsbPtpSession(
             params.forEach { putInt(it) }
         }.array()
         val sentCmd = usb.conn.bulkTransfer(usb.bulkOut, cmdBuf, cmdBuf.size, 5_000)
-        if (sentCmd != cmdBuf.size) error("USB bulk OUT command failed ($sentCmd/${cmdBuf.size})")
+        if (sentCmd != cmdBuf.size) ioError("USB bulk OUT command failed ($sentCmd/${cmdBuf.size})")
 
         val dataLen = 12 + payload.size
         val dataBuf = ByteBuffer.allocate(dataLen).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -489,11 +490,11 @@ class UsbPtpSession(
             put(payload)
         }.array()
         val sentData = usb.conn.bulkTransfer(usb.bulkOut, dataBuf, dataBuf.size, 5_000)
-        if (sentData != dataBuf.size) error("USB bulk OUT data failed ($sentData/${dataBuf.size})")
+        if (sentData != dataBuf.size) ioError("USB bulk OUT data failed ($sentData/${dataBuf.size})")
 
         val respBuf = ByteArray(512)
         val respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
-        if (respLen < 12) error("Missing PTP Response container ($respLen)")
+        if (respLen < 12) ioError("Missing PTP Response container ($respLen)")
         val respHdr = ByteBuffer.wrap(respBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
         respHdr.int
         respHdr.short
@@ -503,7 +504,7 @@ class UsbPtpSession(
     private fun ensureSessionOpen(usb: OpenConnection) {
         val resp = try {
             executeCommand(usb, PtpConstants.OP_OPEN_SESSION, intArrayOf(1))
-        } catch (firstErr: IllegalStateException) {
+        } catch (firstErr: IOException) {
             // Sony Alpha bodies occasionally fail the very first bulk OUT (-1) right after a prior interface release.
             if (firstErr.message?.contains("USB bulk OUT failed (-1/") == true) {
                 runCatching { Thread.sleep(USB_OPEN_RETRY_MS) }
@@ -546,11 +547,11 @@ class UsbPtpSession(
         }.array()
 
         val sent = usb.conn.bulkTransfer(usb.bulkOut, cmdBuf, cmdBuf.size, 5_000)
-        if (sent != cmdBuf.size) error("USB bulk OUT failed ($sent/${cmdBuf.size})")
+        if (sent != cmdBuf.size) ioError("USB bulk OUT failed ($sent/${cmdBuf.size})")
 
         val readBuf = usb.readBuf
         val firstLen = usb.conn.bulkTransfer(usb.bulkIn, readBuf, readBuf.size, 10_000)
-        if (firstLen < 12) error("USB bulk IN header short read ($firstLen)")
+        if (firstLen < 12) ioError("USB bulk IN header short read ($firstLen)")
 
         val hdr = ByteBuffer.wrap(readBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
         val containerLen = hdr.int.toLong() and 0xFFFFFFFFL
@@ -592,7 +593,7 @@ class UsbPtpSession(
 
         while (totalRead < containerLen) {
             val n = usb.conn.bulkTransfer(usb.bulkIn, readBuf, readBuf.size, 15_000)
-            if (n <= 0) error("USB bulk IN interrupted at $totalRead/$containerLen")
+            if (n <= 0) ioError("USB bulk IN interrupted at $totalRead/$containerLen")
             val remainingLong = containerLen - totalRead
             val dataBytes = minOf(n.toLong(), remainingLong).toInt()
             if (dataBytes > 0) {
@@ -618,12 +619,14 @@ class UsbPtpSession(
             diagnosticsSink.record(DiagChannel.USB, DiagSeverity.PROTO, "BulkIN", "0-byte ZLP received; retrying trailing response")
             respLen = usb.conn.bulkTransfer(usb.bulkIn, respBuf, respBuf.size, 5_000)
         }
-        if (respLen < 12) error("Missing trailing PTP Response container ($respLen)")
+        if (respLen < 12) ioError("Missing trailing PTP Response container ($respLen)")
         val respHdr = ByteBuffer.wrap(respBuf, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
         respHdr.int
         respHdr.short
         return respHdr.short.toInt() and 0xFFFF
     }
+
+    private fun ioError(message: String): Nothing = throw IOException(message)
 
     companion object {
         private const val USB_REOPEN_COOLDOWN_MS = 220L
