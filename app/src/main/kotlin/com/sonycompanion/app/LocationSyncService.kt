@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
@@ -18,6 +20,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.sonycompanion.core.model.AppDispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -49,14 +52,36 @@ class LocationSyncService : Service() {
     private var pendingNotifyJob: Job? = null
 
     private val locationListener = LocationListener { loc ->
+        if (!gpsEnabled || !AppPermissions.isLocationServicesEnabled(this)) return@LocationListener
         lastLocation = loc
         pushLocationIfReady(loc)
+    }
+
+    private val locationModeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != LocationManager.MODE_CHANGED_ACTION) return
+            val connector = (application as SonyCompanionApp).bleConnector
+            if (!AppPermissions.isLocationServicesEnabled(this@LocationSyncService)) {
+                lastLocation = null
+                refreshNotification(connector.state.value)
+            } else if (gpsEnabled && hasLocationPermission() && connector.state.value.connectedAddress != null) {
+                startLocationUpdates()
+                ensurePeriodicJobRunning()
+                refreshNotification(connector.state.value)
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        ContextCompat.registerReceiver(
+            this,
+            locationModeReceiver,
+            IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -178,7 +203,11 @@ class LocationSyncService : Service() {
         periodicJob = scope.launch {
             while (isActive && gpsEnabled) {
                 delay(PERIODIC_KEEPALIVE_MS)
-                if (gpsEnabled) {
+                if (!gpsEnabled) break
+                if (!hasLocationPermission() || !AppPermissions.isLocationServicesEnabled(this@LocationSyncService)) {
+                    lastLocation = null
+                    refreshNotification((application as SonyCompanionApp).bleConnector.state.value)
+                } else {
                     lastLocation?.let { pushLocationIfReady(it) }
                 }
             }
@@ -268,20 +297,22 @@ class LocationSyncService : Service() {
             else -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                 .filter { allProviders.contains(it) }
         }
-        val seedCandidates = (activeProviders + LocationManager.PASSIVE_PROVIDER)
-            .distinct()
-            .filter { allProviders.contains(it) }
+        if (AppPermissions.isLocationServicesEnabled(this)) {
+            val seedCandidates = (activeProviders + LocationManager.PASSIVE_PROVIDER)
+                .distinct()
+                .filter { allProviders.contains(it) }
 
-        // Pick the freshest existing fix (within last 24h) across available providers immediately
-        val nowMs = System.currentTimeMillis()
-        val freshest = seedCandidates
-            .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
-            .filter { nowMs - it.time <= MAX_CACHED_FIX_AGE_MS }
-            .maxByOrNull { it.time }
+            // Pick the freshest existing fix (within last 24h) across available providers immediately
+            val nowMs = System.currentTimeMillis()
+            val freshest = seedCandidates
+                .mapNotNull { provider -> runCatching { lm.getLastKnownLocation(provider) }.getOrNull() }
+                .filter { nowMs - it.time <= MAX_CACHED_FIX_AGE_MS }
+                .maxByOrNull { it.time }
 
-        if (freshest != null) {
-            lastLocation = freshest
-            pushLocationIfReady(freshest)
+            if (freshest != null) {
+                lastLocation = freshest
+                pushLocationIfReady(freshest)
+            }
         }
 
         // Subscribe to FUSED on API 31+ (or GPS + Network on older devices) with a 5m displacement filter
@@ -308,7 +339,7 @@ class LocationSyncService : Service() {
     }
 
     private fun pushLocationIfReady(loc: Location) {
-        if (!gpsEnabled) return
+        if (!gpsEnabled || !hasLocationPermission() || !AppPermissions.isLocationServicesEnabled(this)) return
         val connector = (application as SonyCompanionApp).bleConnector
         if (connector.state.value.isLocationReady) {
             connector.sendLocationUpdate(
@@ -357,6 +388,7 @@ class LocationSyncService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(locationModeReceiver) }
         stopLocationUpdates()
         pendingNotifyJob?.cancel()
         pendingNotifyJob = null

@@ -1,10 +1,20 @@
 package com.sonycompanion.app
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Looper
+import com.sonycompanion.core.ble.SonyBleConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -25,8 +35,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBluetoothGatt
 import org.robolectric.shadows.ShadowLocationManager
+import org.robolectric.shadows.ShadowNotificationManager
 import org.robolectric.shadows.ShadowService
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -159,6 +173,125 @@ class LocationSyncServiceTest {
         assertTrue(getField<Boolean>(service, "registeredWithFineLocation"))
 
         controller.destroy()
+    }
+
+    @Test
+    fun `disabling location services clears cached fix stops stale pushes and updates notification`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val gatt = createLocationGatt()
+        setField(app.bleConnector, "activeGatt", gatt)
+        val nm: ShadowNotificationManager = shadowOf(
+            app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager,
+        )
+
+        val controller = Robolectric.buildService(LocationSyncService::class.java).create()
+        val service = controller.get()
+        service.onStartCommand(startIntent(gpsEnabled = true), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+
+        val fix = Location(LocationManager.FUSED_PROVIDER).apply {
+            latitude = 35.68123
+            longitude = 139.76712
+            accuracy = 8f
+            time = System.currentTimeMillis()
+        }
+        val listener = getField<LocationListener>(service, "locationListener")
+        listener.onLocationChanged(fix)
+        testDispatcher.scheduler.runCurrent()
+
+        assertNotNull(getField<Location?>(service, "lastLocation"))
+        assertEquals("35.68123, 139.76712", app.bleConnector.state.value.lastCoordinatesText)
+
+        // Reset observed coordinates so we can assert no further write occurs after location turns off.
+        setBleState(app.bleConnector.state.value.copy(lastCoordinatesText = null))
+
+        // Turn off phone Location Services and deliver MODE_CHANGED_ACTION.
+        shadowLocationManager.setLocationEnabled(false)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1_000L))
+        app.sendBroadcast(Intent(LocationManager.MODE_CHANGED_ACTION))
+        shadowOf(Looper.getMainLooper()).idle()
+        testDispatcher.scheduler.advanceTimeBy(1_000L)
+        testDispatcher.scheduler.runCurrent()
+
+        assertNull(getField<Location?>(service, "lastLocation"))
+        assertNull(app.bleConnector.state.value.lastCoordinatesText)
+
+        // Advance periodic keepalive tick and verify still no stale push.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(15_000L))
+        testDispatcher.scheduler.advanceTimeBy(15_000L)
+        testDispatcher.scheduler.runCurrent()
+
+        assertNull(getField<Location?>(service, "lastLocation"))
+        assertNull(app.bleConnector.state.value.lastCoordinatesText)
+        val notifText = nm.getNotification(1001)?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        assertNotNull(notifText)
+        assertTrue("Expected 'Phone Location is off' in '$notifText'", notifText!!.contains("Phone Location is off"))
+
+        // Also ensure incoming cached callback while disabled is ignored.
+        listener.onLocationChanged(fix)
+        assertNull(getField<Location?>(service, "lastLocation"))
+        assertNull(app.bleConnector.state.value.lastCoordinatesText)
+
+        controller.destroy()
+    }
+
+    @Test
+    fun `periodic tick clears stale location even if MODE_CHANGED_ACTION was missed`() {
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val gatt = createLocationGatt()
+        setField(app.bleConnector, "activeGatt", gatt)
+
+        val controller = Robolectric.buildService(LocationSyncService::class.java).create()
+        val service = controller.get()
+        service.onStartCommand(startIntent(gpsEnabled = true), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+
+        val fix = Location(LocationManager.FUSED_PROVIDER).apply {
+            latitude = 35.68123
+            longitude = 139.76712
+            accuracy = 8f
+            time = System.currentTimeMillis()
+        }
+        setField(service, "lastLocation", fix)
+        setBleState(app.bleConnector.state.value.copy(lastCoordinatesText = null))
+
+        // Disable Location Services without broadcasting MODE_CHANGED_ACTION.
+        shadowLocationManager.setLocationEnabled(false)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(15_500L))
+        testDispatcher.scheduler.advanceTimeBy(15_500L)
+        testDispatcher.scheduler.runCurrent()
+
+        assertNull(getField<Location?>(service, "lastLocation"))
+        assertNull(app.bleConnector.state.value.lastCoordinatesText)
+
+        controller.destroy()
+    }
+
+    private fun createLocationGatt(): BluetoothGatt {
+        val btManager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val device = btManager.adapter.getRemoteDevice("AA:BB:CC:DD:EE:FF")
+        val gatt = ShadowBluetoothGatt.newInstance(device)
+        val locService = BluetoothGattService(
+            SonyBleConstants.LOCATION_SERVICE_UUID,
+            BluetoothGattService.SERVICE_TYPE_PRIMARY,
+        )
+        locService.addCharacteristic(
+            BluetoothGattCharacteristic(
+                SonyBleConstants.LOCATION_WRITE_CHAR_UUID,
+                BluetoothGattCharacteristic.PROPERTY_WRITE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE,
+            ),
+        )
+        shadowOf(gatt).addDiscoverableService(locService)
+        val discoverMethod = BluetoothGatt::class.java.getDeclaredMethod("discoverServices")
+        discoverMethod.invoke(gatt)
+        return gatt
+    }
+
+    private fun setField(target: Any, name: String, value: Any?) {
+        val field = target::class.java.getDeclaredField(name)
+        field.isAccessible = true
+        field.set(target, value)
     }
 
     private fun startIntent(gpsEnabled: Boolean): Intent =
